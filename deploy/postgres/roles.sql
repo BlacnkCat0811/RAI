@@ -138,3 +138,7 @@ GRANT SELECT ON model_workout_results, athlete_model_inputs TO rai_api;
 -- Schema 59: isolated terminal failures are published with the day release.
 GRANT SELECT, INSERT, UPDATE, DELETE ON model_workout_failures TO rai_worker;
 GRANT SELECT ON model_workout_failures TO rai_api;
+
+-- Schema 67: distance-distribution bases, written by the day job.
+GRANT SELECT, INSERT, UPDATE ON workout_distance_bases TO rai_worker;
+GRANT SELECT ON workout_distance_bases TO rai_api;

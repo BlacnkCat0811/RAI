@@ -157,28 +157,26 @@ public enum RunningStatisticsReader {
   /// Reads the cursor chain back to the window start; the home page cache is
   /// deliberately not a data source. A failed list page fails the request, so
   /// partial totals never look complete. Distributions come from one batch
-  /// read when the server offers it (`batch` returns nil otherwise); Workouts
-  /// the batch does not cover fall back to their detail.
+  /// read, started together with the list pages since it depends only on the
+  /// window. Only a server without the batch read (`batch` returns nil) falls
+  /// back to one detail read per Workout; a failed batch fails the request
+  /// instead of multiplying the load on a server that is already struggling.
+  /// Workouts the batch does not cover fall back to their detail.
   public static func load(
     window: RunningStatisticsWindow,
+    list: (@Sendable (RunningStatisticsWindow) async throws -> JSON?)? = nil,
     page: @Sendable (String) async throws -> JSON,
     batch: (@Sendable (RunningStatisticsWindow) async throws -> [WorkoutDistanceItem]?)? = nil,
     distribution: @escaping @Sendable (String) async throws -> WorkoutDistanceDistribution?
   ) async throws -> RunningStatistics {
-    var cursor = ""
-    var cursors: Set<String> = []
+    async let batched = readBatch(batch, window)
     var ids: Set<String> = []
     var workouts: [ProductWorkout] = []
-    // The list is newest first: once a page reaches before the window start,
-    // no later page can contain a Workout of this window.
-    var reachedStart = false
-    repeat {
-      try Task.checkCancellation()
-      guard cursors.insert(cursor).inserted else { throw SyncFailure.invalid("statistics_cursor_cycle") }
-      let response = try await page(cursor)
+    func take(_ response: JSON) throws -> (next: String, reachedStart: Bool) {
       guard case .array(let items) = response["items"], case .string(let next) = response["next"] else {
         throw SyncFailure.invalid("statistics_page_invalid")
       }
+      var reachedStart = false
       for item in items {
         let workout = ProductWorkout(item)
         guard !workout.id.isEmpty, item.number("startUs") != nil else {
@@ -189,10 +187,26 @@ public enum RunningStatisticsReader {
           workouts.append(workout)
         }
       }
-      cursor = next
-    } while !cursor.isEmpty && !reachedStart
+      return (next, reachedStart)
+    }
+    // A server with the window list returns the whole period in one read
+    // (`list` returns nil otherwise); older servers walk the cursor chain.
+    if let list, let response = try await list(window) {
+      guard try take(response).next.isEmpty else { throw SyncFailure.invalid("statistics_page_invalid") }
+    } else {
+      var cursor = ""
+      var cursors: Set<String> = []
+      // The list is newest first: once a page reaches before the window
+      // start, no later page can contain a Workout of this window.
+      var reachedStart = false
+      repeat {
+        try Task.checkCancellation()
+        guard cursors.insert(cursor).inserted else { throw SyncFailure.invalid("statistics_cursor_cycle") }
+        (cursor, reachedStart) = try take(try await page(cursor))
+      } while !cursor.isEmpty && !reachedStart
+    }
     var result = RunningStatistics(window: window)
-    if let batch, let items = try? await batch(window) {
+    if let items = try await batched {
       let byID = Dictionary(items.map { ($0.workoutID.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
       var uncovered: [ProductWorkout] = []
       for workout in workouts {
@@ -223,9 +237,28 @@ public enum RunningStatisticsReader {
   }
 }
 
+extension RunningStatisticsReader {
+  fileprivate static func readBatch(
+    _ batch: (@Sendable (RunningStatisticsWindow) async throws -> [WorkoutDistanceItem]?)?, _ window: RunningStatisticsWindow
+  ) async throws -> [WorkoutDistanceItem]? {
+    guard let batch else { return nil }
+    return try await batch(window)
+  }
+}
+
 extension ProductAPI {
   public func runningStatistics(window: RunningStatisticsWindow) async throws -> RunningStatistics {
-    try await RunningStatisticsReader.load(window: window, page: { cursor in
+    try await RunningStatisticsReader.load(window: window, list: { window in
+      // Older servers reject the window query as an unknown parameter.
+      do {
+        return try await self.get("/v2/workouts", query: [
+          "fromUs": String(Int64((window.start.timeIntervalSince1970 * 1e6).rounded())),
+          "toUs": String(Int64((window.end.timeIntervalSince1970 * 1e6).rounded())),
+        ])
+      } catch let failure as UploadError where failure.status == 422 && failure.code == "invalid_product_query" {
+        return nil
+      }
+    }, page: { cursor in
       var query = ["limit": "50"]
       if !cursor.isEmpty { query["before"] = cursor }
       return try await self.get("/v2/workouts", query: query)
@@ -260,4 +293,36 @@ public struct RunningStatisticsRequests: Sendable {
   }
   public mutating func invalidate() { active = nil }
   public func accepts(_ value: UUID) -> Bool { active == value }
+}
+
+/// Recently viewed statistics windows, so switching back to a period paints at
+/// once. Each entry records the home refresh revision it was read under: an
+/// entry of an older revision is still shown, then revalidated.
+public struct RunningStatisticsCache: Sendable {
+  public struct Entry: Sendable {
+    public let statistics: RunningStatistics
+    public let revision: Int
+  }
+  public let limit: Int
+  private var entries: [String: Entry] = [:]
+  private var order: [String] = []
+  public init(limit: Int = 12) { self.limit = max(1, limit) }
+  public static func key(_ window: RunningStatisticsWindow) -> String {
+    "\(window.period.rawValue)|\(window.start.timeIntervalSince1970)|\(window.end.timeIntervalSince1970)|\(window.timezone)"
+  }
+  public func entry(for window: RunningStatisticsWindow) -> Entry? {
+    guard let entry = entries[Self.key(window)], entry.statistics.window == window else { return nil }
+    return entry
+  }
+  public mutating func store(_ statistics: RunningStatistics, revision: Int) {
+    let key = Self.key(statistics.window)
+    order.removeAll { $0 == key }
+    order.append(key)
+    entries[key] = Entry(statistics: statistics, revision: revision)
+    while order.count > limit { entries.removeValue(forKey: order.removeFirst()) }
+  }
+  public mutating func removeAll() {
+    entries = [:]
+    order = []
+  }
 }

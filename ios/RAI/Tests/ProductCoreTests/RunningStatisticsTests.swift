@@ -116,6 +116,74 @@ import Testing
     })
     #expect(await Set(fallback.details) == ["a", "b", "c"])
   }
+  @Test func windowListReplacesTheCursorChain() async throws {
+    let response: JSON = .object(["items": .array([workout("a"), workout("cycle", activity: 13), workout("b")]), "next": .string("")])
+    let recorder = StatisticsRecorder()
+    let value = try await RunningStatisticsReader.load(window: window, list: { _ in response }, page: { cursor in
+      await recorder.page(cursor)
+      return response
+    }, batch: { _ in [] }, distribution: { _ in nil })
+    #expect(value.count == 2)
+    #expect(await recorder.pages.isEmpty)
+    // An older server without the window list keeps the cursor chain.
+    let fallback = StatisticsRecorder()
+    let old = try await RunningStatisticsReader.load(window: window, list: { _ in nil }, page: { cursor in
+      await fallback.page(cursor)
+      return response
+    }, batch: { _ in [] }, distribution: { _ in nil })
+    #expect(old.count == 2)
+    #expect(await fallback.pages == [""])
+    // A window list that claims more pages is not a complete period.
+    await #expect(throws: (any Error).self) {
+      try await RunningStatisticsReader.load(window: window, list: { _ in
+        .object(["items": .array([workout("a")]), "next": .string("more")])
+      }, page: { _ in response }, distribution: { _ in nil })
+    }
+  }
+  @Test func failedBatchFailsTheRequestWithoutPerRunDetailReads() async {
+    let page: JSON = .object(["items": .array([workout("a"), workout("b")]), "next": .string("")])
+    let recorder = StatisticsRecorder()
+    await #expect(throws: (any Error).self) {
+      try await RunningStatisticsReader.load(window: window, page: { _ in page }, batch: { _ in
+        throw UploadError(code: "database_statement_timeout_or_cancel", status: 503)
+      }, distribution: { id in
+        await recorder.detail(id)
+        return nil
+      })
+    }
+    #expect(await recorder.details.isEmpty)
+  }
+  @Test func batchStartsTogetherWithTheListPages() async throws {
+    let page1: JSON = .object(["items": .array([workout("a")]), "next": .string("second")])
+    let page2: JSON = .object(["items": .array([workout("old", "2026-10-01T00:00:00Z")]), "next": .string("")])
+    let recorder = StatisticsRecorder()
+    let value = try await RunningStatisticsReader.load(window: window, page: { cursor in
+      try await Task.sleep(for: .milliseconds(100))
+      await recorder.page(cursor)
+      return cursor.isEmpty ? page1 : page2
+    }, batch: { _ in
+      await recorder.detail("batch-after-\(await recorder.pages.count)-pages")
+      return [WorkoutDistanceItem(workoutID: "a", status: "available", distanceDistribution: distribution())]
+    }, distribution: { _ in nil })
+    #expect(value.count == 1)
+    #expect(await recorder.details == ["batch-after-0-pages"])
+  }
+  @Test func statisticsCacheKeepsRecentWindowsWithTheirRevision() {
+    var cache = RunningStatisticsCache(limit: 2)
+    let week = window, previous = window.shifted(-1), older = window.shifted(-2)
+    cache.store(RunningStatistics(window: week), revision: 1)
+    cache.store(RunningStatistics(window: previous), revision: 2)
+    #expect(cache.entry(for: week)?.revision == 1)
+    // Reading `week` again moves it to the newest place.
+    cache.store(RunningStatistics(window: week), revision: 3)
+    cache.store(RunningStatistics(window: older), revision: 3)
+    #expect(cache.entry(for: previous) == nil)
+    #expect(cache.entry(for: week)?.revision == 3)
+    let month = RunningStatisticsWindow(period: .month, containing: week.start, timezone: utc)
+    #expect(cache.entry(for: month) == nil)
+    cache.removeAll()
+    #expect(cache.entry(for: week) == nil)
+  }
   @Test func failedOrCyclicPaginationCannotPublishPartialTotals() async {
     let first: JSON = .object(["items": .array([workout("a")]), "next": .string("again")])
     await #expect(throws: (any Error).self) {

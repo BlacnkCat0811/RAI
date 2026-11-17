@@ -22,19 +22,27 @@ struct StatisticsView: View {
           ForEach(RunningStatisticsPeriod.allCases) { Text($0.title).tag($0) }
         }.pickerStyle(.segmented).accessibilityIdentifier("statistics.period")
         periodNavigation
-        if model.statisticsLoading {
+        if let current {
+          // A previously read window stays on screen while it is read again.
+          if model.statisticsLoading {
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在更新…").font(.caption) }
+              .foregroundStyle(RAITheme.secondary)
+          } else if model.statisticsError != nil {
+            Button("更新失败，显示的是上次结果。重试") { Task { await model.loadStatistics(window, force: true) } }
+              .font(.caption).foregroundStyle(RAITheme.secondary).accessibilityIdentifier("statistics.retry")
+          }
+          totals(current)
+          volumeChart(current)
+          distribution(current)
+        } else if model.statisticsLoading {
           HStack(spacing: 10) { ProgressView(); Text("正在读取…").font(.subheadline) }
             .frame(maxWidth: .infinity, minHeight: 150).foregroundStyle(RAITheme.secondary)
         } else if let error = model.statisticsError {
           VStack(alignment: .leading, spacing: 12) {
             Text(error).foregroundStyle(RAITheme.secondary)
-            Button("重试") { Task { await model.loadStatistics(window) } }
+            Button("重试") { Task { await model.loadStatistics(window, force: true) } }
               .buttonStyle(.bordered).accessibilityIdentifier("statistics.retry")
           }.frame(maxWidth: .infinity, alignment: .leading).padding(20).raiGlass()
-        } else if let current {
-          totals(current)
-          volumeChart(current)
-          distribution(current)
         }
         NavigationLink {
           AnalysisView(model: model)
@@ -44,7 +52,7 @@ struct StatisticsView: View {
       }.padding(.horizontal, 20).padding(.vertical, 16)
     }.navigationTitle("统计").raiScreen().accessibilityIdentifier("screen.statistics")
       .task(id: requestID) { await model.loadStatistics(window) }
-      .refreshable { await model.loadStatistics(window) }
+      .refreshable { await model.loadStatistics(window, force: true) }
   }
 
   private var periodNavigation: some View {

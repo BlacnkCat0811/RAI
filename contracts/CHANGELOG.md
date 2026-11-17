@@ -1,3 +1,8 @@
+## 2026-11-17 — 统计页按窗口读取运动列表 / OpenAPI 1.19.0
+
+- `GET /v2/workouts` 新增可选 `fromUs`、`toUs`（必须同时给出，不能与 `before`、`limit` 混用）：一次返回开始时间在 `[fromUs,toUs)` 的全部运动，新到旧排列，`next` 为空。窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。旧服务端对该参数返回 422 `invalid_product_query`，App 据此回退到游标翻页。
+- 其他接口的请求与响应不变；`/v2/workouts`、`/v2/product/overview`、`/v2/workouts/distance-distributions` 只改了查询方式。
+
 ## 2026-11-16 — 读取性能与重算期间沿用上次结果 / OpenAPI 1.18.0
 
 - `GET /v2/analysis/athlete` 新增可选 `updating`：同步让当天日发布变脏、正在重算时，返回当天上一次完整发布（整份，不混合两次发布）并置 `updating=true`、`notices` 追加 `model_result_updating`；新发布后字段消失。此前同一情形所有指标为 `model_result_pending`。历史、训练输入等其他读取仍只读干净发布。

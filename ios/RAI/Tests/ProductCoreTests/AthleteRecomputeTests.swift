@@ -105,6 +105,26 @@ import Testing
     #expect(Set(cache.load().keys) == ["b", "c"])
   }
 
+  @Test func routeCacheKeepsNoRouteOnlyUntilItsExpiry() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let cache = HomeRouteDiskCache(url: dir.appendingPathComponent("routes.json"), limit: 3)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    // A run that ended an hour ago may still get its route: trusted for 30 min.
+    let recent = HomeRouteDiskCache.emptyExpiry(workoutEnd: now.addingTimeInterval(-3600), now: now)
+    #expect(recent == now.addingTimeInterval(30 * 60))
+    // Past the late-data window no route can follow.
+    #expect(HomeRouteDiskCache.emptyExpiry(workoutEnd: now.addingTimeInterval(-25 * 3600), now: now) == .distantFuture)
+    cache.save("indoor", [], emptyUntil: recent)
+    cache.save("old-indoor", [], emptyUntil: .distantFuture)
+    #expect(cache.load(now: now)["indoor"]?.isEmpty == true)
+    #expect(Set(cache.load(now: now.addingTimeInterval(31 * 60)).keys) == ["old-indoor"])
+    // A route that arrives later replaces the empty entry.
+    let point = try JSONDecoder().decode(RoutePoint.self, from: Data(#"{"latitude":1,"longitude":2,"timestampUs":3}"#.utf8))
+    cache.save("indoor", [point])
+    #expect(cache.load(now: now.addingTimeInterval(31 * 60))["indoor"]?.count == 1)
+  }
+
   @Test func detailCacheRejectsNonUUIDKeys() {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

@@ -31,6 +31,8 @@
 
 ## 读取
 - 运动：`GET /v2/workouts`、`/v2/workouts/{id}`、`/detail`、`/series`、`/freshness`、`/pace-analysis`
+  - `GET /v2/workouts?fromUs=&toUs=`（OpenAPI 1.19.0）：一次返回开始时间在 `[fromUs,toUs)` 的全部运动（新到旧，`next` 为空），不能与 `before`／`limit` 混用；
+    窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。旧服务端返回 422 `invalid_product_query`。统计页用它代替游标翻页。
   - `GET /v2/workouts/distance-distributions?fromUs=&toUs=`（OpenAPI 1.18.0）：返回 `{items:[{workoutID,status,distanceDistribution}]}`，
     覆盖开始时间在 `[fromUs,toUs)` 的每次跑步，`distanceDistribution` 与 `/detail` 相同；`status` 为 `available`／`unavailable`（无可分距离）／`failed`
     （该次跑步自身事实无法读取）。窗口 ≤45 天且 ≤200 次跑步，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。只读，结果按全部输入为键缓存在服务端内存。

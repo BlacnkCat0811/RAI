@@ -89,6 +89,25 @@ public struct ProductSnapshot: Sendable {
 extension ProductSnapshot {
   /// A read that failed this time keeps the last good value instead of blanking
   /// its card; the failure is still reported through `failures`.
+  /// Applies the home reads named in `keys` from `fetched` onto this snapshot,
+  /// with the same last-good and published-athlete rules as a complete
+  /// refresh; every other read keeps its current value. Applying all four
+  /// gives the complete refresh's cards (legacy state/history aside).
+  public func applyingArrived(_ fetched: ProductSnapshot, keys: Set<String>) -> ProductSnapshot {
+    let merged = fetched.keepingLastGood(from: self).keepingPublishedAthlete(from: self)
+    var out = self
+    for key in keys {
+      switch key {
+      case "plan": out.plan = merged.plan
+      case "overview": out.overview = merged.overview
+      case "workouts": out.workouts = merged.workouts; out.next = merged.next
+      case "athlete": out.athlete = merged.athlete; out.athleteUpdating = merged.athleteUpdating
+      default: continue
+      }
+      out.failures[key] = fetched.failures[key]
+    }
+    return out
+  }
   public func keepingLastGood(from previous: ProductSnapshot) -> ProductSnapshot {
     var out = self
     for key in failures.keys {
@@ -114,11 +133,18 @@ public enum ProductSnapshotCache {
     var athlete: AthleteModelSnapshot?
     var workouts: [JSON]
     var next: String
+    /// The home training-load chart (absent in older files).
+    var trainingLoad: [TrainingLoadPoint]?
   }
-  public static func encode(_ snapshot: ProductSnapshot) -> Data? {
+  public static func encode(_ snapshot: ProductSnapshot, trainingLoad: [TrainingLoadPoint] = []) -> Data? {
     try? JSONEncoder().encode(Stored(
       plan: snapshot.plan, state: snapshot.state, overview: snapshot.overview, history: snapshot.history,
-      athlete: snapshot.athlete, workouts: snapshot.workouts.map(\.raw), next: snapshot.next))
+      athlete: snapshot.athlete, workouts: snapshot.workouts.map(\.raw), next: snapshot.next,
+      trainingLoad: trainingLoad.isEmpty ? nil : trainingLoad))
+  }
+  /// The training-load chart stored with the snapshot; empty when there is none.
+  public static func trainingLoad(_ data: Data) -> [TrainingLoadPoint] {
+    (try? JSONDecoder().decode(Stored.self, from: data))?.trainingLoad ?? []
   }
   public static func decode(_ data: Data) -> ProductSnapshot? {
     guard let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return nil }
@@ -131,15 +157,14 @@ public enum ProductSnapshotCache {
 public actor ProductAPI {
   public let client: RAIAPIClient
   public init(client: RAIAPIClient) { self.client = client }
-  /// The four home reads are independent, so they run concurrently. The result
-  /// is assembled in a fixed order after all of them finish. The legacy
+  /// The four home reads are independent, so they run concurrently. Each read
+  /// that lands before the last one is reported to `arrived` with everything
+  /// read so far (and which reads that is), so the home need not wait for its
+  /// slowest read; the returned snapshot holds all four. The legacy
   /// training-state endpoints were removed from the server; the v2 athlete
   /// model replaces them.
-  public func load() async -> ProductSnapshot {
-    let reads = [
-      ("plan", "/v2/training/plans/current"), ("overview", "/v2/product/overview"),
-      ("workouts", "/v2/workouts"), ("athlete", "/v2/analysis/athlete"),
-    ]
+  public func load(arrived: (@Sendable (ProductSnapshot, Set<String>) async -> Void)? = nil) async -> ProductSnapshot {
+    let reads = Self.homeReads
     var results: [String: Result<JSON, any Error>] = [:]
     await withTaskGroup(of: (String, Result<JSON, any Error>).self) { group in
       for (key, path) in reads {
@@ -147,11 +172,25 @@ public actor ProductAPI {
           do { return (key, .success(try await get(path, query: key == "athlete" ? ["schemaVersion": "rai.athlete_model/4"] : [:]))) } catch { return (key, .failure(error)) }
         }
       }
-      for await (key, result) in group { results[key] = result }
+      for await (key, result) in group {
+        results[key] = result
+        if let arrived, results.count < reads.count {
+          await arrived(Self.assemble(results), Set(results.keys))
+        }
+      }
     }
+    return Self.assemble(results)
+  }
+  static let homeReads = [
+    ("plan", "/v2/training/plans/current"), ("overview", "/v2/product/overview"),
+    ("workouts", "/v2/workouts"), ("athlete", "/v2/analysis/athlete"),
+  ]
+  /// Assembles the reads present in `results`, in a fixed order.
+  static func assemble(_ results: [String: Result<JSON, any Error>]) -> ProductSnapshot {
     var out = ProductSnapshot()
-    for (key, _) in reads {
-      switch results[key] {
+    for (key, _) in homeReads {
+      guard let result = results[key] else { continue }
+      switch result {
       case .success(let value):
         switch key {
         case "athlete":
@@ -166,15 +205,13 @@ public actor ProductAPI {
             out.failures[key] = "athlete_response_invalid"
           }
         case "plan": out.plan = value
-        case "state": out.state = value
         case "overview": out.overview = value
-        case "history": out.history = value
         default:
           out.workouts = value["items"].list.map(ProductWorkout.init)
           out.next = value.string("next")
         }
       case .failure(let error as UploadError): out.failures[key] = error.code
-      default: out.failures[key] = "connection_unavailable"
+      case .failure: out.failures[key] = "connection_unavailable"
       }
     }
     return out

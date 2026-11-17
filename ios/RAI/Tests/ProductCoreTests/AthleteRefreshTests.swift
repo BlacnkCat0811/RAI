@@ -96,4 +96,14 @@ private final class AthleteRefreshProtocol: URLProtocol, @unchecked Sendable {
     #expect(ProductReasonText.text(for: "model_switching") == "服务器正在更新模型，稍后自动恢复")
     #expect(ProductReasonText.text(for: "technical_failure") == "读取失败，下拉重试")
   }
+  @Test func snapshotCacheCarriesTheTrainingLoadChart() throws {
+    let points = [TrainingLoadPoint(day: "2026-11-16", fitness: 40, fatigue: 50, balance: -10, dailyLoad: 80)]
+    let bytes = try #require(ProductSnapshotCache.encode(ProductSnapshot(), trainingLoad: points))
+    #expect(ProductSnapshotCache.trainingLoad(bytes) == points)
+    #expect(ProductSnapshotCache.decode(bytes) != nil)
+    // Files written before the chart was cached still decode, without a chart.
+    let legacy = try #require(ProductSnapshotCache.encode(ProductSnapshot()))
+    #expect(ProductSnapshotCache.trainingLoad(legacy).isEmpty)
+    #expect(ProductSnapshotCache.decode(legacy) != nil)
+  }
 }

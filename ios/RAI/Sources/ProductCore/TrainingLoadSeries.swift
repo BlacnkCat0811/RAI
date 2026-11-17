@@ -3,7 +3,7 @@ import SyncCore
 
 /// One day of training-load history: fatigue (ATL, 7 d), fitness (CTL, 42 d),
 /// balance (CTL − ATL) and the day's recorded load.
-public struct TrainingLoadPoint: Identifiable, Equatable, Sendable {
+public struct TrainingLoadPoint: Identifiable, Equatable, Codable, Sendable {
   public var id: String { day }
   public let day: String
   public var fitness: Double?

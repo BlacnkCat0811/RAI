@@ -53,9 +53,14 @@ public struct WorkoutDetailDiskCache: Sendable {
   }
 }
 
-/// Downsampled home route thumbnails on disk. Empty routes are not stored:
-/// a route can arrive after its Workout, so "no route" is asked again.
+/// Downsampled home route thumbnails on disk. "No route" is stored too, so an
+/// indoor run does not cost a detail read on every cold start, but only with
+/// an expiry: a route can arrive after its Workout. Once the Workout is older
+/// than the client's late-data recheck window (24 h) no route can follow and
+/// "no route" is kept for good; before that it is asked again after 30 min.
 public struct HomeRouteDiskCache: Sendable {
+  public static let lateRouteWindow: TimeInterval = 24 * 60 * 60
+  public static let recentEmptyLifetime: TimeInterval = 30 * 60
   public let url: URL
   public let limit: Int
   public init(url: URL, limit: Int = 30) {
@@ -65,20 +70,35 @@ public struct HomeRouteDiskCache: Sendable {
   private struct Stored: Codable {
     var order: [String]
     var routes: [String: [RoutePoint]]
+    /// Expiry of each stored empty route (absent in older files).
+    var emptyUntil: [String: Date]?
   }
-  public func load() -> [String: [RoutePoint]] {
+  /// When an empty route of a Workout that ended at `workoutEnd` stops being trusted.
+  public static func emptyExpiry(workoutEnd: Date, now: Date = Date()) -> Date {
+    now.timeIntervalSince(workoutEnd) > lateRouteWindow ? .distantFuture : now.addingTimeInterval(recentEmptyLifetime)
+  }
+  public func load(now: Date = Date()) -> [String: [RoutePoint]] {
     guard let data = try? Data(contentsOf: url), let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return [:] }
-    return stored.routes
+    return stored.routes.filter { id, route in
+      guard route.isEmpty else { return true }
+      return (stored.emptyUntil?[id]).map { $0 > now } ?? false
+    }
   }
-  public func save(_ id: String, _ route: [RoutePoint]) {
-    guard !route.isEmpty else { return }
+  /// Stores a route; an empty one only with `emptyUntil`.
+  public func save(_ id: String, _ route: [RoutePoint], emptyUntil: Date? = nil) {
+    guard !route.isEmpty || emptyUntil != nil else { return }
     var stored = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored(order: [], routes: [:])
+    var empty = stored.emptyUntil ?? [:]
     stored.order.removeAll { $0 == id }
     stored.order.append(id)
     stored.routes[id] = route
+    empty[id] = route.isEmpty ? emptyUntil : nil
     while stored.order.count > limit {
-      stored.routes.removeValue(forKey: stored.order.removeFirst())
+      let dropped = stored.order.removeFirst()
+      stored.routes.removeValue(forKey: dropped)
+      empty.removeValue(forKey: dropped)
     }
+    stored.emptyUntil = empty
     guard let data = try? JSONEncoder().encode(stored) else { return }
     try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -14,8 +15,12 @@ import (
 
 	"rai/server/internal/analysis"
 	"rai/server/internal/modelmanifest"
+	"rai/server/internal/storage/postgres"
 	"rai/server/internal/syncing"
 )
+
+// resetDetailCache drops cached detail facts so a read measures the cold path.
+func resetDetailCache() { postgres.ResetWorkoutDetailCache() }
 
 func percentile(ds []time.Duration, q float64) float64 {
 	s := append([]time.Duration(nil), ds...)
@@ -136,7 +141,38 @@ func TestModelPerfRealistic(t *testing.T) {
 	}
 	read("detail", 10, func() error { _, e := f.s.WorkoutDetail(ctx, f.p, latest); return e })
 	read("series", 10, func() error { _, e := f.s.WorkoutSeries(ctx, f.p, latest); return e })
+	// Opening the detail page reads detail and series concurrently.
+	openPage := func() error {
+		errs := make(chan error, 2)
+		go func() { _, e := f.s.WorkoutDetail(ctx, f.p, latest); errs <- e }()
+		go func() { _, e := f.s.WorkoutSeries(ctx, f.p, latest); errs <- e }()
+		return errors.Join(<-errs, <-errs)
+	}
+	read("page_open_cold", 10, func() error { resetDetailCache(); return openPage() })
+	read("page_open_warm", 10, openPage)
 	read("freshness", 10, func() error { _, e := f.s.WorkoutFreshness(ctx, f.p, latest); return e })
+	// The home reads the list and overview alongside the athlete model.
+	read("home_workouts", 10, func() error { _, e := f.s.ProductWorkouts(ctx, f.p, "", 20, ""); return e })
+	read("home_overview", 10, func() error { _, e := f.s.ProductOverview(ctx, f.p); return e })
+	// The statistics page of the last 30 days (about 20 runs).
+	monthFrom, monthTo := now.AddDate(0, 0, -30).UTC(), now.Add(time.Minute).UTC()
+	monthRuns := 0
+	read("distributions_month_cold", 3, func() error {
+		postgres.ResetDistributionCache()
+		resetDetailCache()
+		items, e := f.s.WorkoutDistanceDistributions(ctx, f.p, monthFrom, monthTo)
+		monthRuns = len(items)
+		return e
+	})
+	read("distributions_month_warm", 10, func() error {
+		_, e := f.s.WorkoutDistanceDistributions(ctx, f.p, monthFrom, monthTo)
+		return e
+	})
+	t.Logf("READ_PERF distributions_month runs=%d", monthRuns)
+	read("statistics_month_list", 10, func() error {
+		_, e := f.s.ProductWorkouts(ctx, f.p, "", 50, "")
+		return e
+	})
 	read("athlete", 10, func() error { _, e := f.s.ReadAthleteProduct(ctx, f.p, time.Now().UTC()); return e })
 	read("pace_published", 10, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
 	// A later sync makes today dirty again: the review of a run that ended
@@ -146,4 +182,14 @@ func TestModelPerfRealistic(t *testing.T) {
 	}
 	read("pace_today_dirty", 5, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
 	read("athlete_today_dirty", 5, func() error { _, e := f.s.ReadAthleteProduct(ctx, f.p, time.Now().UTC()); return e })
+	// A change before the run ended (as right after the run's own upload)
+	// leaves no usable published review: the read replays 90 days.
+	var latestStart time.Time
+	if e := f.s.Pool.QueryRow(ctx, `SELECT event_start FROM workouts WHERE dataset_id=$1 AND workout_uuid=$2`, f.p.DatasetID, latest).Scan(&latestStart); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := f.s.Pool.Exec(ctx, `SELECT rai_model_stack_invalidate($1,$2,$2,NULL)`, f.p.DatasetID, latestStart); e != nil {
+		t.Fatal(e)
+	}
+	read("pace_replay", 5, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
 }

@@ -16,18 +16,24 @@ import (
 // payloads, HR series, pending routes or unpublished runs leave this projection.
 // The per-Workout derived metric is the v2 load the active model stack's
 // latest day release recorded in model_workout_results.
+//
+// The active stack is resolved once ($1 is the dataset in every caller), so
+// each Workout's failure and result are primary-key probes; LIMIT 1 (both are
+// unique by key) keeps them per-row laterals the planner does not flatten.
+// Joining the channel inside the laterals let the planner scan every result
+// row of the dataset for every listed Workout (~0.85 s for 20 of 124 runs).
+const productActiveStack = `(SELECT c.stack_id FROM analysis_model_channels c WHERE c.dataset_id=$1 AND c.channel='active')`
 const productWorkoutFrom = ` FROM workouts w
  LEFT JOIN LATERAL (SELECT total_distance_m FROM workout_enrichments e WHERE e.dataset_id=w.dataset_id AND e.workout_uuid=w.workout_uuid AND total_distance_m IS NOT NULL ORDER BY observed_at_us DESC,source_version DESC LIMIT 1) e ON true
  LEFT JOIN LATERAL (SELECT true failed FROM model_workout_failures f
- JOIN analysis_model_channels c ON c.dataset_id=f.dataset_id AND c.stack_id=f.stack_id AND c.channel='active'
  LEFT JOIN dirty_scopes d ON d.dataset_id=f.dataset_id AND d.scope_key='workout:HKWorkoutTypeIdentifier:'||f.workout_uuid::text
- WHERE f.dataset_id=w.dataset_id AND f.workout_uuid=w.workout_uuid AND f.fact_generation=COALESCE(d.generation,0)) failure ON true
+ WHERE f.dataset_id=w.dataset_id AND f.stack_id=` + productActiveStack + ` AND f.workout_uuid=w.workout_uuid AND f.fact_generation=COALESCE(d.generation,0) LIMIT 1) failure ON true
  LEFT JOIN LATERAL (SELECT jsonb_build_array(jsonb_build_object('metric','workout_load','value',(r.load->>'load')::float8,'unit','RAI_AU',
  'quality',r.load->>'quality','algorithm',r.load->>'model','algorithmVersion',r.load->>'modelVersion',
  'details',jsonb_build_object('qualityTier',r.load->>'qualityTier','method',r.load->>'method'))) metrics,
  (r.load->>'load')::float8 load
- FROM model_workout_results r JOIN analysis_model_channels c ON c.dataset_id=r.dataset_id AND c.stack_id=r.stack_id AND c.channel='active'
- WHERE r.dataset_id=w.dataset_id AND r.workout_uuid=w.workout_uuid AND r.load IS NOT NULL AND failure.failed IS NOT TRUE) m ON true `
+ FROM model_workout_results r
+ WHERE r.dataset_id=w.dataset_id AND r.stack_id=` + productActiveStack + ` AND r.workout_uuid=w.workout_uuid AND r.load IS NOT NULL AND failure.failed IS NOT TRUE LIMIT 1) m ON true `
 const productDistance = `COALESCE((w.payload->'workout'->'totalDistance'->>'value')::float8,e.total_distance_m)`
 
 func (s *Store) ProductWorkouts(ctx context.Context, p syncing.Principal, before string, limit int, id string) (product.Page, error) {
@@ -56,36 +62,11 @@ func (s *Store) ProductWorkouts(ctx context.Context, p syncing.Principal, before
 	if id != "" && !syncing.ValidID(id) {
 		return out, syncing.Fail(422, "invalid_workout_id")
 	}
-	rows, e := s.Pool.Query(ctx, `SELECT w.workout_uuid::text,w.event_start,w.activity_type,w.duration_us/1000000.0,`+productDistance+`,COALESCE(m.metrics,'[]'::jsonb),COALESCE(failure.failed,false)`+productWorkoutFrom+` WHERE w.dataset_id=$1 AND (w.event_start,w.workout_uuid)<($2,$3::uuid) AND ($4='' OR w.workout_uuid=NULLIF($4,'')::uuid) ORDER BY w.event_start DESC,w.workout_uuid DESC LIMIT $5`, p.DatasetID, stamp, cursorID, id, limit+1)
+	items, e := s.queryProductWorkouts(ctx, ` WHERE w.dataset_id=$1 AND (w.event_start,w.workout_uuid)<($2,$3::uuid) AND ($4='' OR w.workout_uuid=NULLIF($4,'')::uuid) ORDER BY w.event_start DESC,w.workout_uuid DESC LIMIT $5`, p.DatasetID, stamp, cursorID, id, limit+1)
 	if e != nil {
 		return out, e
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var v product.Workout
-		var t time.Time
-		var b []byte
-		var failed bool
-		if e = rows.Scan(&v.ID, &t, &v.ActivityType, &v.DurationS, &v.DistanceM, &b, &failed); e != nil {
-			return out, e
-		}
-		v.StartUs = t.UnixMicro()
-		v.RouteStatus = "unavailable_no_read_api"
-		if e = json.Unmarshal(b, &v.Metrics); e != nil {
-			return out, e
-		}
-		v.AnalysisStatus = "pending"
-		if len(v.Metrics) > 0 {
-			v.AnalysisStatus = "published"
-		}
-		if failed {
-			v.AnalysisStatus = "failed"
-		}
-		out.Items = append(out.Items, v)
-	}
-	if e = rows.Err(); e != nil {
-		return out, e
-	}
+	out.Items = items
 	if len(out.Items) > limit {
 		out.Items = out.Items[:limit]
 		last := out.Items[limit-1]
@@ -96,6 +77,61 @@ func (s *Store) ProductWorkouts(ctx context.Context, p syncing.Principal, before
 	}
 	return out, nil
 }
+
+// ProductWorkoutsInWindow returns every Workout starting in [from, to),
+// newest first, as one page without a cursor: the statistics page reads its
+// whole period at once instead of walking the cursor chain back to it. The
+// window has the bounds of the distance-distribution read.
+func (s *Store) ProductWorkoutsInWindow(ctx context.Context, p syncing.Principal, from, to time.Time) (product.Page, error) {
+	out := product.Page{Items: []product.Workout{}}
+	if !to.After(from) || to.Sub(from) > MaxDistributionWindow {
+		return out, syncing.Fail(422, "invalid_statistics_window")
+	}
+	items, e := s.queryProductWorkouts(ctx, ` WHERE w.dataset_id=$1 AND w.event_start>=$2 AND w.event_start<$3 ORDER BY w.event_start DESC,w.workout_uuid DESC LIMIT $4`, p.DatasetID, from, to, MaxDistributionWorkouts+1)
+	if e != nil {
+		return out, e
+	}
+	if len(items) > MaxDistributionWorkouts {
+		return out, syncing.Fail(422, "statistics_window_too_large")
+	}
+	out.Items = items
+	return out, nil
+}
+
+// queryProductWorkouts reads Workout summaries; where holds the WHERE,
+// ORDER BY and LIMIT clauses.
+func (s *Store) queryProductWorkouts(ctx context.Context, where string, args ...any) ([]product.Workout, error) {
+	items := []product.Workout{}
+	rows, e := s.Pool.Query(ctx, `SELECT w.workout_uuid::text,w.event_start,w.activity_type,w.duration_us/1000000.0,`+productDistance+`,COALESCE(m.metrics,'[]'::jsonb),COALESCE(failure.failed,false)`+productWorkoutFrom+where, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v product.Workout
+		var t time.Time
+		var b []byte
+		var failed bool
+		if e = rows.Scan(&v.ID, &t, &v.ActivityType, &v.DurationS, &v.DistanceM, &b, &failed); e != nil {
+			return nil, e
+		}
+		v.StartUs = t.UnixMicro()
+		v.RouteStatus = "unavailable_no_read_api"
+		if e = json.Unmarshal(b, &v.Metrics); e != nil {
+			return nil, e
+		}
+		v.AnalysisStatus = "pending"
+		if len(v.Metrics) > 0 {
+			v.AnalysisStatus = "published"
+		}
+		if failed {
+			v.AnalysisStatus = "failed"
+		}
+		items = append(items, v)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) ProductOverview(ctx context.Context, p syncing.Principal) (product.Overview, error) {
 	out := product.Overview{Days: []product.Day{}}
 	// Dataset calendar boundaries, including DST; exactly two calendar weeks.

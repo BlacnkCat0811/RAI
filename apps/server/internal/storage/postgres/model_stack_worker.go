@@ -76,6 +76,18 @@ func (s *Store) ProcessModelStack(ctx context.Context, l Lease, now time.Time) (
 	if err != nil {
 		return "", err
 	}
+	baseLimit := distanceBasesPerJob
+	if day == captured.In(loc).Format(time.DateOnly) {
+		baseLimit = distanceBasesToday
+	}
+	bases, err := stackDistanceBases(ctx, tx, l.DatasetID, baseLimit)
+	if err != nil {
+		return "", err
+	}
+	if len(bases) > 0 {
+		results = append(results, stackArtifact{key: distanceBaseKey, value: bases})
+	}
+	analysis.Mark(ctx, "distance_bases")
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
@@ -160,6 +172,12 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 			}
 			if c, ok := a.value.(workoutCaches); ok {
 				caches = c
+				continue
+			}
+			if b, ok := a.value.(distanceBases); ok {
+				if err := writeDistanceBases(ctx, tx, l.DatasetID, b); err != nil {
+					return "", err
+				}
 				continue
 			}
 			if err := writeStackArtifact(ctx, tx, l, day, manifest, revision, a); err != nil {

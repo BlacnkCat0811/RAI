@@ -43,17 +43,27 @@ func hrReferenceAt(ctx context.Context, q interface {
 	var out modelinput.HRReference
 	var payload []byte
 	var from time.Time
-	err := q.QueryRow(ctx, `SELECT i.id::text,i.effective_from,i.payload FROM athlete_model_inputs i
- WHERE i.dataset_id=$1 AND i.kind='hr_reference' AND i.input_schema='rai.hr_reference/2' AND i.revokes_id IS NULL
- AND i.effective_from<=$2 AND (i.effective_through IS NULL OR i.effective_through>$2)
- AND NOT EXISTS(SELECT 1 FROM athlete_model_inputs r WHERE r.dataset_id=i.dataset_id AND r.revokes_id=i.id)
- ORDER BY i.effective_from DESC,i.created_at DESC,i.id LIMIT 1`, dataset, at).Scan(&out.ID, &from, &payload)
+	err := q.QueryRow(ctx, hrReferenceAtSQL, dataset, at).Scan(&out.ID, &from, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	return parseHRReference(out.ID, from, payload), nil
+}
+
+// hrReferenceAtSQL selects (id, effective_from, payload) of the HR reference
+// effective at the instant $2 of dataset $1; hrReferenceAt and batched reads
+// share it.
+const hrReferenceAtSQL = `SELECT i.id::text,i.effective_from,i.payload FROM athlete_model_inputs i
+ WHERE i.dataset_id=$1 AND i.kind='hr_reference' AND i.input_schema='rai.hr_reference/2' AND i.revokes_id IS NULL
+ AND i.effective_from<=$2 AND (i.effective_through IS NULL OR i.effective_through>$2)
+ AND NOT EXISTS(SELECT 1 FROM athlete_model_inputs r WHERE r.dataset_id=i.dataset_id AND r.revokes_id=i.id)
+ ORDER BY i.effective_from DESC,i.created_at DESC,i.id LIMIT 1`
+
+// parseHRReference decodes one stored HR reference; nil when it is unusable.
+func parseHRReference(id string, from time.Time, payload []byte) *modelinput.HRReference {
 	var x struct {
 		Max    float64  `json:"maxHR"`
 		Rest   *float64 `json:"restingHR"`
@@ -61,11 +71,11 @@ func hrReferenceAt(ctx context.Context, q interface {
 		Method string   `json:"method"`
 	}
 	if json.Unmarshal(payload, &x) != nil || x.Max <= 0 {
-		return nil, nil
+		return nil
 	}
-	out.MaxHR, out.RestingHR, out.MeasuredAt, out.Method = x.Max, x.Rest, x.At, x.Method
+	out := modelinput.HRReference{ID: id, MaxHR: x.Max, RestingHR: x.Rest, MeasuredAt: x.At, Method: x.Method}
 	out.EffectiveFrom = from.UTC().Format(time.RFC3339)
-	return &out, nil
+	return &out
 }
 
 // CurrentHRReference returns the HR reference effective now, or nil.

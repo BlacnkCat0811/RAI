@@ -1,6 +1,7 @@
 package workoutdetail
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"testing"
@@ -116,5 +117,43 @@ func TestDistanceDistributionZeroSpeedConflictsAndExtremeInputs(t *testing.T) {
 		if BuildDistanceDistribution(0, 100e6, Ptr(400), obs, nil, 50, 200) != nil {
 			t.Fatal("overflow must be unavailable")
 		}
+	}
+}
+
+// A stored base gives exactly the distribution a direct build gives, for any
+// HR reference, after a JSON round trip.
+func TestDistanceBaseRoundTripMatchesDirectBuild(t *testing.T) {
+	var obs []Observation
+	for i := int64(0); i < 900; i++ {
+		start, end := i*2e6, (i+1)*2e6
+		obs = append(obs, Observation{Type: RunningSpeed, StartUs: start, EndUs: end, Value: 2.4 + 0.9*math.Sin(float64(i)/37), Unit: "m/s"})
+		obs = append(obs, Observation{Type: HeartRate, StartUs: start, EndUs: end, Value: float64(118 + (i*7)%64), Unit: "count/min"})
+	}
+	// An overlapping conflicting HR interval and a pause.
+	obs = append(obs, Observation{Type: HeartRate, StartUs: 100e6, EndUs: 104e6, Value: 99, Unit: "count/min"})
+	events := []EventBoundary{{Type: 1, StartUs: 600e6, EndUs: 640e6}, {Type: 2, StartUs: 640e6, EndUs: 640e6}}
+	base := BuildDistanceBase(0, 1800e6, Ptr(4300), obs, events)
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored DistanceBase
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range [][2]float64{{50, 190}, {48.5, 201}, {0, 190}, {60, 55}} {
+		direct, _ := json.Marshal(BuildDistanceDistribution(0, 1800e6, Ptr(4300), obs, events, ref[0], ref[1]))
+		fromBase, _ := json.Marshal(stored.Distribution(ref[0], ref[1]))
+		if string(direct) != string(fromBase) {
+			t.Fatalf("reference %v:\n direct=%s\n   base=%s", ref, direct, fromBase)
+		}
+	}
+	if (DistanceBase{}).Distribution(50, 190) != nil || BuildDistanceBase(0, 10e6, nil, obs, nil).Distribution(50, 190) != nil {
+		t.Fatal("an unavailable base produced a distribution")
+	}
+	stale := stored
+	stale.Policy = "distance-base/0"
+	if stale.Distribution(50, 190) != nil {
+		t.Fatal("a base of another policy was used")
 	}
 }

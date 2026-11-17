@@ -115,14 +115,25 @@ final class ProductModel {
   var statisticsLoading = false
   var statisticsError: String?
   private var statisticsRequests = RunningStatisticsRequests()
+  private var statisticsCache = RunningStatisticsCache()
   var statisticsTimezone: TimeZone {
     TimeZone(identifier: data.overview.string("timezone")) ?? .current
   }
-  func loadStatistics(_ window: RunningStatisticsWindow) async {
+  /// Paints a previously read window at once. It is read again only when the
+  /// home has refreshed since (`statisticsRevision`) or `force` is set (pull
+  /// to refresh, retry); the cached totals stay on screen meanwhile.
+  func loadStatistics(_ window: RunningStatisticsWindow, force: Bool = false) async {
     let request = statisticsRequests.begin()
-    statisticsLoading = true
+    let revision = statisticsRevision
     statisticsError = nil
-    statistics = nil
+    if let cached = statisticsCache.entry(for: window) {
+      statistics = cached.statistics
+      if cached.revision == revision, !force {
+        statisticsLoading = false
+        return
+      }
+    }
+    statisticsLoading = true
     defer { if statisticsRequests.accepts(request) { statisticsLoading = false } }
     await configure()
     guard let api else {
@@ -133,6 +144,7 @@ final class ProductModel {
       let result = try await api.runningStatistics(window: window)
       guard statisticsRequests.accepts(request), !Task.isCancelled else { return }
       statistics = result
+      statisticsCache.store(result, revision: revision)
     } catch is CancellationError {
       return
     } catch {
@@ -242,6 +254,7 @@ final class ProductModel {
   func reconnect() async {
     guard !loading else { return }
     statisticsRequests.invalidate()
+    statisticsCache.removeAll()
     statisticsRevision += 1
     statistics = nil
     statisticsLoading = false
@@ -269,10 +282,34 @@ final class ProductModel {
   private func saveHomeCache(_ snapshot: ProductSnapshot) {
     guard let url = cacheURL() else { return }
     let previous = homeCacheWrite
+    let trainingLoad = trainingLoadPoints
     homeCacheWrite = Task.detached(priority: .utility) {
       await previous?.value
-      guard let bytes = ProductSnapshotCache.encode(snapshot) else { return }
+      guard let bytes = ProductSnapshotCache.encode(snapshot, trainingLoad: trainingLoad) else { return }
       try? bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+  }
+  /// Time of the last refresh that needed no retry.
+  private var lastRefreshSucceededAt: Date?
+  /// A return to the foreground refreshes only when the home may be out of
+  /// date (see `ProductRefreshPolicy.foregroundRefreshDue`).
+  func sceneBecameActive(lastUploadAt: Date?) async {
+    guard ProductRefreshPolicy.foregroundRefreshDue(lastSuccess: lastRefreshSucceededAt, lastUpload: lastUploadAt,
+      hasPendingWrites: pending != nil || pendingModelInput != nil, now: Date())
+    else { return }
+    await refresh()
+  }
+  /// Follows a fresh upload: refreshes the home, backing off, until it shows
+  /// the server has taken the upload in. The caller cancels it when another
+  /// upload lands.
+  func followUpload(at uploadedAt: Date) async {
+    guard Date().timeIntervalSince(uploadedAt) < ProductRefreshPolicy.followUploadWithin else { return }
+    let before = data
+    for delay in ProductRefreshPolicy.afterUploadDelays {
+      try? await Task.sleep(for: .seconds(delay))
+      guard !Task.isCancelled else { return }
+      await refresh()
+      if data.showsUploadResult(since: before) { return }
     }
   }
   func refresh() async {
@@ -313,6 +350,8 @@ final class ProductModel {
         let cached = ProductSnapshotCache.decode(bytes)
       {
         data = cached
+        // The load chart paints with the cards instead of popping in later.
+        if trainingLoadPoints.isEmpty { trainingLoadPoints = ProductSnapshotCache.trainingLoad(bytes) }
       }
     }
     if previewOnly { return }
@@ -321,12 +360,19 @@ final class ProductModel {
     loading = false
     await resumePendingWrites()
     loading = true
-    let fetched = await api.load()
+    // Each read paints as it lands; the complete result replaces it below.
+    let before = data
+    let fetched = await api.load { [weak self] partial, keys in
+      await self?.applyArrived(partial, keys: keys, onto: before)
+    }
     // A refresh SwiftUI cancelled (the pull gesture ended or the view went
     // away) did not fail: keep what is on screen and record nothing.
     if Task.isCancelled { return }
-    let loaded = fetched.keepingLastGood(from: data).keepingPublishedAthlete(from: data)
-    if !ProductLoadFailures.needsRetry(loaded.failures) { saveHomeCache(loaded) }
+    let loaded = fetched.keepingLastGood(from: before).keepingPublishedAthlete(from: before)
+    if !ProductLoadFailures.needsRetry(loaded.failures) {
+      saveHomeCache(loaded)
+      lastRefreshSucceededAt = Date()
+    }
     let stateStart = Date()
     data = loaded
     statisticsRevision += 1
@@ -336,6 +382,10 @@ final class ProductModel {
     error = ProductLoadFailures.needsRetry(data.failures) ? "部分数据暂不可用，可下拉重试。" : nil
     watchAthleteRecompute()
     log.info("home_load_ms=\(Date().timeIntervalSince(start)*1000,privacy:.public)")
+  }
+  private func applyArrived(_ partial: ProductSnapshot, keys: Set<String>, onto before: ProductSnapshot) {
+    guard loading else { return }
+    data = before.applyingArrived(partial, keys: keys)
   }
   /// Submits one user-entered model input. The server assigns receipt time and
   /// known-at; the app never edits or deletes an accepted input locally.
@@ -466,15 +516,15 @@ final class ProductModel {
     }
     if !Task.isCancelled, !data.athleteRefreshFailed { saveHomeCache(data) }
   }
-  /// Every sync makes the server recompute today's release (about a minute or
-  /// two). Re-read the athlete model until the new release is published, then
-  /// refresh the whole home once; no fixed polling otherwise.
+  /// Every sync makes the server recompute today's release (usually a few
+  /// seconds when warm). Re-read the athlete model, backing off, until the new
+  /// release is published, then refresh the whole home once.
   private var recomputeWatch: Task<Void, Never>?
   private func watchAthleteRecompute() {
     guard data.athleteUpdating, recomputeWatch == nil else { return }
     recomputeWatch = Task { [weak self] in
-      for _ in 0..<16 {
-        try? await Task.sleep(for: .seconds(15))
+      for delay in ProductRefreshPolicy.recomputeDelays {
+        try? await Task.sleep(for: .seconds(delay))
         guard let self, !Task.isCancelled else { return }
         await self.refreshAthleteAssignment()
         if !self.data.athleteUpdating {
@@ -493,7 +543,10 @@ final class ProductModel {
     guard data.athlete?.supportsPresentation == true,
       let page = try? await loadAthleteHistory(metric: "trainingLoad")
     else { return }
-    trainingLoadPoints = TrainingLoadSeries.points(fromAthlete: page.points)
+    let points = TrainingLoadSeries.points(fromAthlete: page.points)
+    guard points != trainingLoadPoints else { return }
+    trainingLoadPoints = points
+    if !ProductLoadFailures.needsRetry(data.failures) { saveHomeCache(data) }
   }
   func loadAthleteHistory(metric: String) async throws -> AthleteHistoryPage {
     guard let api else { throw SyncFailure.invalid("configure_development_api_first") }
@@ -641,7 +694,8 @@ final class ProductModel {
   /// An empty array means the Workout has no usable route.
   var homeRoutes: [String: [ProductCore.RoutePoint]] = [:]
   private var homeRoutesRestored = false
-  func loadHomeRoute(_ id: String) async {
+  func loadHomeRoute(_ workout: ProductWorkout) async {
+    let id = workout.id
     if !homeRoutesRestored, let disk = routeDiskCache() {
       homeRoutesRestored = true
       let stored = await Task.detached(operation: { disk.load() }).value
@@ -655,7 +709,9 @@ final class ProductModel {
     guard let detail = try? await api.workoutDetail(id), detail.workout.workoutID == id else { return }
     let route = HomeRouteShape.downsample(detail.route.points)
     homeRoutes[id] = route
-    if let disk = routeDiskCache() { Task.detached(priority: .utility) { disk.save(id, route) } }
+    let end = workout.date.addingTimeInterval(max(0, workout.raw.number("durationS") ?? 0))
+    let emptyUntil = route.isEmpty ? HomeRouteDiskCache.emptyExpiry(workoutEnd: end) : nil
+    if let disk = routeDiskCache() { Task.detached(priority: .utility) { disk.save(id, route, emptyUntil: emptyUntil) } }
     // Opening this Workout then paints the fetched detail at once and only
     // revalidates behind it.
     if detailCache[id] == nil { detailCache[id] = (detail, nil, nil) }

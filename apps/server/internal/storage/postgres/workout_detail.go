@@ -6,8 +6,11 @@ import (
 	"errors"
 	"math"
 	"rai/server/internal/hrref"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"rai/server/internal/analysis"
@@ -76,6 +79,69 @@ type workoutDetailData struct {
 	Batches     int
 	LastBatchAt time.Time
 	LastFactAt  time.Time
+
+	// memo holds results derived from the facts alone. A cached fact snapshot
+	// shares one memo across requests, so each is computed at most once.
+	memo *detailMemo
+}
+
+// detailMemo is computed lazily and only from the immutable facts, never from
+// the analysis overlay. Every returned slice is shared and must stay read-only.
+type detailMemo struct {
+	indexOnce sync.Once
+	byType    map[string][]workoutdetail.Observation
+
+	splitsOnce sync.Once
+	splits     []workoutdetail.Split
+	grade      *workoutdetail.GradeSummary
+	markers    []workoutdetail.KilometerMarker
+
+	bundleOnce sync.Once
+	bundle     workoutdetail.SeriesBundle
+}
+
+// memoized returns the shared memo. Only snapshots built outside the loader
+// (tests, lightweight reads) lack one, and those are never shared.
+func (d *workoutDetailData) memoized() *detailMemo {
+	if d.memo == nil {
+		d.memo = &detailMemo{}
+	}
+	return d.memo
+}
+
+// overlayCopy returns a request-local view of cached facts: the facts and the
+// memo are shared, every overlay field starts empty.
+func (d *workoutDetailData) overlayCopy() *workoutDetailData {
+	return &workoutDetailData{
+		ID: d.ID, Start: d.Start, End: d.End, DurationUs: d.DurationUs, ActivityType: d.ActivityType,
+		Source: d.Source, Payload: d.Payload, ReceivedAt: d.ReceivedAt,
+		Enrichments: d.Enrichments, Statistics: d.Statistics, Events: d.Events, Activities: d.Activities,
+		Observations: d.Observations, SampleCounts: d.SampleCounts, SeriesCounts: d.SeriesCounts, LastObservedByType: d.LastObservedByType,
+		Route: d.Route, RoutePoints: d.RoutePoints, RouteCount: d.RouteCount, RouteSealed: d.RouteSealed,
+		Batches: d.Batches, LastBatchAt: d.LastBatchAt, LastFactAt: d.LastFactAt,
+		memo: d.memoized(),
+	}
+}
+
+// obs returns the observations of one type in load order (the order a filter
+// over d.Observations yields), from an index built once.
+func (d *workoutDetailData) obs(kind string) []workoutdetail.Observation {
+	m := d.memoized()
+	m.indexOnce.Do(func() {
+		m.byType = map[string][]workoutdetail.Observation{}
+		for _, o := range d.Observations {
+			m.byType[o.Type] = append(m.byType[o.Type], o)
+		}
+		for k, xs := range m.byType {
+			m.byType[k] = xs[:len(xs):len(xs)]
+		}
+	})
+	return m.byType[kind]
+}
+
+// coverage is seriesCoverage over the indexed observations of one type.
+func (d *workoutDetailData) coverage(kind string) *float64 {
+	return coverageOf(slices.Clone(d.obs(kind)), kind, d.Start.UnixMicro(), d.End.UnixMicro())
 }
 
 type enrichmentRow struct {
@@ -101,24 +167,48 @@ type executionRow struct {
 // review, which replays the 90-day running-fitness state, has its own read. Series and freshness reads skip
 // them: they are by far the most expensive part of the snapshot and freshness
 // is polled while the page is open.
+//
+// The Workout's facts come from the process cache when the dataset has not
+// committed since they were read (see workout_detail_cache.go); the published
+// analysis overlay is always read in this request's snapshot.
 func (s *Store) loadWorkoutDetailData(ctx context.Context, p syncing.Principal, id string, withAnalysis bool) (*workoutDetailData, error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	d, err := loadWorkoutDetailTx(ctx, tx, p, id, withAnalysis)
+	facts, err := cachedWorkoutFacts(ctx, tx, p, id)
 	if err != nil {
+		return nil, err
+	}
+	d := facts.overlayCopy()
+	if err = loadDetailOverlay(ctx, tx, p, id, d, withAnalysis); err != nil {
 		return nil, err
 	}
 	return d, tx.Commit(ctx)
 }
 
 // loadWorkoutDetailTx reads one Workout's detail snapshot inside the caller's
-// read-only transaction.
+// read-only transaction, without the process cache.
 func loadWorkoutDetailTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string, withAnalysis bool) (*workoutDetailData, error) {
+	d, err := loadWorkoutFactsTx(ctx, tx, p, id)
+	if err != nil {
+		return nil, err
+	}
+	if err = loadDetailOverlay(ctx, tx, p, id, d, withAnalysis); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// loadWorkoutFactsTx reads the Workout's synced facts: the Workout, its
+// enrichments, statistics, events, activities, samples, sealed series and
+// sealed route. Every write of these facts advances datasets.commit_rev, which
+// is what lets the cache reuse the result. Nothing here depends on the model
+// stack, the training plan or HR references.
+func loadWorkoutFactsTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string) (*workoutDetailData, error) {
 	var err error
-	d := &workoutDetailData{ID: id, SampleCounts: map[string]int{}, SeriesCounts: map[string]int{}, LastObservedByType: map[string]time.Time{}}
+	d := &workoutDetailData{ID: id, SampleCounts: map[string]int{}, SeriesCounts: map[string]int{}, LastObservedByType: map[string]time.Time{}, memo: &detailMemo{}}
 	var payload []byte
 	err = tx.QueryRow(ctx, `SELECT event_start,event_end,duration_us,activity_type,source_bundle_id,payload,first_received_at
 		FROM workouts WHERE dataset_id=$1 AND workout_uuid=$2`, p.DatasetID, id).
@@ -347,25 +437,33 @@ func loadWorkoutDetailTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id
 		}
 	}
 
+	return d, nil
+}
+
+// loadDetailOverlay adds what is not a synced fact of this Workout: the
+// published analysis of the active stack, HR references and the training
+// execution. It writes only overlay fields, never the shared facts.
+func loadDetailOverlay(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string, d *workoutDetailData, withAnalysis bool) error {
+	var err error
 	if withAnalysis {
 		if err = loadFeatureAnalysis(ctx, tx, p, id, d); err != nil {
-			return nil, err
+			return err
 		}
 		if err = loadRunFitnessDetail(ctx, tx, p, id, d); err != nil {
-			return nil, err
+			return err
 		}
 		if err = loadModelQualification(ctx, tx, p, id, d); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
 	if err = loadPublishedWorkoutLoad(ctx, tx, p, id, d); err != nil {
-		return nil, err
+		return err
 	}
 
 	if withAnalysis {
 		if err = loadDetailReferences(ctx, tx, p, d); err != nil {
-			return nil, err
+			return err
 		}
 	}
 
@@ -379,14 +477,14 @@ func loadWorkoutDetailTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id
 		Scan(&ex.ID, &ex.Revision, &ex.Status, &snapshot, &ex.Notes, &ex.WorkoutID, &completed, &ex.Version)
 	if err == nil {
 		if err = json.Unmarshal(snapshot, &ex.Snapshot); err != nil {
-			return nil, syncing.Fail(500, "execution_snapshot_invalid")
+			return syncing.Fail(500, "execution_snapshot_invalid")
 		}
 		ex.CompletedAt = completed
 		d.Execution = &ex
 	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
+		return err
 	}
-	return d, nil
+	return nil
 }
 
 // loadDetailReferences resolves the HR zone bounds of the detail page: the
@@ -493,7 +591,11 @@ func (d *workoutDetailData) stats() []workoutdetail.Statistic {
 }
 
 func (d *workoutDetailData) seriesBundle() workoutdetail.SeriesBundle {
-	return workoutdetail.BuildSeries(d.Start.UnixMicro(), d.End.UnixMicro(), d.Observations, d.Route)
+	m := d.memoized()
+	m.bundleOnce.Do(func() {
+		m.bundle = workoutdetail.BuildSeries(d.Start.UnixMicro(), d.End.UnixMicro(), d.Observations, d.Route)
+	})
+	return m.bundle
 }
 
 func (d *workoutDetailData) measured() ([]workoutdetail.ActivityBoundary, []workoutdetail.EventBoundary) {
@@ -563,15 +665,21 @@ func (d *workoutDetailData) planContext() *workoutdetail.PlanContext {
 	return &workoutdetail.PlanContext{LocalDate: s.Date, Kind: s.Type, Revision: d.Execution.Version, DistanceM: &dist, DurationS: s.DurationS, HasStructure: len(s.Steps) > 0, Steps: steps}
 }
 
-func (d *workoutDetailData) splitsAndGrade() ([]workoutdetail.Split, *workoutdetail.GradeSummary, []workoutdetail.KilometerMarker, workoutdetail.SeriesBundle) {
-	distance := d.distanceMeters()
-	if distance == nil || *distance <= 0 {
-		return nil, &workoutdetail.GradeSummary{PolicyVersion: workoutdetail.GradePolicyVersion, ReasonCodes: []string{"no_official_distance"}}, nil, d.seriesBundle()
-	}
-	bundle := d.seriesBundle()
-	heart, steps, speed := obsByType(d.Observations, workoutdetail.HeartRate), obsByType(d.Observations, workoutdetail.StepCount), obsByType(d.Observations, workoutdetail.RunningSpeed)
-	splits, grade, markers := workoutdetail.BuildSplits(d.Start.UnixMicro(), d.End.UnixMicro(), *distance, speed, heart, steps, d.Route)
-	return splits, grade, markers, bundle
+// splitsAndGrade returns the kilometer splits, grade summary and markers,
+// computed once per fact snapshot. The splits slice is shared: callers that
+// change an element must clone it first.
+func (d *workoutDetailData) splitsAndGrade() ([]workoutdetail.Split, *workoutdetail.GradeSummary, []workoutdetail.KilometerMarker) {
+	m := d.memoized()
+	m.splitsOnce.Do(func() {
+		distance := d.distanceMeters()
+		if distance == nil || *distance <= 0 {
+			m.grade = &workoutdetail.GradeSummary{PolicyVersion: workoutdetail.GradePolicyVersion, ReasonCodes: []string{"no_official_distance"}}
+			return
+		}
+		m.splits, m.grade, m.markers = workoutdetail.BuildSplits(d.Start.UnixMicro(), d.End.UnixMicro(), *distance,
+			d.obs(workoutdetail.RunningSpeed), d.obs(workoutdetail.HeartRate), d.obs(workoutdetail.StepCount), d.Route)
+	})
+	return m.splits, m.grade, m.markers
 }
 
 func obsByType(obs []workoutdetail.Observation, kind string) []workoutdetail.Observation {
@@ -638,34 +746,66 @@ func (d *workoutDetailData) average(kind string, stats []workoutdetail.Statistic
 		if steps := workoutdetail.StatisticSum(stats, workoutdetail.StepCount); steps != nil && durationS > 0 {
 			return workoutdetail.Ptr(*steps / (durationS / 60))
 		}
-		return workoutdetail.CadenceFromSteps(obsByType(d.Observations, workoutdetail.StepCount), durationS)
+		return workoutdetail.CadenceFromSteps(d.obs(workoutdetail.StepCount), durationS)
 	case workoutdetail.RunningPower:
-		return workoutdetail.WeightedAverage(d.Observations, kind, d.Start.UnixMicro(), d.End.UnixMicro())
+		return workoutdetail.WeightedAverage(d.obs(kind), kind, d.Start.UnixMicro(), d.End.UnixMicro())
 	case workoutdetail.StrideLength:
-		return weightedConverted(d.Observations, kind, d.Start.UnixMicro(), d.End.UnixMicro(), func(v float64, unit string) float64 {
+		return weightedConverted(d.obs(kind), kind, d.Start.UnixMicro(), d.End.UnixMicro(), func(v float64, unit string) float64 {
 			if unit == "cm" {
 				return v / 100
 			}
 			return v
 		})
 	case workoutdetail.VerticalOscillation:
-		return weightedConverted(d.Observations, kind, d.Start.UnixMicro(), d.End.UnixMicro(), func(v float64, unit string) float64 {
+		return weightedConverted(d.obs(kind), kind, d.Start.UnixMicro(), d.End.UnixMicro(), func(v float64, unit string) float64 {
 			if unit == "m" {
 				return v * 100
 			}
 			return v
 		})
 	case workoutdetail.GroundContactTime:
-		return weightedConverted(d.Observations, kind, d.Start.UnixMicro(), d.End.UnixMicro(), func(v float64, unit string) float64 {
+		return weightedConverted(d.obs(kind), kind, d.Start.UnixMicro(), d.End.UnixMicro(), func(v float64, unit string) float64 {
 			if unit == "s" {
 				return v * 1000
 			}
 			return v
 		})
 	case workoutdetail.HeartRate:
-		return workoutdetail.WeightedAverage(d.Observations, kind, d.Start.UnixMicro(), d.End.UnixMicro())
+		return workoutdetail.WeightedAverage(d.obs(kind), kind, d.Start.UnixMicro(), d.End.UnixMicro())
 	}
 	return nil
+}
+
+// verifiedFeatures remembers feature artifacts whose payload already
+// re-encoded to their stored content hash in this process. Published
+// artifacts are immutable (rai_analysis_immutable), so a payload that matched
+// once still matches; the key carries the hash, so another payload is checked
+// again.
+var verifiedFeatures = struct {
+	sync.Mutex
+	m map[string]struct{}
+}{m: map[string]struct{}{}}
+
+const verifiedFeaturesMax = 4096
+
+func verifiedFeatureArtifact(dataset, stack, id string, generation int64, hash string, check func() bool) bool {
+	key := dataset + "|" + stack + "|" + strings.ToLower(id) + "|" + strconv.FormatInt(generation, 10) + "|" + hash
+	verifiedFeatures.Lock()
+	_, ok := verifiedFeatures.m[key]
+	verifiedFeatures.Unlock()
+	if ok {
+		return true
+	}
+	if !check() {
+		return false
+	}
+	verifiedFeatures.Lock()
+	if len(verifiedFeatures.m) >= verifiedFeaturesMax {
+		verifiedFeatures.m = map[string]struct{}{}
+	}
+	verifiedFeatures.m[key] = struct{}{}
+	verifiedFeatures.Unlock()
+	return true
 }
 
 func loadFeatureAnalysis(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string, d *workoutDetailData) error {
@@ -691,7 +831,10 @@ func loadFeatureAnalysis(ctx context.Context, tx pgx.Tx, p syncing.Principal, id
 	if err = json.Unmarshal(payload, &f); err != nil || f.Schema != schema || f.DatasetID != p.DatasetID || f.WorkoutID != id || (f.StackID != stack && f.StackID != wf.StackID()) || f.Generation != generation {
 		return syncing.Fail(500, "workout_feature_invalid")
 	}
-	if _, canonicalHash, err := f.MarshalArtifact(); err != nil || canonicalHash != hash {
+	if !verifiedFeatureArtifact(p.DatasetID, stack, id, generation, hash, func() bool {
+		_, canonicalHash, err := f.MarshalArtifact()
+		return err == nil && canonicalHash == hash
+	}) {
 		return syncing.Fail(500, "workout_feature_invalid")
 	}
 	reasons := make([]string, 0, len(f.Reasons))
@@ -713,11 +856,21 @@ func loadModelQualification(ctx context.Context, tx pgx.Tx, p syncing.Principal,
 	err := tx.QueryRow(ctx, `SELECT r.feature->'qualification',r.load FROM model_workout_results r
  JOIN analysis_model_channels c ON c.dataset_id=r.dataset_id AND c.stack_id=r.stack_id AND c.channel='active'
  WHERE r.dataset_id=$1 AND r.workout_uuid=$2`, p.DatasetID, id).Scan(&raw, &loadJSON)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (len(raw) == 0 || string(raw) == "null") {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	return applyModelQualification(raw, loadJSON, d)
+}
+
+// applyModelQualification sets the qualification, load focus, training
+// effect and HR reference evidence from the active stack's Workout result
+// columns feature->'qualification' and load.
+func applyModelQualification(raw, loadJSON []byte, d *workoutDetailData) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
 	}
 	var q wf.Qualifications
 	if json.Unmarshal(raw, &q) != nil {
@@ -800,7 +953,7 @@ func (d *workoutDetailData) buildDetail() workoutdetail.Detail {
 	if h := d.heartCoverage(); d.AnalysisAvailable && h != nil {
 		out.Workout.HeartRateCoverage = h
 	}
-	_, grade, markers, _ := d.splitsAndGrade()
+	_, grade, markers := d.splitsAndGrade()
 	out.Summary.AveragePaceSPerKm = out.Workout.AveragePaceSPerKm
 	if d.AnalysisAvailable && grade != nil {
 		out.Summary.GradeAdjustedPaceSPerKm = grade.GradeAdjustedPaceSPerKm
@@ -828,7 +981,7 @@ func (d *workoutDetailData) buildDetail() workoutdetail.Detail {
 	out.Route = workoutdetail.Route{Points: routePoints, KilometerMarkers: markers, PointCount: d.RouteCount}
 
 	// Coverage values feed the feature-quality score, never the training score.
-	coverages := []*float64{out.Workout.HeartRateCoverage, seriesCoverage(d.Observations, workoutdetail.RunningCadence, d.Start.UnixMicro(), d.End.UnixMicro()), seriesCoverage(d.Observations, workoutdetail.RunningPower, d.Start.UnixMicro(), d.End.UnixMicro()), out.Summary.RouteQuality}
+	coverages := []*float64{out.Workout.HeartRateCoverage, d.coverage(workoutdetail.RunningCadence), d.coverage(workoutdetail.RunningPower), out.Summary.RouteQuality}
 	if d.AnalysisAvailable {
 		out.Workout.SourceConfidence = d.sourceConfidence()
 		out.Workout.QualityScore = workoutdetail.QualityScore(coverages, out.Workout.SourceConfidence)
@@ -858,7 +1011,7 @@ func (d *workoutDetailData) buildDetail() workoutdetail.Detail {
 	{
 		var zones *workoutdetail.ZoneSummary
 		if d.AnalysisAvailable && d.ZoneMaxHR > 0 && d.ZoneRestHR > 0 {
-			zones = workoutdetail.BuildHRZones(d.Start.UnixMicro(), d.End.UnixMicro(), elapsed, obsByType(d.Observations, workoutdetail.HeartRate), d.ZoneRestHR, d.ZoneMaxHR)
+			zones = workoutdetail.BuildHRZones(d.Start.UnixMicro(), d.End.UnixMicro(), elapsed, d.obs(workoutdetail.HeartRate), d.ZoneRestHR, d.ZoneMaxHR)
 			if zones != nil && d.Execution != nil {
 				workoutdetail.ApplyStimulusScores(zones, d.planContext(), zones.HeartRateCoverage, elapsed)
 			}
@@ -914,7 +1067,7 @@ func (d *workoutDetailData) heartCoverage() *float64 {
 	if m := d.metric("heart_rate_coverage"); m != nil && m.Value != nil {
 		return m.Value
 	}
-	return seriesCoverage(d.Observations, workoutdetail.HeartRate, d.Start.UnixMicro(), d.End.UnixMicro())
+	return d.coverage(workoutdetail.HeartRate)
 }
 
 // seriesCoverage returns the union of observation intervals over the Workout
@@ -923,7 +1076,15 @@ func seriesCoverage(obs []workoutdetail.Observation, kind string, start, end int
 	if end <= start {
 		return nil
 	}
-	xs := obsByType(obs, kind)
+	return coverageOf(obsByType(obs, kind), kind, start, end)
+}
+
+// coverageOf is seriesCoverage over observations already of one type; it
+// sorts xs in place, so xs must be owned by the caller.
+func coverageOf(xs []workoutdetail.Observation, kind string, start, end int64) *float64 {
+	if end <= start {
+		return nil
+	}
 	if kind == workoutdetail.HeartRate {
 		xs = workoutdetail.HeartRateSupport(xs)
 	}
@@ -1068,7 +1229,8 @@ func weightedConverted(obs []workoutdetail.Observation, kind string, start, end 
 func (d *workoutDetailData) buildSeries() workoutdetail.SeriesResponse {
 	duration := d.End.Sub(d.Start).Seconds()
 	out := workoutdetail.SeriesResponse{WorkoutID: d.ID, StartedAtUs: d.Start.UnixMicro(), EndedAtUs: d.End.UnixMicro(), DurationS: round1(duration)}
-	splits, grade, _, bundle := d.splitsAndGrade()
+	splits, grade, _ := d.splitsAndGrade()
+	bundle := d.seriesBundle()
 	out.Splits, out.Grade, out.Series = splits, grade, bundle
 	activities, events := d.measured()
 	plan := d.planContext()
@@ -1076,12 +1238,13 @@ func (d *workoutDetailData) buildSeries() workoutdetail.SeriesResponse {
 	if d.distanceMeters() != nil {
 		distance = *d.distanceMeters()
 	}
-	segments, match, note, measured := workoutdetail.BuildSegments(d.Start.UnixMicro(), d.End.UnixMicro(), distance, obsByType(d.Observations, workoutdetail.RunningSpeed), obsByType(d.Observations, workoutdetail.HeartRate), obsByType(d.Observations, workoutdetail.StepCount), d.Route, activities, events, plan)
+	segments, match, note, measured := workoutdetail.BuildSegments(d.Start.UnixMicro(), d.End.UnixMicro(), distance, d.obs(workoutdetail.RunningSpeed), d.obs(workoutdetail.HeartRate), d.obs(workoutdetail.StepCount), d.Route, activities, events, plan)
 	out.Segments, out.SegmentPlan, out.SegmentNote, out.HasMeasuredWorkoutSteps = segments, match, note, measured
 	if d.AnalysisAvailable {
 		out.Dynamics = workoutdetail.BuildDynamics(duration, bundle)
 	} else {
 		out.Grade = nil
+		out.Splits = slices.Clone(out.Splits)
 		for i := range out.Splits {
 			out.Splits[i].Grade = nil
 		}

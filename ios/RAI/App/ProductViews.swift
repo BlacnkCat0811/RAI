@@ -28,17 +28,15 @@ struct ProductTabs: View {
     }.tint(RAITheme.orange)
       .task { await model.refresh() }
       .onChange(of: sync.activeSessionID) { _, _ in model = ProductModel(); Task { await model.refresh() } }
-      .onChange(of: phase) { _, value in if value == .active { Task { await model.refresh() } } }
-      // No fixed polling. After a fresh upload the analysis needs a little time, so
-      // refresh once at ~30 s and once more at ~2 min; the task is cancelled if
-      // another upload lands or the tabs go away.
+      .onChange(of: phase) { _, value in
+        if value == .active { Task { await model.sceneBecameActive(lastUploadAt: sync.lastUploadAt) } }
+      }
+      // No fixed polling. After a fresh upload, refresh with back-off until the
+      // server shows it; the task is cancelled if another upload lands or the
+      // tabs go away.
       .task(id: sync.lastUploadAt) {
-        guard let uploadedAt = sync.lastUploadAt, Date().timeIntervalSince(uploadedAt) < 180 else { return }
-        for delay in [30, 90] {
-          try? await Task.sleep(for: .seconds(delay))
-          guard !Task.isCancelled else { return }
-          await model.refresh()
-        }
+        guard let uploadedAt = sync.lastUploadAt else { return }
+        await model.followUpload(at: uploadedAt)
       }
   }
 }
@@ -102,7 +100,7 @@ struct HomeView: View {
               } label: {
                 HomeRecentWorkoutCard(workout: workout, route: model.homeRoutes[workout.id] ?? (model.previewOnly ? [] : nil))
               }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("home.recent")
-                .task(id: workout.id) { await model.loadHomeRoute(workout.id) }
+                .task(id: workout.id) { await model.loadHomeRoute(workout) }
             } else {
               Text("还没有已同步的跑步记录").font(.subheadline).foregroundStyle(RAITheme.secondary)
             }
@@ -600,8 +598,11 @@ struct AthleteHistoryView: View {
   @Bindable var model: ProductModel
   @AppStorage(ExperimentalMetrics.key) private var showExperimental = false
   @State private var metric: String
-  @State private var page: AthleteHistoryPage?
+  /// Pages already read in this view, by metric: switching back paints at
+  /// once and is read again behind it.
+  @State private var pages: [String: AthleteHistoryPage] = [:]
   @State private var failed = false
+  private var page: AthleteHistoryPage? { pages[metric] }
 
   init(model: ProductModel, initialMetric: String = "trainingLoad") {
     self.model = model
@@ -641,15 +642,19 @@ struct AthleteHistoryView: View {
     .navigationBarTitleDisplayMode(.inline)
     .task(id: metric + ":" + String(model.data.athlete?.assignment.version ?? 0)) {
       failed = false
-      page = nil
       let requested = metric
+      // A page of another assignment can never be shown; drop it.
+      if let cached = pages[requested], cached.assignment != model.data.athlete?.assignment {
+        pages[requested] = nil
+      }
       do {
         let response = try await model.loadAthleteHistory(metric: requested)
-        if !Task.isCancelled, requested == metric, response.assignment == model.data.athlete?.assignment {
-          page = response
+        if !Task.isCancelled, response.metric == requested, response.assignment == model.data.athlete?.assignment {
+          pages[requested] = response
         }
       } catch {
-        if !Task.isCancelled { failed = true }
+        // A cached page stays on screen; only an empty view says it failed.
+        if !Task.isCancelled, requested == metric, pages[requested] == nil { failed = true }
       }
     }
   }
