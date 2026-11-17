@@ -344,3 +344,134 @@ func TestIncrementalLoadStateMatchesRebuild(t *testing.T) {
 		t.Fatalf("incremental path used only %d times", incremental)
 	}
 }
+
+// The day stack slides HistoryFrom (day - 186) forward every day. The
+// checkpoint must still hit whenever the overlapping [D-186, D-1] ledger is
+// unchanged, fall back when a historical load changes or a checkpoint is
+// malformed, and reproduce a fresh bounded rebuild on every step.
+func TestIncrementalLoadStateWithSlidingHistoryWindow(t *testing.T) {
+	rng := rand.New(rand.NewSource(29))
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	loads := map[int]*float64{}
+	for d := 0; d < 240; d++ {
+		switch rng.Intn(12) {
+		case 0, 1, 2:
+		case 3:
+			loads[d] = nil
+		default:
+			loads[d] = ptr(25 + rng.Float64()*95)
+		}
+	}
+	ledgerFor := func(day int) StateInput {
+		date := start.AddDate(0, 0, day)
+		in := StateInput{
+			DatasetID:   "synthetic",
+			Generation:  1,
+			Timezone:    "UTC",
+			From:        date.Format(time.DateOnly),
+			Through:     date.Format(time.DateOnly),
+			HistoryFrom: date.AddDate(0, 0, -186).Format(time.DateOnly),
+		}
+		for d, v := range loads {
+			if d >= day-186 && d <= day {
+				in.Loads = append(in.Loads, LedgerLoad{
+					WorkoutID: fmt.Sprint(d),
+					Day:       start.AddDate(0, 0, d).Format(time.DateOnly),
+					Load:      v,
+					Quality:   "complete",
+				})
+			}
+		}
+		return in
+	}
+	var cp *StateCheckpoint
+	hits := 0
+	for day := 200; day < 235; day++ {
+		if day == 215 {
+			// Today's own new workout is outside [D-186, D-1], so the previous
+			// checkpoint must still hit.
+			loads[day] = ptr(111)
+		}
+		if day == 220 {
+			// A historical workout inside [D-186, D-1] changes: must rebuild.
+			loads[day-50] = ptr(222)
+		}
+		in := ledgerFor(day)
+		r, next, used, err := CalculateLoadStateV2Incremental(in, cp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if day == 200 || day == 220 {
+			if used {
+				t.Fatalf("day %d unexpectedly used checkpoint", day)
+			}
+		} else {
+			if !used {
+				t.Fatalf("day %d missed incremental checkpoint with sliding HistoryFrom", day)
+			}
+			hits++
+		}
+		fresh, err := CalculateLoadStateV2(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := r.Days[0], fresh.Days[0]
+		if a.Quality != b.Quality || a.HistoryDaysObserved != b.HistoryDaysObserved || a.Imputed != b.Imputed ||
+			(a.Acute.Value == nil) != (b.Acute.Value == nil) || (a.Chronic.Value == nil) != (b.Chronic.Value == nil) || (a.Trend7 == nil) != (b.Trend7 == nil) {
+			t.Fatalf("day %d metadata/availability differs: %+v vs %+v", day, a, b)
+		}
+		for _, x := range [][2]*float64{{a.Acute.Value, b.Acute.Value}, {a.Chronic.Value, b.Chronic.Value}, {a.Trend7, b.Trend7}, {a.Balance, b.Balance}, {a.Ratio, b.Ratio}} {
+			if (x[0] == nil) != (x[1] == nil) {
+				t.Fatalf("day %d nil mismatch", day)
+			}
+			if x[0] != nil {
+				close(t, *x[0], *x[1], 1e-9)
+			}
+		}
+		cp = &next
+	}
+	if hits != 33 {
+		t.Fatalf("incremental hits=%d want 33", hits)
+	}
+	// Malformed/incompatible seeds must safely fall back to rebuild.
+	in := ledgerFor(235)
+	fresh, err := CalculateLoadStateV2(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []func(StateCheckpoint) StateCheckpoint{
+		func(c StateCheckpoint) StateCheckpoint { c.Bounded = false; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Index = 0; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Index = Horizon + 6; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Acute.Position = -1; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Acute.Position = (c.Run.Index + 1) % Horizon; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Chronic.Position = Horizon; return c },
+		func(c StateCheckpoint) StateCheckpoint {
+			c.Run.Chronic.Position = (c.Run.Index + 1) % Horizon
+			return c
+		},
+		func(c StateCheckpoint) StateCheckpoint { c.Run.PriorSet[0] = false; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Acute.Tau = 14; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Chronic.MaxUnknownMass = 0; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Acute.NonzeroDays = -1; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Chronic.UnknownDays = Horizon + 1; return c },
+		func(c StateCheckpoint) StateCheckpoint { c.Run.Acute.Ring[0].Known = -1; return c },
+		func(c StateCheckpoint) StateCheckpoint {
+			z := 0.0
+			c.Run.Acute.Ring[0].Known = z / z
+			return c
+		},
+	} {
+		corrupt := bad(*cp)
+		r, _, used, err := CalculateLoadStateV2Incremental(in, &corrupt)
+		if err != nil || used {
+			t.Fatalf("corrupt seed should fall back to rebuild: used=%v err=%v", used, err)
+		}
+		if (r.Days[0].Acute.Value == nil) != (fresh.Days[0].Acute.Value == nil) ||
+			(r.Days[0].Chronic.Value == nil) != (fresh.Days[0].Chronic.Value == nil) ||
+			(r.Days[0].Acute.Value != nil && *r.Days[0].Acute.Value != *fresh.Days[0].Acute.Value) ||
+			(r.Days[0].Chronic.Value != nil && *r.Days[0].Chronic.Value != *fresh.Days[0].Chronic.Value) {
+			t.Fatalf("corrupt seed fallback differs from fresh rebuild")
+		}
+	}
+}

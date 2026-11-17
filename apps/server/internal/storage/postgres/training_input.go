@@ -100,11 +100,14 @@ func loadTrainingReadinessSignal(ctx context.Context, q trainingDB, dataset, sta
 	var sig training.Signal
 	var a publishedModelArtifact
 	scope, family := modelmanifest.DayScope(stack, day), "model_product_v2/training_readiness"
-	err := q.QueryRow(ctx, `SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,r.algorithm_name,r.algorithm_version,r.target_generation,r.id::text,r.lineage->>'manifestSHA256'
+	err := q.QueryRow(ctx, `WITH selected AS MATERIALIZED (SELECT p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,r.lineage
 FROM analysis_publications p JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.status='SUCCEEDED'
-JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key='training_readiness'
 JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
-WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.metric_family=$3 AND p.day=$4::date`, dataset, scope, family, day).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
+WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.metric_family=$3 AND p.day=$4::date)
+SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_name,s.algorithm_version,s.target_generation,s.id::text,s.lineage->>'manifestSHA256'
+FROM selected s
+JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_artifacts a
+ WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key='training_readiness' OFFSET 0) a ON true`, dataset, scope, family, day).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sig, false, nil
 	}
@@ -309,12 +312,15 @@ func (s *Store) LoadTraining(ctx context.Context, l Lease, at time.Time) (out tr
 func loadTrainingLoadSignals(ctx context.Context, q trainingDB, dataset, stack, tz, day string) ([]training.Signal, error) {
 	scope := modelmanifest.DayScope(stack, day)
 	var a publishedModelArtifact
-	err := q.QueryRow(ctx, `SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,r.algorithm_name,r.algorithm_version,r.target_generation,r.id::text,r.lineage->>'manifestSHA256'
+	err := q.QueryRow(ctx, `WITH selected AS MATERIALIZED (SELECT p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,r.lineage
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
- JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key='load_state'
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
- WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date`, dataset, scope, day).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
+ WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date AND p.metric_family='model_product_v2/load_state')
+SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_name,s.algorithm_version,s.target_generation,s.id::text,s.lineage->>'manifestSHA256'
+FROM selected s
+JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_artifacts a
+ WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key='load_state' OFFSET 0) a ON true`, dataset, scope, day).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -345,12 +351,15 @@ func loadTrainingTargetSignals(ctx context.Context, q pgx.Tx, dataset, stack, tz
 	out := []training.Signal{}
 	scope := modelmanifest.DayScope(stack, day)
 	var a publishedModelArtifact
-	err := q.QueryRow(ctx, `SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,r.algorithm_name,r.algorithm_version,r.target_generation,r.id::text,r.lineage->>'manifestSHA256'
+	err := q.QueryRow(ctx, `WITH selected AS MATERIALIZED (SELECT p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,r.lineage
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
- JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=$4
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
- WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day<=$3::date ORDER BY p.day DESC LIMIT 1`, dataset, scope, day, rf.ArtifactKey).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
+ WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day<=$3::date AND p.metric_family='model_product_v2/'||$4 ORDER BY p.day DESC LIMIT 1)
+SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_name,s.algorithm_version,s.target_generation,s.id::text,s.lineage->>'manifestSHA256'
+FROM selected s
+JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_artifacts a
+ WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key=$4 OFFSET 0) a ON true`, dataset, scope, day, rf.ArtifactKey).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -527,12 +536,15 @@ func loadTrainingSessionRecoverySignal(ctx context.Context, q trainingDB, datase
 	var sig training.Signal
 	scope := modelmanifest.DayScope(stack, day)
 	var a publishedModelArtifact
-	err := q.QueryRow(ctx, `SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,r.algorithm_name,r.algorithm_version,r.target_generation,r.id::text,r.lineage->>'manifestSHA256'
+	err := q.QueryRow(ctx, `WITH selected AS MATERIALIZED (SELECT p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,r.lineage
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
- JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=$4
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
- WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date`, dataset, scope, day, sr.Key).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
+ WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date AND p.metric_family='model_product_v3/'||$4)
+SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_name,s.algorithm_version,s.target_generation,s.id::text,s.lineage->>'manifestSHA256'
+FROM selected s
+JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_artifacts a
+ WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key=$4 OFFSET 0) a ON true`, dataset, scope, day, sr.Key).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sig, false, nil
 	}

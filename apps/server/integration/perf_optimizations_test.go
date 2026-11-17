@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"rai/server/internal/analysis"
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/syncing"
+	tl "rai/server/internal/trainingload"
 )
 
 // The lightweight freshness read equals the full-snapshot freshness for a
@@ -315,5 +317,89 @@ func TestAthleteReadServesPreviousReleaseWhileRecomputing(t *testing.T) {
 	fresh, err := f.s.ReadAthleteProduct(ctx, f.p, time.Now().UTC())
 	if err != nil || fresh.Updating {
 		t.Fatalf("published release still updating: %v %v", fresh.Updating, err)
+	}
+}
+
+// Consecutive day releases hit the incremental load-state checkpoint even with
+// the real sliding HistoryFrom window, reproduce the uncached rebuild, and fall
+// back to rebuilding when a past workout changes the overlapping ledger.
+func TestModelStackDayIncrementalLoadStateCheckpoint(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	today, artifact := runStackDay(t, f, []stackDayRun{
+		{id: syncing.NewID(), day: -20, version: "11.0", hr: steadyHR},
+		{id: syncing.NewID(), day: -10, version: "11.0", hr: steadyHR},
+		{id: syncing.NewID(), day: -2, version: "11.0", hr: steadyHR},
+	}, stackDayOptions{})
+	var rebuilt tl.StateResult
+	artifact("load_state", &rebuilt)
+
+	stack := modelmanifest.StackID()
+	runDay := func(d time.Time) map[string]time.Duration {
+		day := d.Format(time.DateOnly)
+		if _, err := f.s.Pool.Exec(ctx, `SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())`, f.p.DatasetID, stack, day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.Pool.Exec(ctx, `UPDATE jobs SET run_after=now()-interval '1 minute' WHERE dataset_id=$1 AND state='queued' AND scope_key=$2`,
+			f.p.DatasetID, modelmanifest.DayScope(stack, day)); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := f.s.Claim(ctx, []string{modelmanifest.StackJobKind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lease.ScopeKey != modelmanifest.DayScope(stack, day) {
+			t.Fatalf("claimed %s, want %s", lease.ScopeKey, modelmanifest.DayScope(stack, day))
+		}
+		pctx, phases := analysis.WithPhases(ctx)
+		if status, err := f.s.ProcessModelStack(pctx, lease, time.Now()); err != nil || status != "SUCCEEDED" {
+			t.Fatal(status, err)
+		}
+		return phases.Durations()
+	}
+
+	// Build days -5..-1 in order: day -5 rebuilds, days -4..-1 advance incrementally.
+	for offset := -5; offset <= -1; offset++ {
+		phases := runDay(today.AddDate(0, 0, offset))
+		_, inc := phases["load_state_incremental"]
+		_, reb := phases["load_state_rebuild"]
+		if offset == -5 && (!reb || inc) {
+			t.Fatalf("day %d phases=%v, want load_state_rebuild", offset, phases)
+		}
+		if offset > -5 && (!inc || reb) {
+			t.Fatalf("day %d phases=%v, want load_state_incremental", offset, phases)
+		}
+	}
+
+	// Today now has yesterday's checkpoint and must advance incrementally to the
+	// exact same values as the fresh rebuild.
+	phases := runDay(today)
+	if _, inc := phases["load_state_incremental"]; !inc {
+		t.Fatalf("today missed incremental checkpoint: %v", phases)
+	}
+	var incremental tl.StateResult
+	artifact("load_state", &incremental)
+	if len(incremental.Days) != 1 || len(rebuilt.Days) != 1 ||
+		math.Abs(*incremental.Days[0].Acute.Value-*rebuilt.Days[0].Acute.Value) > 1e-9 ||
+		math.Abs(*incremental.Days[0].Chronic.Value-*rebuilt.Days[0].Chronic.Value) > 1e-9 ||
+		math.Abs(*incremental.Days[0].Trend7-*rebuilt.Days[0].Trend7) > 1e-9 ||
+		incremental.Days[0].Quality != rebuilt.Days[0].Quality ||
+		incremental.Days[0].HistoryDaysObserved != rebuilt.Days[0].HistoryDaysObserved {
+		t.Fatalf("incremental differs from rebuild: inc=%+v reb=%+v", incremental.Days, rebuilt.Days)
+	}
+
+	// A late historical workout inside [today-186, today-1] changes the
+	// overlapping ledger: today must fall back to rebuilding instead of reusing
+	// yesterday's stale checkpoint.
+	loc := today.Location()
+	lateStart := time.Date(today.Year(), today.Month(), today.Day(), 7, 0, 0, 0, loc).AddDate(0, 0, -12)
+	acceptIngest(t, f, f.p, stackRun(t, f, syncing.NewID(), lateStart, "11.0", steadyHR))
+	if o := processIngest(t, f.s); o.Status != "committed" {
+		t.Fatalf("late ingest: %+v", o)
+	}
+	// Clear the queued today job from invalidation so runDay claims it cleanly.
+	phases = runDay(today)
+	if _, reb := phases["load_state_rebuild"]; !reb {
+		t.Fatalf("stale checkpoint used after historical ledger change: %v", phases)
 	}
 }

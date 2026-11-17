@@ -63,17 +63,21 @@ func (s *Store) ReadAthleteProduct(ctx context.Context, p syncing.Principal, at 
 }
 
 // ReadAthleteProductV4 is the running-fitness product contract.
-func (s *Store) ReadAthleteProductV4(ctx context.Context, p syncing.Principal, at time.Time) (am.AthleteModelSnapshot, error) {
+func (s *Store) ReadAthleteProductV4(ctx context.Context, p syncing.Principal, at time.Time) (result am.AthleteModelSnapshot, err error) {
+	step, started := "validate_request", time.Now()
+	defer func() { err = modelReadError(err, step, started) }()
 	if !syncing.ValidID(p.DatasetID) || at.IsZero() {
 		return am.AthleteModelSnapshot{}, ErrModelProjection
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	step, started = "begin", time.Now()
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return am.AthleteModelSnapshot{}, err
 	}
 	defer tx.Rollback(ctx)
+	step, started = "model_context", time.Now()
 	out, c, err := readModelContext(ctx, tx, p.DatasetID, "active", at)
 	if err != nil {
 		return out, err
@@ -82,16 +86,20 @@ func (s *Store) ReadAthleteProductV4(ctx context.Context, p syncing.Principal, a
 		return out, am.ErrNotActivated
 	}
 	out = am.NewSnapshotV4(at.UnixMicro(), c.revision, c.timezone, out.CalendarDate, c.assignment)
+	step, started = "published_stack", time.Now()
 	out, err = readPublishedModelStack(ctx, tx, p.DatasetID, "active", c.assignment.StackID, out, c, at)
 	if err != nil {
 		return am.AthleteModelSnapshot{}, err
 	}
+	step, started = "commit", time.Now()
 	return out, tx.Commit(ctx)
 }
 
 // readPublishedModelStack projects the newest clean day-stack publication of
 // every product slot. The caller owns the transaction and assignment channel.
-func readPublishedModelStack(ctx context.Context, tx pgx.Tx, dataset, channel, stack string, out am.AthleteModelSnapshot, c modelReadContext, at time.Time) (am.AthleteModelSnapshot, error) {
+func readPublishedModelStack(ctx context.Context, tx pgx.Tx, dataset, channel, stack string, out am.AthleteModelSnapshot, c modelReadContext, at time.Time) (result am.AthleteModelSnapshot, err error) {
+	step, started := "release_validation", time.Now()
+	defer func() { err = modelReadError(err, step, started) }()
 	release, supported := modelrelease.Lookup(stack, c.configHash, c.timezone)
 	if !supported {
 		am.SetMissingMetricsV2(&out, "unsupported")
@@ -144,15 +152,41 @@ func readPublishedModelStack(ctx context.Context, tx pgx.Tx, dataset, channel, s
 	// has it recomputed (d.generation ahead of the publication); the snapshot
 	// says so with updating=true instead of hiding every card. The release is
 	// served whole: every slot comes from the same clean publication.
-	query := `SELECT DISTINCT ON (a.artifact_key) a.artifact_key,a.payload,encode(a.content_sha256,'hex'),a.schema_version,a.artifact_key,r.algorithm_name,r.algorithm_version,r.id::text,r.target_generation,p.published_at,r.finished_at,r.lineage->>'manifestSHA256',d.generation<>p.generation
-FROM unnest($2::text[], $4::text[]) expected(scope, key)
-JOIN analysis_publications p ON p.scope_key=expected.scope
-JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
-JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=expected.key
-JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.clean_generation=p.generation
-WHERE p.dataset_id=$1 AND r.status='SUCCEEDED' AND p.day<=$3::date
-ORDER BY a.artifact_key,p.day DESC,p.published_run_id`
+	// Materialize only the requested publication pointers before entering the
+	// security-barrier view. Otherwise PostgreSQL may expand the view over all
+	// historical publications and join thousands of rows to today's nine slots.
+	// OFFSET 0 keeps the artifact lookup correlated to one (dataset, run, key)
+	// without bypassing the view's active-channel/publication checks.
+	query := `WITH selected AS MATERIALIZED (
+ SELECT DISTINCT ON (expected.key) expected.key,p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,
+ r.id::text AS run_id,r.target_generation,p.published_at,r.finished_at,r.lineage->>'manifestSHA256' AS manifest,
+ d.generation<>p.generation AS stale
+ FROM unnest($2::text[], $4::text[], $5::text[]) expected(scope, key, family)
+ JOIN analysis_publications p ON p.dataset_id=$1 AND p.scope_key=expected.scope AND p.metric_family=expected.family
+ JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
+ JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.clean_generation=p.generation
+ WHERE r.status='SUCCEEDED' AND p.day<=$3::date
+ ORDER BY expected.key,p.day DESC,p.published_run_id
+)
+SELECT s.key,a.payload,encode(a.content_sha256,'hex'),a.schema_version,a.artifact_key,s.algorithm_name,s.algorithm_version,
+ s.run_id,s.target_generation,s.published_at,s.finished_at,s.manifest,s.stale
+FROM selected s
+JOIN LATERAL (
+ SELECT a.payload,a.content_sha256,a.schema_version,a.artifact_key
+ FROM analysis_published_artifacts a
+ WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key=s.key OFFSET 0
+) a ON true`
+	families := make([]string, len(keys))
+	for i, key := range keys {
+		families[i] = "model_product_v2/" + key
+		if key == lt.ArtifactKey {
+			families[i] = lt.Family
+		} else if key == sr.Key || key == "load_focus" {
+			families[i] = "model_product_v3/" + key
+		}
+	}
 	args := []any{dataset, scopeNames, day, keys}
+
 	if channel != "active" {
 		// The product view deliberately hides candidate/previous channels. An
 		// administrative preview reads the same clean publications from the base
@@ -167,7 +201,10 @@ JOIN analysis_model_channels m ON m.dataset_id=$1 AND m.channel=$5 AND m.stack_i
 WHERE r.status='SUCCEEDED' AND p.day<=$3::date
 ORDER BY a.artifact_key,p.day DESC,p.published_run_id`
 		args = append(args, channel, stack)
+	} else {
+		args = append(args, families)
 	}
+	step, started = "published_artifacts", time.Now()
 	qrows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return am.AthleteModelSnapshot{}, err
@@ -192,6 +229,7 @@ ORDER BY a.artifact_key,p.day DESC,p.published_run_id`
 	}
 	qrows.Close()
 	if (len(rows) == 0 || out.Updating) && stack == modelmanifest.StackID() {
+		step, started = "recompute_status", time.Now()
 		var failed bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs j JOIN dirty_scopes d USING(dataset_id,scope_key)
  WHERE j.dataset_id=$1 AND j.scope_key=$2 AND j.target_generation=d.generation

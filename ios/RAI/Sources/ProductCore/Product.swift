@@ -235,10 +235,23 @@ public actor ProductAPI {
     _ method: String, _ path: String, body: Data? = nil, query: [String: String] = [:], headers: [String: String] = [:]
   ) async throws -> JSON {
     for attempt in 0..<4 {
-      do { return try await client.call(method, path, body: body, query: query, headers: headers) } catch let error
-        as UploadError where error.status == 429 && attempt < 3
-      {
-        try await Task.sleep(for: .seconds(max(1, error.retryAfter ?? 2)))
+      try Task.checkCancellation()
+      do {
+        return try await client.call(method, path, body: body, query: query, headers: headers)
+      } catch let error as UploadError {
+        if error.status == 429 && attempt < 3 {
+          try await Task.sleep(for: .seconds(max(1, error.retryAfter ?? 2)))
+        } else if method == "GET", path == "/v2/analysis/athlete", attempt < 2,
+          error.status == 503 || error.code == "network_" + String(URLError.timedOut.rawValue),
+          (error.retryAfter ?? 0) <= 10
+        {
+          // A transient read failure keeps the existing snapshot on screen.
+          // At most two retries (1 s, 2 s); cancellation stops the backoff.
+          // Writes, invalid payloads and authorization failures never enter it.
+          try await Task.sleep(for: .seconds(max(Double(1 << attempt), error.retryAfter ?? 0)))
+        } else {
+          throw error
+        }
       }
     }
     throw SyncFailure.invalid("request_retry_limit")

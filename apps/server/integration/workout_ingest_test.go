@@ -569,9 +569,26 @@ func runtimeRoles(t *testing.T, f *fixture) (api, worker *postgres.Store, worker
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, e := f.s.Pool.Exec(context.Background(), "DROP OWNED BY "+pgx.Identifier{apiRole}.Sanitize()+", "+
+		// Removing runtime grants on a year of synthetic artifacts can exceed
+		// the online 2 s statement budget. Give only test teardown an admin
+		// transaction budget; runtime reads retain their production settings.
+		tx, e := f.s.Pool.Begin(context.Background())
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		defer tx.Rollback(context.Background())
+		if _, e = tx.Exec(context.Background(), "SET LOCAL statement_timeout='30s'"); e != nil {
+			t.Error(e)
+			return
+		}
+		if _, e = tx.Exec(context.Background(), "DROP OWNED BY "+pgx.Identifier{apiRole}.Sanitize()+", "+
 			pgx.Identifier{workerRole}.Sanitize()+"; DROP ROLE "+pgx.Identifier{apiRole}.Sanitize()+", "+
 			pgx.Identifier{workerRole}.Sanitize()); e != nil {
+			t.Error(e)
+			return
+		}
+		if e = tx.Commit(context.Background()); e != nil {
 			t.Error(e)
 		}
 	})

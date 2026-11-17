@@ -537,9 +537,15 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	if err != nil {
 		return nil, err
 	}
-	state, checkpoint, _, err := tl.CalculateLoadStateV2Incremental(stateInput, previous)
+	analysis.Mark(ctx, "load_state_prepare")
+	state, checkpoint, incremental, err := tl.CalculateLoadStateV2Incremental(stateInput, previous)
 	if err != nil {
 		return nil, analysis.Invalid()
+	}
+	if incremental {
+		analysis.Mark(ctx, "load_state_incremental")
+	} else {
+		analysis.Mark(ctx, "load_state_rebuild")
 	}
 	state.Checkpoint = &checkpoint
 	state.Scope = tl.ScopeStateV2For(stack)

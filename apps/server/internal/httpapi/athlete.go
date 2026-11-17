@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -46,9 +47,18 @@ func (a *API) athleteProduct(w http.ResponseWriter, r *http.Request, p syncing.P
 		snapshot = am.Downgrade(snapshot, requested)
 	}
 	if err != nil {
-		if err == am.ErrNotActivated {
+		if errors.Is(err, am.ErrNotActivated) {
 			return syncing.Fail(409, "not_product_activated")
 		}
+		step, state, duration := "unknown", "", int64(0)
+		var failure *am.ReadError
+		if errors.As(err, &failure) {
+			step, state, duration = failure.Step, failure.SQLState, failure.DurationMS
+		}
+		a.log.Warn("athlete_read_failed", "component", "api", "operation", "GET /v2/analysis/athlete",
+			"request_hash", logIdentity(w.Header().Get("X-Request-ID")),
+			"failed_step", step, "sqlstate", state, "step_duration_ms", duration,
+			"error_code", "athlete_model_unavailable")
 		return syncing.Fail(503, "athlete_model_unavailable")
 	}
 	respond(w, 200, snapshot)
