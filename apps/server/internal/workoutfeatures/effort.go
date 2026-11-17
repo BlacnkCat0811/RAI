@@ -121,14 +121,14 @@ func medianOf(xs []float64) *float64 {
 	return &v
 }
 
-func effortFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, env Environment) (*EffortFeatures, error) {
+func effortFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, env Environment, signal func(string) Signal) (*EffortFeatures, error) {
 	out := &EffortFeatures{Schema: EffortSchema, Policy: EffortPolicy, Indoor: env.Indoor, Points: []EffortPoint{}}
 	speed := sortedSpans(t.Speed.Spans)
 	if len(speed) == 0 {
 		return out, nil
 	}
-	power := sortedSpans(BuildSignal(s, t.Pause, Power).Spans)
-	steps := sortedSpans(BuildSignal(s, t.Pause, Steps).Spans)
+	power := sortedSpans(signal(Power).Spans)
+	steps := sortedSpans(signal(Steps).Spans)
 	hr := sortedSpans(t.HeartRate.Spans)
 	grades := sortedSpans(t.Route.Grades)
 	all := make([]EffortPoint, 0, len(speed))

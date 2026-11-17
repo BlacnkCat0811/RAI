@@ -38,8 +38,13 @@ type HRExposure struct {
 // no lossy simplification, resampling, extrapolation or raw database copy.
 func BuildHRExposure(s RawWorkoutSnapshot) (HRExposure, error) {
 	p := BuildPause(s)
-	h := BuildSignal(s, p, HR)
-	e := HRExposure{Schema: ExposureSchema, DatasetID: s.DatasetID, WorkoutID: s.WorkoutID, Generation: s.Generation, InputHash: s.Hash(), Active: p.Active, Segments: []HRSegment{}, SourceEpochs: []string{}}
+	return buildHRExposure(s, p, BuildSignal(s, p, HR), s.Hash())
+}
+
+// buildHRExposure takes the pause timeline, HR signal and input hash of s,
+// which callers may already have built.
+func buildHRExposure(s RawWorkoutSnapshot, p PauseTimeline, h Signal, inputHash string) (HRExposure, error) {
+	e := HRExposure{Schema: ExposureSchema, DatasetID: s.DatasetID, WorkoutID: s.WorkoutID, Generation: s.Generation, InputHash: inputHash, Active: p.Active, Segments: []HRSegment{}, SourceEpochs: []string{}}
 	sourceIndex := map[string]int{}
 	e.Parameter, e.ParameterReasons = resolveParameter(s)
 	for _, x := range h.Spans {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"rai/server/internal/workoutdomain"
+	"sync"
 )
 
 const (
@@ -96,6 +97,9 @@ func ErrorCode(err error) string {
 func finite(v float64) bool  { return workoutdomain.Finite(v) }
 func ptr(v float64) *float64 { return &v }
 func digest(v any) string {
+	if h, ok := fastDigest(v); ok {
+		return h
+	}
 	b, _ := json.Marshal(v)
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
@@ -116,8 +120,12 @@ func DefaultPolicy() Policy {
 	return Policy{"feature-policy/1", "reject_conflicting_sources/1", 15, 20, 10, 12, 220}
 }
 func (p Policy) Hash() string { return digest(p) }
-func StackID() string         { return "features-v1-" + DefaultPolicy().Hash()[:12] }
-func Scope(id string) string  { return "model/" + StackID() + "/workout/" + id }
+func StackID() string         { return stackID() }
+
+// The policy is a constant, so its identity is computed once.
+var stackID = sync.OnceValue(func() string { return "features-v1-" + DefaultPolicy().Hash()[:12] })
+
+func Scope(id string) string { return "model/" + StackID() + "/workout/" + id }
 
 type FactRef struct {
 	Kind  string `json:"kind"`

@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -25,7 +26,17 @@ type workoutCacheRow struct {
 	value   []byte
 }
 
-type workoutCaches struct{ vo2, effect []workoutCacheRow }
+// workoutCacheCopy is a cached feature row of another model stack that the
+// day release reused; it is copied into this stack's row.
+type workoutCacheCopy struct {
+	id, from   string
+	generation int64
+}
+
+type workoutCaches struct {
+	vo2, effect []workoutCacheRow
+	copies      []workoutCacheCopy
+}
 
 // stackVO2Key covers every input of stackVO2Evidence: the Workout's facts (fact
 // generation and content hash identify the raw snapshot; first receipt is its
@@ -94,8 +105,13 @@ func loadEffortPoints(ctx context.Context, tx pgx.Tx, dataset, stack string, wor
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `SELECT workout_uuid::text,fact_generation,feature->'effort'->'points' FROM model_workout_results
- WHERE dataset_id=$1 AND stack_id=$2 AND workout_uuid=ANY($3::uuid[])`, dataset, stack, ids)
+	// A cache hit borrowed from another stack keeps its points in that stack's row.
+	stacks := make([]string, len(ids))
+	for i, id := range ids {
+		stacks[i] = cmp.Or(byID[id].cacheStack, stack)
+	}
+	rows, err := tx.Query(ctx, `SELECT r.workout_uuid::text,r.fact_generation,r.feature->'effort'->'points' FROM model_workout_results r
+ JOIN unnest($2::text[],$3::uuid[]) v(s,id) ON r.stack_id=v.s AND r.workout_uuid=v.id WHERE r.dataset_id=$1`, dataset, stacks, ids)
 	if err != nil {
 		return err
 	}
@@ -122,6 +138,28 @@ func loadEffortPoints(ctx context.Context, tx pgx.Tx, dataset, stack string, wor
 		w.pointsOmitted = false
 	}
 	return rows.Err()
+}
+
+// copyWorkoutCaches copies the cached rows that this release borrowed from
+// other stacks into this stack, before loads and cache updates are written to
+// it. Only a source row still at the fact generation that was read is copied;
+// this stack's load (if any) is kept, as in a cache fill.
+func copyWorkoutCaches(ctx context.Context, tx pgx.Tx, dataset, stack string, copies []workoutCacheCopy) error {
+	if len(copies) == 0 {
+		return nil
+	}
+	ids, froms, gens := make([]string, len(copies)), make([]string, len(copies)), make([]int64, len(copies))
+	for i, c := range copies {
+		ids[i], froms[i], gens[i] = c.id, c.from, c.generation
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO model_workout_results(dataset_id,stack_id,workout_uuid,fact_generation,source_epoch,feature,exposure,vo2_key,vo2_evidence,effect_key,effect)
+ SELECT p.dataset_id,$2,p.workout_uuid,p.fact_generation,p.source_epoch,p.feature,p.exposure,p.vo2_key,p.vo2_evidence,p.effect_key,p.effect
+ FROM unnest($3::uuid[],$4::text[],$5::bigint[]) v(id,s,g)
+ JOIN model_workout_results p ON p.dataset_id=$1 AND p.stack_id=v.s AND p.workout_uuid=v.id AND p.fact_generation=v.g
+ ON CONFLICT(dataset_id,stack_id,workout_uuid) DO UPDATE SET fact_generation=EXCLUDED.fact_generation,source_epoch=EXCLUDED.source_epoch,
+ feature=EXCLUDED.feature,exposure=EXCLUDED.exposure,vo2_key=EXCLUDED.vo2_key,vo2_evidence=EXCLUDED.vo2_evidence,
+ effect_key=EXCLUDED.effect_key,effect=EXCLUDED.effect,updated_at=clock_timestamp()`, dataset, stack, ids, froms, gens)
+	return err
 }
 
 // writeWorkoutCaches stores the cache updates of a day release.

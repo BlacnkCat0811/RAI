@@ -133,6 +133,16 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 		var features []stackArtifact
 		var caches workoutCaches
 		for _, a := range artifacts {
+			if c, ok := a.value.(workoutCaches); ok {
+				caches = c
+			}
+		}
+		// Borrowed cache rows exist in this stack before anything below writes
+		// a load, a cache update or restores effort points from it.
+		if err := copyWorkoutCaches(ctx, tx, l.DatasetID, stack, caches.copies); err != nil {
+			return "", err
+		}
+		for _, a := range artifacts {
 			if r, ok := a.value.(workoutResultRow); ok {
 				// Cached Workouts only carry today's load: written in one batch below.
 				if r.failure == "" && r.feature == nil && r.load != nil {

@@ -403,3 +403,128 @@ func TestModelStackDayIncrementalLoadStateCheckpoint(t *testing.T) {
 		t.Fatalf("stale checkpoint used after historical ledger change: %v", phases)
 	}
 }
+
+// Per-Workout features depend on the facts and the feature contract, not on
+// the model stack: a new stack reuses another stack's cached rows for the same
+// fact generation (copying them, effort points included) and publishes the
+// same results, while a row made under another feature contract is recomputed.
+func TestFeatureCacheReusedAcrossModelStacks(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Now().In(loc)
+	for d := 12; d >= 2; d -= 2 {
+		at := time.Date(now.Year(), now.Month(), now.Day(), 7, 0, 0, 0, loc).AddDate(0, 0, -d)
+		acceptIngest(t, f, f.p, realisticRun(f, syncing.NewID(), at, 35+d, d))
+		processIngest(t, f.s)
+	}
+	today, _ := runStackDay(t, f, nil, stackDayOptions{})
+	stack := modelmanifest.StackID()
+	const old = "rai-v2-0000000000000000"
+	type row struct{ feature, exposure, effect string }
+	read := func(s string) map[string]row {
+		rows, err := f.s.Pool.Query(ctx, `SELECT workout_uuid::text,feature::text,exposure::text,COALESCE(load->'trainingEffect','null')::text
+ FROM model_workout_results WHERE dataset_id=$1 AND stack_id=$2`, f.p.DatasetID, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]row{}
+		for rows.Next() {
+			var id string
+			var r row
+			if err := rows.Scan(&id, &r.feature, &r.exposure, &r.effect); err != nil {
+				t.Fatal(err)
+			}
+			out[id] = r
+		}
+		return out
+	}
+	rerun := func() {
+		if _, err := f.s.Pool.Exec(ctx, `SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())`, f.p.DatasetID, stack, today.Format(time.DateOnly)); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := f.s.Claim(ctx, []string{modelmanifest.StackJobKind})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, err := f.s.ProcessModelStack(ctx, lease, time.Now()); err != nil || status != "SUCCEEDED" {
+			t.Fatal(status, err)
+		}
+	}
+	// The current stack's rows become an earlier stack's; its per-Workout VO2
+	// and effect caches are dropped so today's release must read the borrowed
+	// rows' effort points and raw facts.
+	retire := func() {
+		if _, err := f.s.Pool.Exec(ctx, `DELETE FROM model_workout_results WHERE dataset_id=$1 AND stack_id=$2`, f.p.DatasetID, old); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.Pool.Exec(ctx, `UPDATE model_workout_results SET stack_id=$2,vo2_key=NULL,vo2_evidence=NULL,effect_key=NULL,effect=NULL
+ WHERE dataset_id=$1 AND stack_id=$3`, f.p.DatasetID, old, stack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := read(stack)
+	if len(first) != 6 {
+		t.Fatalf("results %d", len(first))
+	}
+	retire()
+	rerun()
+	borrowed, reused := read(old), read(stack)
+	if len(reused) != len(first) {
+		t.Fatalf("reused %d of %d", len(reused), len(first))
+	}
+	for id, want := range first {
+		got := reused[id]
+		// A recomputed feature would carry this release's generation and as-of.
+		if got.feature != borrowed[id].feature || got.exposure != borrowed[id].exposure {
+			t.Fatalf("Workout %s recomputed instead of reusing the other stack's row", id)
+		}
+		if got.effect != want.effect {
+			t.Fatalf("training effect of %s differs: %s, want %s", id, got.effect, want.effect)
+		}
+	}
+	var effects int
+	if err := f.s.Pool.QueryRow(ctx, `SELECT count(*) FROM model_workout_results WHERE dataset_id=$1 AND stack_id=$2 AND effect_key IS NOT NULL`,
+		f.p.DatasetID, stack).Scan(&effects); err != nil {
+		t.Fatal(err)
+	}
+	if effects == 0 {
+		t.Fatal("effect cache was not written to the copied rows")
+	}
+	// Another feature contract is never borrowed.
+	retire()
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE model_workout_results SET feature=jsonb_set(feature,'{runFitness,policy}','"older-policy"')
+ WHERE dataset_id=$1 AND stack_id=$2`, f.p.DatasetID, old); err != nil {
+		t.Fatal(err)
+	}
+	rerun()
+	recomputed := read(stack)
+	if len(recomputed) != len(first) {
+		t.Fatalf("recomputed %d of %d", len(recomputed), len(first))
+	}
+	for id, got := range recomputed {
+		var x struct {
+			RunFitness struct {
+				Policy string `json:"policy"`
+			} `json:"runFitness"`
+		}
+		if err := json.Unmarshal([]byte(got.feature), &x); err != nil || x.RunFitness.Policy == "older-policy" {
+			t.Fatalf("Workout %s reused a row of another feature contract", id)
+		}
+		// A recomputed feature has a new generation and as-of, so only the
+		// effect's audit input hash may change; every value is the same.
+		withoutHash := func(s string) string {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(s), &m); err != nil {
+				t.Fatal(err)
+			}
+			delete(m, "inputHash")
+			b, _ := json.Marshal(m)
+			return string(b)
+		}
+		if withoutHash(got.effect) != withoutHash(first[id].effect) {
+			t.Fatalf("training effect of %s differs after recompute:\n got %s\nwant %s", id, got.effect, first[id].effect)
+		}
+	}
+}

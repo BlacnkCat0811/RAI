@@ -88,8 +88,57 @@ func Compute(ctx context.Context, in RawWorkoutSnapshot) (WorkoutFeatures, error
 
 // ComputeNormalized is for loaders/benchmarks that already called Normalize.
 func ComputeNormalized(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatures, error) {
+	f, _, _, err := computeNormalized(ctx, s)
+	return f, err
+}
+
+// ComputeWithExposure returns exactly ComputeNormalized(s) and, when that
+// succeeds, BuildHRExposure(s). The exposure reuses the input hash, pause
+// timeline and heart-rate signal already built for the features instead of
+// serializing the snapshot and rebuilding them a second time.
+func ComputeWithExposure(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatures, HRExposure, error) {
+	f, _, e, err := ComputeWithExposureArtifact(ctx, s)
+	return f, e, err
+}
+
+// ComputeWithExposureArtifact is ComputeWithExposure that also returns the
+// features' JSON encoding, json.Marshal(f), which the computation already
+// produces to validate the artifact; callers storing the features reuse it
+// instead of serializing them again. It is nil for a deleted or missing
+// Workout, whose features are not validated as an artifact.
+func ComputeWithExposureArtifact(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatures, []byte, HRExposure, error) {
+	f, t, artifact, err := computeNormalized(ctx, s)
+	if err != nil {
+		return f, nil, HRExposure{}, err
+	}
+	if t == nil {
+		p := BuildPause(s)
+		e, err := buildHRExposure(s, p, BuildSignal(s, p, HR), f.Evidence.InputHash)
+		return f, artifact, e, err
+	}
+	e, err := buildHRExposure(s, t.Pause, t.HeartRate, f.Evidence.InputHash)
+	return f, artifact, e, err
+}
+
+// signalCache builds each non-timeline signal of a snapshot at most once.
+func signalCache(s RawWorkoutSnapshot, p PauseTimeline) func(string) Signal {
+	built := map[string]Signal{}
+	return func(kind string) Signal {
+		if x, ok := built[kind]; ok {
+			return x
+		}
+		x := BuildSignal(s, p, kind)
+		built[kind] = x
+		return x
+	}
+}
+
+// computeNormalized also returns the timeline it built and the validated
+// artifact encoding (both nil for a deleted or missing Workout) so the HR
+// exposure and the cache write can reuse them.
+func computeNormalized(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatures, *AnalysisTimeline, []byte, error) {
 	if err := ctx.Err(); err != nil {
-		return WorkoutFeatures{}, err
+		return WorkoutFeatures{}, nil, nil, err
 	}
 	f := WorkoutFeatures{ActivityType: s.ActivityType, Schema: Schema, Algorithm: Algorithm, Version: Version, StackID: StackID(), DatasetID: s.DatasetID, WorkoutID: s.WorkoutID, Generation: s.Generation, AsOf: s.AsOf, State: Present, Dynamics: map[string]SignalSummary{}, Windows: []WindowCandidates{}, Steady: []SteadySegment{}, Reasons: []Reason{}}
 	refs := append([]FactRef{s.Fact}, s.References...)
@@ -117,9 +166,10 @@ func ComputeNormalized(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatur
 		f.Reasons = []Reason{WorkoutDeleted}
 		q := qual(f.Reasons, nil)
 		f.Qualification = Qualifications{Load: q, VO2: q, Performance: q, CS: q, Endurance: q}
-		return f, nil
+		return f, nil, nil, nil
 	}
 	t := BuildTimeline(s)
+	signal := signalCache(s, t.Pause)
 	f.Structure = structureFeatures(t)
 	f.Timing = t.Pause.Timing
 	f.HeartRate = t.HeartRate.Summary
@@ -128,9 +178,9 @@ func ComputeNormalized(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatur
 	f.Distance = chooseDistance(s, t)
 	f.Environment = environment(s)
 	f.RunFitness = runFitnessFeatures(s, t, f.Distance, f.Environment)
-	effort, err := effortFeatures(s, t, f.Environment)
+	effort, err := effortFeatures(s, t, f.Environment, signal)
 	if err != nil {
-		return WorkoutFeatures{}, err
+		return WorkoutFeatures{}, nil, nil, err
 	}
 	f.Effort = effort
 	if f.Distance.RouteDifferenceRatio != nil && *f.Distance.RouteDifferenceRatio > .05 {
@@ -159,9 +209,9 @@ func ComputeNormalized(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatur
 	}
 	for _, spec := range []struct{ kind, key string }{{Steps, "cadence_proxy"}, {Power, "power"}, {GCT, "ground_contact_time"}, {Stride, "stride_length"}, {Vertical, "vertical_oscillation"}} {
 		if err := ctx.Err(); err != nil {
-			return f, err
+			return f, nil, nil, err
 		}
-		f.Dynamics[spec.key] = BuildSignal(s, t.Pause, spec.kind).Summary
+		f.Dynamics[spec.key] = signal(spec.kind).Summary
 	}
 	f.Reasons = reasonSet(t.Pause.Reasons, f.HeartRate.Reasons, f.Speed.Reasons, f.Route.Reasons)
 	load := append([]Reason{}, t.Pause.Reasons...)
@@ -339,8 +389,9 @@ func ComputeNormalized(ctx context.Context, s RawWorkoutSnapshot) (WorkoutFeatur
 			f.Steady[i].Window.Qualification = f.Steady[i].Qualification
 		}
 	}
-	if _, _, err := f.MarshalArtifact(); err != nil {
-		return f, err
+	artifact, _, err := f.MarshalArtifact()
+	if err != nil {
+		return f, nil, nil, err
 	}
-	return f, nil
+	return f, &t, artifact, nil
 }

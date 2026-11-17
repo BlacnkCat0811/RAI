@@ -523,10 +523,15 @@ func bestWindow(sec []rfSecond, hrSmooth []float64, d int, maxGap float64, start
 	var best *RunFitnessBest
 	run := 0
 	sum := 0.0
+	// Indices of the current run with decreasing speedGap: the front is the
+	// largest gap of the last d seconds, the value the former rescan of the
+	// window returned.
+	maxq := make([]int, 0, d)
 	for i := range sec {
 		ok := sec[i].speedOK && sec[i].speedGap <= maxGap && (i == 0 || run == 0 || sec[i].active == sec[i-1].active)
 		if !ok {
 			run, sum = 0, 0
+			maxq = maxq[:0]
 			continue
 		}
 		run++
@@ -534,14 +539,18 @@ func bestWindow(sec []rfSecond, hrSmooth []float64, d int, maxGap float64, start
 		if run > d {
 			sum -= sec[i-d].speed
 		}
+		for len(maxq) > 0 && sec[maxq[len(maxq)-1]].speedGap <= sec[i].speedGap {
+			maxq = maxq[:len(maxq)-1]
+		}
+		maxq = append(maxq, i)
+		if maxq[0] <= i-d {
+			maxq = maxq[1:]
+		}
 		if run >= d {
 			v := sum / float64(d)
 			if best == nil || v > best.Speed+1e-12 {
 				a := i + 1 - d
-				gap := 0.0
-				for j := a; j <= i; j++ {
-					gap = math.Max(gap, sec[j].speedGap)
-				}
+				gap := math.Max(0, sec[maxq[0]].speedGap)
 				best = &RunFitnessBest{Duration: d, Start: start + int64(a)*1e6, End: start + int64(i+1)*1e6, Speed: v, MaxGap: gap}
 			}
 		}

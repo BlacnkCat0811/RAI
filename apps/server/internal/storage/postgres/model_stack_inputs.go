@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"rai/server/internal/analysis"
@@ -113,6 +116,13 @@ type stackWorkout struct {
 	vo2Key, effectKey string
 	vo2Cached         []byte
 	effectCached      []byte
+	// featureJSON is json.Marshal(feature) as produced when the features were
+	// computed (nil for cached features); the cache fill stores it as is.
+	featureJSON []byte
+	// cacheStack is the other model stack whose cached row supplied a cache
+	// hit; empty when the row is this stack's own. The day release copies
+	// that row into this stack before writing loads and caches.
+	cacheStack string
 }
 
 // workoutFailure reports whether err is confined to one Workout's input. Storage,
@@ -132,14 +142,27 @@ const stackRawRetentionDays = 76
 
 func stackWorkouts(ctx context.Context, tx pgx.Tx, l Lease, stack string, start, at, captured time.Time, revision int64) ([]stackWorkout, error) {
 	retainAfter := at.AddDate(0, 0, -stackRawRetentionDays).UnixMicro()
+	// The per-Workout features and HR exposure depend only on the Workout's
+	// facts and the feature contract, not on the model stack. A row of this
+	// stack is preferred; when it is missing or stale, a row of another stack
+	// for the same fact generation and feature contract is reused, so a
+	// release that changes no feature does not recompute every Workout. The
+	// contract is checked again below exactly as for this stack's own rows.
 	rows, err := tx.Query(ctx, `SELECT w.workout_uuid::text,w.first_received_at,w.event_start,w.event_end,encode(w.content_sha256,'hex'),
- COALESCE(d.generation,0),c.fact_generation,COALESCE(c.source_epoch,''),c.feature #- '{effort,points}',c.exposure,
- COALESCE(c.vo2_key,''),c.vo2_evidence,COALESCE(c.effect_key,''),c.effect
+ COALESCE(d.generation,0),COALESCE(c.fact_generation,o.fact_generation),COALESCE(c.source_epoch,o.source_epoch,''),
+ COALESCE(c.feature,o.feature) #- '{effort,points}',COALESCE(c.exposure,o.exposure),
+ COALESCE(c.vo2_key,o.vo2_key,''),COALESCE(c.vo2_evidence,o.vo2_evidence),COALESCE(c.effect_key,o.effect_key,''),COALESCE(c.effect,o.effect),
+ COALESCE(o.stack_id,'')
  FROM workouts w
  LEFT JOIN dirty_scopes d ON d.dataset_id=w.dataset_id AND d.scope_key='workout:HKWorkoutTypeIdentifier:'||w.workout_uuid::text
- LEFT JOIN model_workout_results c ON c.dataset_id=w.dataset_id AND c.stack_id=$5 AND c.workout_uuid=w.workout_uuid
+ LEFT JOIN model_workout_results c ON c.dataset_id=w.dataset_id AND c.stack_id=$5 AND c.workout_uuid=w.workout_uuid AND c.fact_generation=COALESCE(d.generation,0)
+ LEFT JOIN LATERAL (SELECT p.stack_id,p.fact_generation,p.source_epoch,p.feature,p.exposure,p.vo2_key,p.vo2_evidence,p.effect_key,p.effect
+  FROM model_workout_results p WHERE c.workout_uuid IS NULL AND p.dataset_id=w.dataset_id AND p.workout_uuid=w.workout_uuid AND p.stack_id<>$5
+  AND p.fact_generation=COALESCE(d.generation,0) AND p.feature->>'stackID'=$6 AND p.feature->'runFitness'->>'policy'=$7 AND p.feature->'effort'->>'policy'=$8
+  AND p.exposure->>'schemaVersion'=$9 ORDER BY p.updated_at DESC,p.stack_id LIMIT 1) o ON true
  WHERE w.dataset_id=$1 AND w.event_end>=$2 AND w.event_end<=$3 AND w.activity_type=37
- ORDER BY w.event_end,w.workout_uuid LIMIT $4`, l.DatasetID, start, at, vo2.MaxWorkouts+1, stack)
+ ORDER BY w.event_end,w.workout_uuid LIMIT $4`, l.DatasetID, start, at, vo2.MaxWorkouts+1, stack,
+		wf.StackID(), wf.RunFitnessPolicy(), wf.EffortPolicy, wf.ExposureSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +175,7 @@ func stackWorkouts(ctx context.Context, tx pgx.Tx, l Lease, stack string, start,
 		var x candidate
 		var from, through time.Time
 		err := row.Scan(&x.w.id, &x.w.known, &from, &through, &x.w.factHash, &x.w.factGeneration, &x.cachedGen, &x.w.sourceEpoch, &x.feature, &x.exposure,
-			&x.w.vo2Key, &x.w.vo2Cached, &x.w.effectKey, &x.w.effectCached)
+			&x.w.vo2Key, &x.w.vo2Cached, &x.w.effectKey, &x.w.effectCached, &x.w.cacheStack)
 		x.w.dataset = l.DatasetID
 		x.w.start, x.w.end = from.UnixMicro(), through.UnixMicro()
 		return x, err
@@ -163,9 +186,29 @@ func stackWorkouts(ctx context.Context, tx pgx.Tx, l Lease, stack string, start,
 	if len(ids) > vo2.MaxWorkouts {
 		return nil, &analysis.Failure{Code: "analysis_input_limit"}
 	}
-	out := make([]stackWorkout, 0, len(ids))
-	points := 0
-	for _, c := range ids {
+	out := make([]stackWorkout, len(ids))
+	// Cache misses are loaded one after another on the transaction (pgx runs
+	// one query at a time) while a few workers compute features from the
+	// snapshots already loaded, so computation overlaps the next loads. The
+	// results are then applied in Workout order, exactly as the former serial
+	// loop did: the first technical error, cancellation or point-budget
+	// overflow in that order decides the outcome.
+	results := make([]stackComputed, len(ids))
+	jobs := make(chan int, stackComputeWorkers())
+	var retainedPoints atomic.Int64
+	var wg sync.WaitGroup
+	for range cap(jobs) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				results[i].compute(ctx, &out[i], retainAfter, &retainedPoints)
+			}
+		}()
+	}
+	loaded := len(ids)
+	var loadErr error
+	for i, c := range ids {
 		w := c.w
 		// Cache hit: same fact generation and the current feature contract.
 		if c.cachedGen != nil && *c.cachedGen == w.factGeneration {
@@ -176,44 +219,98 @@ func stackWorkouts(ctx context.Context, tx pgx.Tx, l Lease, stack string, start,
 				f.RunFitness != nil && f.RunFitness.Schema == wf.RunFitnessSchema && f.RunFitness.Policy == wf.RunFitnessPolicy() &&
 				f.Effort != nil && f.Effort.Schema == wf.EffortSchema && f.Effort.Policy == wf.EffortPolicy {
 				w.feature, w.exposure, w.cached, w.pointsOmitted = f, e, true, true
-				out = append(out, w)
+				out[i] = w
 				continue
 			}
 		}
-		w.sourceEpoch, w.vo2Key, w.effectKey, w.vo2Cached, w.effectCached = "", "", "", nil, nil
+		w.sourceEpoch, w.vo2Key, w.effectKey, w.vo2Cached, w.effectCached, w.cacheStack = "", "", "", nil, nil, ""
+		// Retained snapshots already over budget: the ordered pass below
+		// fails the release, so nothing more needs loading.
+		if retainedPoints.Load() > stackRawPointBudget {
+			loaded = i
+			break
+		}
 		n, err := stackRaw(ctx, tx, l, stack, w.id, captured, revision)
 		if err != nil {
 			code, isolated := workoutFailure(err)
 			if !isolated {
-				return nil, err
+				loaded, loadErr = i, err
+				break
 			}
 			w.failure = code
-			out = append(out, w)
+			out[i] = w
 			continue
 		}
 		w.sourceEpoch = n.WorkoutSourceEpoch
-		f, err := wf.ComputeNormalized(ctx, *n)
-		if err == nil {
-			w.feature = f
-			w.exposure, err = wf.BuildHRExposure(*n)
+		out[i] = w
+		results[i].raw = n
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	points := 0
+	for i := range loaded {
+		r := &results[i]
+		if r.raw == nil && !r.done {
+			continue // cache hit or a Workout whose own facts failed to load
 		}
-		if err != nil {
+		if r.err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			w.failure, _ = workoutFailure(featureFailure(err))
-			out = append(out, w)
+			out[i].failure, _ = workoutFailure(featureFailure(r.err))
 			continue
 		}
-		if w.end > retainAfter && stackVO2RawNeeded(w.feature) {
-			if points += rawPoints(n); points > 2_000_000 {
+		if r.retained != nil {
+			if points += r.points; points > stackRawPointBudget {
 				return nil, &analysis.Failure{Code: "analysis_input_limit"}
 			}
-			w.raw = n
+			out[i].raw = r.retained
 		}
-		out = append(out, w)
+	}
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	if loaded < len(ids) {
+		// Stopped early on the point budget; the ordered pass must have failed.
+		return nil, &analysis.Failure{Code: "analysis_input_limit"}
 	}
 	return out, nil
+}
+
+// stackRawPointBudget bounds the raw points kept for VO2 evidence.
+const stackRawPointBudget = 2_000_000
+
+// stackComputeWorkers is the number of concurrent feature computations of a
+// day job: enough to keep up with loading, bounded so a job cannot occupy
+// every core or hold many snapshots in memory at once.
+func stackComputeWorkers() int { return min(4, max(1, runtime.GOMAXPROCS(0)/2)) }
+
+// stackComputed is one Workout's feature computation in stackWorkouts.
+type stackComputed struct {
+	raw      *wf.RawWorkoutSnapshot // loaded snapshot, released after computing
+	done     bool
+	err      error
+	retained *wf.RawWorkoutSnapshot // kept for VO2 evidence
+	points   int
+}
+
+// compute fills w's features and exposure from its loaded snapshot. Only
+// the snapshots that can still feed VO2 evidence are retained; whether the
+// release stays within the point budget is decided in Workout order.
+func (r *stackComputed) compute(ctx context.Context, w *stackWorkout, retainAfter int64, retainedPoints *atomic.Int64) {
+	n := r.raw
+	r.raw, r.done = nil, true
+	f, artifact, e, err := wf.ComputeWithExposureArtifact(ctx, *n)
+	if err != nil {
+		r.err = err
+		return
+	}
+	w.feature, w.featureJSON, w.exposure = f, artifact, e
+	if w.end > retainAfter && stackVO2RawNeeded(f) {
+		r.retained, r.points = n, rawPoints(n)
+		retainedPoints.Add(int64(r.points))
+	}
 }
 
 // stackRaw loads one Workout's facts as the v2 stack reads them.
@@ -501,7 +598,7 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 		row := workoutResultRow{id: p.w.id, generation: p.w.factGeneration, epoch: p.w.sourceEpoch}
 		if !p.w.cached {
 			f, e := p.w.feature, p.w.exposure
-			row.feature, row.exposure = &f, &e
+			row.feature, row.featureJSON, row.exposure = &f, p.w.featureJSON, &e
 		}
 		if writeLoad {
 			load := p.r.load
@@ -619,7 +716,13 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 		}
 	}
 	artifacts = append(artifacts, results...)
-	artifacts = append(artifacts, stackArtifact{key: workoutCacheKey, value: workoutCaches{vo2: vo2Rows, effect: effectRows}})
+	var copies []workoutCacheCopy
+	for _, w := range workouts {
+		if w.cacheStack != "" && w.failure == "" {
+			copies = append(copies, workoutCacheCopy{id: w.id, from: w.cacheStack, generation: w.factGeneration})
+		}
+	}
+	artifacts = append(artifacts, stackArtifact{key: workoutCacheKey, value: workoutCaches{vo2: vo2Rows, effect: effectRows, copies: copies}})
 	reviews, err := stackPaceReviews(ctx, tx, l.DatasetID, stack, date, generation, captured, inputs, workouts, restingHR)
 	if err != nil {
 		return nil, err
@@ -870,8 +973,10 @@ type workoutResultRow struct {
 	failure    string
 	generation int64
 	feature    *wf.WorkoutFeatures
-	exposure   *wf.HRExposure
-	load       *tl.Result
+	// featureJSON, when set, is json.Marshal(feature) from the computation.
+	featureJSON []byte
+	exposure    *wf.HRExposure
+	load        *tl.Result
 }
 
 func writeWorkoutResult(ctx context.Context, tx pgx.Tx, dataset, stack string, r workoutResultRow) error {
@@ -894,11 +999,15 @@ func writeWorkoutResult(ctx context.Context, tx pgx.Tx, dataset, stack string, r
 		load = featureJSON(r.load)
 	}
 	if r.feature != nil {
+		feature := r.featureJSON
+		if feature == nil {
+			feature = featureJSON(r.feature)
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO model_workout_results(dataset_id,stack_id,workout_uuid,fact_generation,source_epoch,feature,exposure,load)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8)
  ON CONFLICT(dataset_id,stack_id,workout_uuid) DO UPDATE SET fact_generation=EXCLUDED.fact_generation,source_epoch=EXCLUDED.source_epoch,
  feature=EXCLUDED.feature,exposure=EXCLUDED.exposure,load=COALESCE(EXCLUDED.load,model_workout_results.load),updated_at=clock_timestamp()`,
-			dataset, stack, r.id, r.generation, r.epoch, featureJSON(r.feature), featureJSON(r.exposure), load)
+			dataset, stack, r.id, r.generation, r.epoch, feature, featureJSON(r.exposure), load)
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE model_workout_results SET load=$4,updated_at=clock_timestamp()

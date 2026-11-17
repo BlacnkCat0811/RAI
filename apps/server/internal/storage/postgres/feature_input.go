@@ -90,12 +90,39 @@ func loadWorkoutFeatureFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analys
 	singleObservationProven := map[string]bool{}
 	factSources := map[string]map[string]wf.Source{}
 	allSources := map[string]wf.Source{}
+	// Protocol-6 facts all inherit one source, so the same source would
+	// otherwise be serialized, canonicalized and hashed once per sample.
+	// HealthKitSource holds only strings and a device pointer; the device is
+	// part of the key by value, so equal keys always build equal Sources.
+	type sourceKey struct {
+		source, parent syncing.HealthKitSource
+		device, pdev   syncing.HealthKitDevice
+		// A nil device and an empty one serialize differently.
+		hasDevice, hasPDev, hasParent bool
+	}
+	built := map[sourceKey]wf.Source{}
 	addSource := func(key string, source syncing.HealthKitSource, parent *syncing.HealthKitSource) {
-		descriptor := featureJSON(source)
-		if !legacyCandidate {
-			descriptor = featureJSON(source.StableIdentity())
+		k := sourceKey{source: source}
+		if source.Device != nil {
+			k.device, k.hasDevice = *source.Device, true
 		}
-		src := wf.NewSource(source.BundleID, source.Classification(parent), descriptor)
+		k.source.Device = nil
+		if parent != nil {
+			k.parent, k.hasParent = *parent, true
+			if parent.Device != nil {
+				k.pdev, k.hasPDev = *parent.Device, true
+			}
+			k.parent.Device = nil
+		}
+		src, ok := built[k]
+		if !ok {
+			descriptor := featureJSON(source)
+			if !legacyCandidate {
+				descriptor = featureJSON(source.StableIdentity())
+			}
+			src = wf.NewSource(source.BundleID, source.Classification(parent), descriptor)
+			built[k] = src
+		}
 		if factSources[key] == nil {
 			factSources[key] = map[string]wf.Source{}
 		}
@@ -322,6 +349,9 @@ func loadWorkoutFeatureFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analys
 		return err
 	}
 	seriesIndex := map[string]int{}
+	// Every sealed upload of this Workout's samples, manifest or not: its
+	// chunks are read below exactly as the former join over the samples did.
+	sealedSeries := []string{}
 	count = 0
 	for rows.Next() {
 		count++
@@ -355,6 +385,9 @@ func loadWorkoutFeatureFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analys
 		if !singleObservationProven[q.Type+":"+q.Fact.ID] {
 			q.Support = wf.CondensedParent
 		}
+		if sid != nil && state != nil && *state == "sealed" {
+			sealedSeries = append(sealedSeries, *sid)
+		}
 		if sid != nil {
 			q.Support = wf.CondensedParent
 			n.Availability["series:"+q.Fact.ID] = wf.Condensed
@@ -372,42 +405,13 @@ func loadWorkoutFeatureFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analys
 	if err != nil {
 		return err
 	}
-	rows, err = tx.Query(ctx, `SELECT u.series_id::text,c.points FROM workout_samples a JOIN health_samples h USING(dataset_id,sample_type,sample_uuid) JOIN series_uploads u USING(dataset_id,sample_type,sample_uuid) JOIN series_chunks c USING(dataset_id,series_id) WHERE a.dataset_id=$1 AND a.workout_uuid=$2 AND u.state='sealed' ORDER BY u.series_id,c.chunk_index LIMIT 250001`, l.DatasetID, id)
-	if err != nil {
-		return err
-	}
-	count = len(n.Quantities)
-	for rows.Next() {
-		var sid string
-		var b []byte
-		if err = rows.Scan(&sid, &b); err != nil {
-			rows.Close()
+	// The sealed series are already known from the samples above; re-joining
+	// every sample only to find them cost as much as the samples query itself
+	// even for Workouts without any series.
+	if len(sealedSeries) > 0 {
+		if err := loadSeriesChunks(ctx, tx, l.DatasetID, sealedSeries, seriesIndex, &n); err != nil {
 			return err
 		}
-		var points []syncing.SeriesPoint
-		if json.Unmarshal(b, &points) != nil {
-			rows.Close()
-			return analysis.Invalid()
-		}
-		count += len(points)
-		if count > wf.MaxPoints {
-			rows.Close()
-			return &analysis.Failure{Code: "analysis_input_limit"}
-		}
-		index, ok := seriesIndex[sid]
-		if !ok {
-			rows.Close()
-			return analysis.Invalid()
-		}
-		series := &n.Series[index]
-		for _, x := range points {
-			series.Points = append(series.Points, wf.Quantity{Type: series.Type, Start: x.StartUs, End: x.EndUs, Value: x.Value, Unit: x.Unit, Source: series.Source, Support: wf.SealedSeries})
-		}
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
 	}
 	rows, err = tx.Query(ctx, `SELECT r.route_uuid::text,encode(r.manifest_sha256,'hex'),r.source_bundle_id,p.sequence,p.recorded_at,p.latitude,p.longitude,p.altitude,p.horizontal_accuracy,p.vertical_accuracy,p.speed,p.course FROM workout_routes r JOIN route_points p USING(dataset_id,route_uuid) WHERE r.dataset_id=$1 AND r.workout_uuid=$2 AND r.state='sealed' ORDER BY r.route_uuid,p.sequence LIMIT 250001`, l.DatasetID, id)
 	if err != nil {
@@ -548,4 +552,44 @@ func loadWorkoutFeatureFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analys
 	}
 	in.FeatureInput = &normalized
 	return nil
+}
+
+// loadSeriesChunks appends the points of the given sealed series, read in
+// series and chunk order, to the snapshot's series.
+func loadSeriesChunks(ctx context.Context, tx pgx.Tx, dataset string, sealed []string, seriesIndex map[string]int, n *wf.RawWorkoutSnapshot) error {
+	rows, err := tx.Query(ctx, `SELECT series_id::text,points FROM series_chunks WHERE dataset_id=$1 AND series_id=ANY($2::uuid[]) ORDER BY series_id,chunk_index LIMIT 250001`, dataset, sealed)
+	if err != nil {
+		return err
+	}
+	count := len(n.Quantities)
+	for rows.Next() {
+		var sid string
+		var b []byte
+		if err = rows.Scan(&sid, &b); err != nil {
+			rows.Close()
+			return err
+		}
+		var points []syncing.SeriesPoint
+		if json.Unmarshal(b, &points) != nil {
+			rows.Close()
+			return analysis.Invalid()
+		}
+		count += len(points)
+		if count > wf.MaxPoints {
+			rows.Close()
+			return &analysis.Failure{Code: "analysis_input_limit"}
+		}
+		index, ok := seriesIndex[sid]
+		if !ok {
+			rows.Close()
+			return analysis.Invalid()
+		}
+		series := &n.Series[index]
+		for _, x := range points {
+			series.Points = append(series.Points, wf.Quantity{Type: series.Type, Start: x.StartUs, End: x.EndUs, Value: x.Value, Unit: x.Unit, Source: series.Source, Support: wf.SealedSeries})
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	return err
 }

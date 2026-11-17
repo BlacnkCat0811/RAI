@@ -10,6 +10,11 @@ func canonicalRaw(b json.RawMessage) (json.RawMessage, error) {
 	if len(b) == 0 {
 		return nil, nil
 	}
+	// Values that decode and re-encode to themselves; most sample metadata.
+	switch string(b) {
+	case "{}", "[]", "null", "true", "false":
+		return append(json.RawMessage(nil), b...), nil
+	}
 	var v any
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
@@ -25,8 +30,15 @@ func unique[T any](xs []T) []T {
 		value T
 	}
 	a := make([]item, 0, len(xs))
+	var buf []byte
 	for _, x := range xs {
-		b, _ := json.Marshal(x)
+		// The key is json.Marshal(x); hot sample types are encoded directly.
+		b, ok := appendKey(buf[:0], x)
+		if ok {
+			buf = b
+		} else {
+			b, _ = json.Marshal(x)
+		}
 		a = append(a, item{string(b), x})
 	}
 	sort.Slice(a, func(i, j int) bool { return a[i].key < a[j].key })
@@ -58,7 +70,11 @@ func NewSource(bundle, classification string, descriptor json.RawMessage) Source
 }
 
 // Normalize returns a deep copy; it never edits source slices or metadata.
-func Normalize(in RawWorkoutSnapshot) (RawWorkoutSnapshot, error) {
+func Normalize(in RawWorkoutSnapshot) (RawWorkoutSnapshot, error) { return normalize(in, deepCopy) }
+
+// normalize takes the copy step as a parameter so tests can prove the direct
+// copy and the JSON round trip normalize every input identically.
+func normalize(in RawWorkoutSnapshot, copyOf func(RawWorkoutSnapshot) (RawWorkoutSnapshot, error)) (RawWorkoutSnapshot, error) {
 	total := len(in.Quantities)
 	routes := 0
 	details := len(in.Events) + len(in.Activities) + len(in.Statistics)
@@ -106,13 +122,9 @@ func Normalize(in RawWorkoutSnapshot) (RawWorkoutSnapshot, error) {
 	if in.Distance != nil && (!finite(*in.Distance) || *in.Distance < 0) {
 		return RawWorkoutSnapshot{}, failure("feature_invalid_input")
 	}
-	b, e := json.Marshal(in)
+	n, e := copyOf(in)
 	if e != nil {
-		return RawWorkoutSnapshot{}, failure("feature_invalid_input")
-	}
-	var n RawWorkoutSnapshot
-	if json.Unmarshal(b, &n) != nil {
-		return n, failure("feature_invalid_input")
+		return n, e
 	}
 	fix := func(p *json.RawMessage) {
 		if e != nil {
@@ -176,6 +188,26 @@ func Normalize(in RawWorkoutSnapshot) (RawWorkoutSnapshot, error) {
 		sort.Slice(n.Routes[i].Points, func(a, b int) bool { return n.Routes[i].Points[a].Sequence < n.Routes[i].Points[b].Sequence })
 	}
 	n.Routes = unique(n.Routes)
+	return n, nil
+}
+
+// deepCopy is the JSON round trip that defines Normalize's copy; the
+// equivalent direct copy is used whenever it provably gives the same result.
+func deepCopy(in RawWorkoutSnapshot) (RawWorkoutSnapshot, error) {
+	if n, ok := copySnapshot(in); ok {
+		return n, nil
+	}
+	return roundTrip(in)
+}
+func roundTrip(in RawWorkoutSnapshot) (RawWorkoutSnapshot, error) {
+	b, e := json.Marshal(in)
+	if e != nil {
+		return RawWorkoutSnapshot{}, failure("feature_invalid_input")
+	}
+	var n RawWorkoutSnapshot
+	if json.Unmarshal(b, &n) != nil {
+		return n, failure("feature_invalid_input")
+	}
 	return n, nil
 }
 func (s RawWorkoutSnapshot) Hash() string { return digest(s) }

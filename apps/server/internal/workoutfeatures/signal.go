@@ -1,10 +1,10 @@
 package workoutfeatures
 
 import (
-	"fmt"
 	"math"
 	"rai/server/internal/workoutdomain"
 	"sort"
+	"strconv"
 )
 
 // Span is an ephemeral analysis primitive, never persisted as a duplicate trace.
@@ -46,6 +46,48 @@ func unit(kind string) string {
 	}
 	return ""
 }
+
+// reading is one physical support observation; its JSON encoding is the
+// deduplication key.
+type reading struct {
+	Start, End int64
+	Value      float64
+	Epoch      string
+	Support    TimeSupport
+	Bad        bool
+}
+
+// spanKey identifies spans that carry the same support, as
+// fmt.Sprintf("%s:%d:%t:%.17g", …) and, for a sloped span,
+// fmt.Sprintf(":%d:%d:%.17g", …) appended.
+func spanKey(x Span) string {
+	b := make([]byte, 0, len(x.Epoch)+48)
+	b = append(b, x.Epoch...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(x.ActiveSegment), 10)
+	b = append(b, ':')
+	b = strconv.AppendBool(b, x.Reconstructed)
+	b = append(b, ':')
+	b = appendG17(b, x.V0)
+	if x.V1 != x.V0 {
+		b = append(b, ':')
+		b = strconv.AppendInt(b, x.Start, 10)
+		b = append(b, ':')
+		b = strconv.AppendInt(b, x.End, 10)
+		b = append(b, ':')
+		b = appendG17(b, x.V1)
+	}
+	return string(b)
+}
+
+// appendG17 formats like fmt's %.17g (which prints infinities with a sign).
+func appendG17(b []byte, v float64) []byte {
+	if math.IsInf(v, 1) {
+		return append(b, "+Inf"...)
+	}
+	return strconv.AppendFloat(b, v, 'g', 17, 64)
+}
+
 func BuildSignal(s RawWorkoutSnapshot, p PauseTimeline, kind string) Signal {
 	out := Signal{Summary: SignalSummary{State: Missing, SourceResolution: "no_supported_source", SourceEpochs: []string{}, Reasons: []Reason{}}}
 	sources := map[string]Source{}
@@ -84,13 +126,6 @@ func BuildSignal(s RawWorkoutSnapshot, p PauseTimeline, kind string) Signal {
 		qs = append(qs, q)
 	}
 	// Physical support deduplication is independent of fact UUID/series chunking.
-	type reading struct {
-		Start, End int64
-		Value      float64
-		Epoch      string
-		Support    TimeSupport
-		Bad        bool
-	}
 	readings := []reading{}
 	reasons := []Reason{}
 	for _, q := range qs {
@@ -198,10 +233,7 @@ func BuildSignal(s RawWorkoutSnapshot, p PauseTimeline, kind string) Signal {
 	}
 	edges := make([]edge, 0, len(spans)*2)
 	for _, x := range spans {
-		key := fmt.Sprintf("%s:%d:%t:%.17g", x.Epoch, x.ActiveSegment, x.Reconstructed, x.V0)
-		if x.V1 != x.V0 {
-			key += fmt.Sprintf(":%d:%d:%.17g", x.Start, x.End, x.V1)
-		}
+		key := spanKey(x)
 		edges = append(edges, edge{x.Start, key, 1, x}, edge{x.End, key, -1, x})
 	}
 	sort.Slice(edges, func(i, j int) bool { return edges[i].at < edges[j].at })
