@@ -107,15 +107,30 @@ func (s *Store) ReadAthleteDiagnostics(ctx context.Context, p syncing.Principal,
 	}
 	day := snapshot.CalendarDate
 	prefix := "model/" + stack + "/athlete/day/v2/"
-	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (a.artifact_key) a.artifact_key,a.payload,encode(a.content_sha256,'hex'),
- a.schema_version,r.algorithm_name,r.algorithm_version,r.target_generation,p.published_at,p.day::text,p.metric_family
-FROM analysis_publications p
-JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
-JOIN analysis_published_research_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=ANY($4::text[])
-JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
-WHERE p.dataset_id=$1 AND left(p.scope_key,length($2))=$2 AND p.metric_family=ANY($3::text[])
- AND r.status='SUCCEEDED' AND p.day<=$5::date
-ORDER BY a.artifact_key,p.day DESC,p.published_at DESC,p.published_run_id`, p.DatasetID, prefix, researchProductFamilies, researchProductKeys, day)
+	// Clean day scopes, then their research publications by primary key, then
+	// the runs: each stage materialized so the planner cannot start from the
+	// runs (every run of every day). Each key takes its own family's latest
+	// publication whose artifact the security-barrier view shows, looked up by
+	// (run, key). A key paired with another family's publication of the same
+	// day is never selected (that row failed validation).
+	rows, err := tx.Query(ctx, `WITH d AS MATERIALIZED (
+ SELECT scope_key,generation FROM dirty_scopes WHERE dataset_id=$1 AND left(scope_key,length($2))=$2 AND generation=clean_generation),
+pp AS MATERIALIZED (
+ SELECT p.day,p.published_at,p.published_run_id,p.metric_family,p.scope_key,p.generation FROM d
+ JOIN analysis_publications p ON p.dataset_id=$1 AND p.scope_key=d.scope_key AND p.generation=d.generation
+  AND p.metric_family=ANY($3::text[]) AND p.day<=$5::date),
+s AS MATERIALIZED (
+ SELECT pp.day,pp.published_at,pp.published_run_id,pp.metric_family,r.algorithm_name,r.algorithm_version,r.target_generation FROM pp
+ JOIN analysis_runs r ON r.dataset_id=$1 AND r.id=pp.published_run_id AND r.scope_key=pp.scope_key AND r.target_generation=pp.generation AND r.status='SUCCEEDED')
+SELECT k.key,x.payload,encode(x.content_sha256,'hex'),x.schema_version,x.algorithm_name,x.algorithm_version,x.target_generation,x.published_at,x.day::text,x.metric_family
+FROM unnest($4::text[]) k(key)
+CROSS JOIN LATERAL (
+ SELECT a.payload,a.content_sha256,a.schema_version,o.algorithm_name,o.algorithm_version,o.target_generation,o.published_at,o.day,o.metric_family
+ FROM (SELECT * FROM s WHERE s.metric_family='model_research_v1/'||k.key ORDER BY s.day DESC,s.published_at DESC,s.published_run_id) o
+ JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_research_artifacts a
+  WHERE a.dataset_id=$1 AND a.run_id=o.published_run_id AND a.artifact_key=k.key OFFSET 0) a ON true
+ ORDER BY o.day DESC,o.published_at DESC,o.published_run_id LIMIT 1) x
+ORDER BY k.key`, p.DatasetID, prefix, researchProductFamilies, researchProductKeys, day)
 	if err != nil {
 		return diag.ProductSnapshot{}, err
 	}
