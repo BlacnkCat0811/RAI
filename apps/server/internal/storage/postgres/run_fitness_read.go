@@ -37,12 +37,15 @@ func publishedFitnessDays(ctx context.Context, q fitnessQuerier, dataset, stack,
 	for i, d := range days {
 		scopes[i] = modelmanifest.DayScope(stack, d)
 	}
-	rows, err := q.Query(ctx, `SELECT p.day::text,a.payload,encode(a.content_sha256,'hex'),a.schema_version,r.algorithm_name,r.algorithm_version,r.target_generation,r.id::text,p.published_at,r.finished_at,r.lineage->>'manifestSHA256'
+	rows, err := q.Query(ctx, `WITH s AS MATERIALIZED (
+ SELECT p.day,p.published_at,r.id AS run,r.algorithm_name,r.algorithm_version,r.target_generation,r.finished_at,r.lineage->>'manifestSHA256' AS manifest
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation AND r.status='SUCCEEDED'
- JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=$3
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
- WHERE p.dataset_id=$1 AND p.scope_key=ANY($2) ORDER BY p.day LIMIT 400`, dataset, scopes, rf.ArtifactKey)
+ WHERE p.dataset_id=$1 AND p.scope_key=ANY($2))
+SELECT s.day::text,a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_name,s.algorithm_version,s.target_generation,s.run::text,s.published_at,s.finished_at,s.manifest
+ FROM s `+publishedArtifactLateral("s.run", "$3")+`
+ ORDER BY s.day LIMIT 400`, dataset, scopes, rf.ArtifactKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -146,7 +149,7 @@ func loadRunFitnessDetail(ctx context.Context, tx pgx.Tx, p syncing.Principal, i
 		if err := tx.QueryRow(ctx, `SELECT generation FROM dirty_scopes WHERE dataset_id=$1 AND scope_key='workout:HKWorkoutTypeIdentifier:'||$2`, p.DatasetID, id).Scan(&generation); err != nil {
 			return err
 		}
-		raw, err := stackRaw(ctx, tx, Lease{DatasetID: p.DatasetID, TargetGeneration: generation}, act.stack, id, time.Now().UTC(), 0)
+		raw, err := cachedStackRaw(ctx, tx, p.DatasetID, act.stack, id, generation)
 		if err != nil {
 			var failure *analysis.Failure
 			if !errors.As(err, &failure) {

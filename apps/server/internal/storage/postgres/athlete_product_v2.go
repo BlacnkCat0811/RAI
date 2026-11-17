@@ -432,14 +432,18 @@ func (s *Store) ReadAthleteHistory(ctx context.Context, p syncing.Principal, met
 	for date := firstDay; !date.After(lastDay); date = date.AddDate(0, 0, 1) {
 		scopes = append(scopes, modelmanifest.DayScope(stack, date.Format(time.DateOnly)))
 	}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (p.day) p.day::text,p.generation,encode(a.content_sha256,'hex'),a.payload,a.schema_version,r.algorithm_name,r.algorithm_version,p.published_at,r.lineage->>'manifestSHA256'
-FROM analysis_publications p
-JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
-JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=$7
-JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
-WHERE p.dataset_id=$1 AND p.scope_key=ANY($2) AND p.day BETWEEN $3::date AND $4::date
-AND ($6::date IS NULL OR p.day < $6::date)
-ORDER BY p.day DESC,p.published_at DESC,p.published_run_id LIMIT $5`, p.DatasetID, scopes, from, to, limit+1, cursorDate, key)
+	// Publication pointers first, then one (run, key) lookup each through the
+	// security-barrier view (see publishedArtifactLateral).
+	rows, err := tx.Query(ctx, `WITH s AS MATERIALIZED (
+ SELECT p.day,p.generation,p.published_at,p.published_run_id,r.algorithm_name,r.algorithm_version,r.lineage->>'manifestSHA256' AS manifest
+ FROM analysis_publications p
+ JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
+ JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
+ WHERE p.dataset_id=$1 AND p.scope_key=ANY($2) AND p.day BETWEEN $3::date AND $4::date
+ AND ($6::date IS NULL OR p.day < $6::date))
+SELECT DISTINCT ON (s.day) s.day::text,s.generation,encode(a.content_sha256,'hex'),a.payload,a.schema_version,s.algorithm_name,s.algorithm_version,s.published_at,s.manifest
+FROM s `+publishedArtifactLateral("s.published_run_id", "$7")+`
+ORDER BY s.day DESC,s.published_at DESC,s.published_run_id LIMIT $5`, p.DatasetID, scopes, from, to, limit+1, cursorDate, key)
 	if err != nil {
 		return page, err
 	}

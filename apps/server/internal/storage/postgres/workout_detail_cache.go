@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"rai/server/internal/analysis"
 	"rai/server/internal/syncing"
 )
 
@@ -99,6 +100,7 @@ func cachedWorkoutFacts(ctx context.Context, tx pgx.Tx, p syncing.Principal, id 
 		if time.Since(e.at) < detailCacheTTL {
 			detailCache.order.MoveToFront(el)
 			detailCache.Unlock()
+			analysis.Mark(ctx, "facts_hit")
 			return e.facts, nil
 		}
 		removeDetailEntry(el)
@@ -107,6 +109,7 @@ func cachedWorkoutFacts(ctx context.Context, tx pgx.Tx, p syncing.Principal, id 
 		detailCache.Unlock()
 		select {
 		case <-f.done:
+			analysis.Mark(ctx, "facts_shared")
 			if f.err == nil {
 				return f.facts, nil
 			}
@@ -123,6 +126,7 @@ func cachedWorkoutFacts(ctx context.Context, tx pgx.Tx, p syncing.Principal, id 
 
 	detailCacheLoads.Add(1)
 	f.facts, f.err = loadWorkoutFactsTx(ctx, tx, p, id)
+	analysis.Mark(ctx, "facts_miss")
 	detailCache.Lock()
 	delete(detailCache.inflight, key)
 	if f.err == nil {

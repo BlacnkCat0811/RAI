@@ -13,6 +13,7 @@ import (
 	rf "rai/server/internal/runfitness"
 	"rai/server/internal/syncing"
 	"rai/server/internal/workoutdetail"
+	wf "rai/server/internal/workoutfeatures"
 )
 
 // paceRelease is the model stack a pace review replays.
@@ -64,7 +65,14 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 		a.Personal.ExplanationCodes = append(a.Personal.ExplanationCodes, f.Code)
 		return a, nil
 	}
-	raw, err := stackRaw(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, "", id, captured, 0)
+	var raw *wf.RawWorkoutSnapshot
+	var err error
+	if pre == nil {
+		// Read-time review: share the snapshot across reopenings.
+		raw, err = cachedStackRaw(ctx, tx, dataset, "", id, generation)
+	} else {
+		raw, err = stackRaw(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, "", id, captured, 0)
+	}
 	if err != nil {
 		return fail(err)
 	}

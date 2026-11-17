@@ -37,6 +37,12 @@ func TestDistanceBasesMatchLiveDistributions(t *testing.T) {
 	runStackDay(t, f, nil, stackDayOptions{})
 	hash, _ := modelmanifest.CurrentHash()
 	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
+	// Production runs the day job and the reads under the restricted runtime
+	// roles of deploy/postgres/roles.sql: rebuild every base as the worker.
+	api, worker, _ := runtimeRoles(t, f)
+	if _, err := f.s.Pool.Exec(ctx, `DELETE FROM workout_distance_bases WHERE dataset_id=$1`, f.p.DatasetID); err != nil {
+		t.Fatal(err)
+	}
 
 	day := now.Format(time.DateOnly)
 	dayJob := func() {
@@ -44,11 +50,11 @@ func TestDistanceBasesMatchLiveDistributions(t *testing.T) {
 		if _, err := f.s.Pool.Exec(ctx, `SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())`, f.p.DatasetID, modelmanifest.StackID(), day); err != nil {
 			t.Fatal(err)
 		}
-		lease, err := f.s.Claim(ctx, []string{modelmanifest.StackJobKind})
+		lease, err := worker.Claim(ctx, []string{modelmanifest.StackJobKind})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if status, err := f.s.ProcessModelStack(ctx, lease, time.Now()); err != nil || status != "SUCCEEDED" {
+		if status, err := worker.ProcessModelStack(ctx, lease, time.Now()); err != nil || status != "SUCCEEDED" {
 			t.Fatal(status, err)
 		}
 	}
@@ -71,7 +77,7 @@ func TestDistanceBasesMatchLiveDistributions(t *testing.T) {
 	read := func() string {
 		t.Helper()
 		postgres.ResetDistributionCache()
-		items, err := f.s.WorkoutDistanceDistributions(ctx, f.p, from, to)
+		items, err := api.WorkoutDistanceDistributions(ctx, f.p, from, to)
 		if err != nil {
 			t.Fatal(err)
 		}

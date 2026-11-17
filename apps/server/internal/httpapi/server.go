@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"rai/server/internal/analysis"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,13 +185,20 @@ func (a *API) observe(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Request-ID", requestID)
 		sw := &statusWriter{ResponseWriter: w, status: 200}
-		next.ServeHTTP(sw, r)
+		// Reads that mark stages (the Workout detail reads) log how long each
+		// took: stage names and milliseconds only.
+		ctx, phases := analysis.WithPhases(r.Context())
+		next.ServeHTTP(sw, r.WithContext(ctx))
 		operation := r.Pattern
 		if operation == "" {
 			operation = "unmatched"
 		}
-		a.log.Info("http_request", "request_hash", logIdentity(requestID), "component", "api", "operation", operation,
-			"status", sw.status, "error_code", sw.errorCode, "duration_ms", time.Since(start).Milliseconds())
+		attrs := []any{"request_hash", logIdentity(requestID), "component", "api", "operation", operation,
+			"status", sw.status, "error_code", sw.errorCode, "duration_ms", time.Since(start).Milliseconds()}
+		if stages := phases.String(); strings.Count(stages, "=") > 1 {
+			attrs = append(attrs, "phases_ms", stages)
+		}
+		a.log.Info("http_request", attrs...)
 	})
 }
 
@@ -269,6 +277,7 @@ func (a *API) authenticate(lane syncing.AdmissionLane, admit bool, next handler)
 		if err == nil && admit {
 			err = a.store.Admit(ctx, p, lane)
 		}
+		analysis.Mark(ctx, "auth")
 		if err == nil {
 			err = next(w, r, p)
 		}

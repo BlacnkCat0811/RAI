@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"rai/server/internal/analysis"
 	"rai/server/internal/syncing"
 	"rai/server/internal/workoutdetail"
 )
@@ -98,6 +99,8 @@ func (s *Store) WorkoutDistanceDistributions(ctx context.Context, p syncing.Prin
 	if len(targets) > MaxDistributionWorkouts {
 		return nil, syncing.Fail(422, "statistics_window_too_large")
 	}
+	analysis.Mark(ctx, "list")
+	defer analysis.Mark(ctx, "distributions")
 	out := make([]WorkoutDistanceItem, 0, len(targets))
 	for _, x := range targets {
 		// The same HR reference precedence as the detail page: the published

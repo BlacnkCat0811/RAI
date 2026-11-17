@@ -126,12 +126,18 @@ func (s *Store) loadWorkoutFreshnessData(ctx context.Context, p syncing.Principa
 	return d, tx.Commit(ctx)
 }
 
-// ReferenceWorkoutFreshness builds freshness from the full detail snapshot.
-// It is the slow reference the lightweight read is verified against.
+// ReferenceWorkoutFreshness builds freshness from the full, uncached detail
+// snapshot (with the sync batch counts). It is the slow reference the
+// lightweight read is verified against.
 func (s *Store) ReferenceWorkoutFreshness(ctx context.Context, p syncing.Principal, id string) (workoutdetail.Freshness, error) {
-	d, err := s.loadWorkoutDetailData(ctx, p, id, false)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return workoutdetail.Freshness{}, err
 	}
-	return d.buildFreshness(), nil
+	defer tx.Rollback(ctx)
+	d, err := loadWorkoutDetailTx(ctx, tx, p, id, false)
+	if err != nil {
+		return workoutdetail.Freshness{}, err
+	}
+	return d.buildFreshness(), tx.Commit(ctx)
 }

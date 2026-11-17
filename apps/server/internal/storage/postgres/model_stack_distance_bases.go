@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"rai/server/internal/analysis"
 	"rai/server/internal/syncing"
 	"rai/server/internal/workoutdetail"
 )
@@ -75,11 +77,13 @@ func stackDistanceBases(ctx context.Context, tx pgx.Tx, dataset string, limit in
 		if time.Since(started) > distanceBaseBudget {
 			break
 		}
-		row, ok, err := buildDistanceBase(ctx, tx, p, x.id, x.generation)
+		row, stopped, err := buildDistanceBase(ctx, tx, p, x.id, x.generation)
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		if stopped != "" {
+			// Visible in the job log's phases (a code, never a value or ID).
+			analysis.Mark(ctx, "distance_bases_stopped_"+stopped)
 			break
 		}
 		out = append(out, row)
@@ -87,13 +91,24 @@ func stackDistanceBases(ctx context.Context, tx pgx.Tx, dataset string, limit in
 	return out, nil
 }
 
-// buildDistanceBase reads one Workout's facts in a savepoint. ok=false means a
-// storage error that only ends this job's filling; err is a cancellation.
-func buildDistanceBase(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string, generation int64) (distanceBaseRow, bool, error) {
+// buildDistanceBase reads one Workout's facts in a savepoint. A non-empty
+// stopped (the SQLSTATE, or "storage") is a storage error that ends this
+// job's filling; err is a cancellation.
+func buildDistanceBase(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string, generation int64) (distanceBaseRow, string, error) {
 	row := distanceBaseRow{id: id, status: "built", generation: generation}
+	stop := func(err error) (distanceBaseRow, string, error) {
+		if ctx.Err() != nil {
+			return row, "", ctx.Err()
+		}
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			return row, pe.Code, nil
+		}
+		return row, "storage", nil
+	}
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return row, false, ctx.Err()
+		return stop(err)
 	}
 	defer sp.Rollback(ctx)
 	d, err := loadWorkoutFactsTx(ctx, sp, p, id)
@@ -109,12 +124,12 @@ func buildDistanceBase(ctx context.Context, tx pgx.Tx, p syncing.Principal, id s
 	case errors.As(err, &se) && se.Status < 500:
 		row.status = "failed"
 	default:
-		return row, false, ctx.Err()
+		return stop(err)
 	}
 	if err := sp.Commit(ctx); err != nil {
-		return row, false, ctx.Err()
+		return stop(err)
 	}
-	return row, true, nil
+	return row, "", nil
 }
 
 // writeDistanceBases stores bases in the publish transaction. A row never

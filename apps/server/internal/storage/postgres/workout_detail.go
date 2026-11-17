@@ -195,6 +195,9 @@ func loadWorkoutDetailTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id
 	if err != nil {
 		return nil, err
 	}
+	if err = loadWorkoutBatches(ctx, tx, p, id, d); err != nil {
+		return nil, err
+	}
 	if err = loadDetailOverlay(ctx, tx, p, id, d, withAnalysis); err != nil {
 		return nil, err
 	}
@@ -248,12 +251,6 @@ func loadWorkoutFactsTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id 
 		return nil, err
 	}
 	rows.Close()
-
-	if err = tx.QueryRow(ctx, `SELECT count(DISTINCT ec.batch_id),COALESCE(max(b.committed_at),'epoch'::timestamptz)
-		FROM entity_changes ec JOIN sync_batches b ON b.dataset_id=ec.dataset_id AND b.batch_id=ec.batch_id
-		WHERE ec.dataset_id=$1 AND ec.sample_type=$2 AND ec.sample_uuid=$3`, p.DatasetID, syncing.WorkoutType, id).Scan(&d.Batches, &d.LastBatchAt); err != nil {
-		return nil, err
-	}
 
 	rows, err = tx.Query(ctx, `SELECT payload FROM workout_statistics WHERE dataset_id=$1 AND workout_uuid=$2 ORDER BY sample_type`, p.DatasetID, id)
 	if err != nil {
@@ -440,6 +437,16 @@ func loadWorkoutFactsTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, id 
 	return d, nil
 }
 
+// loadWorkoutBatches counts the sync batches that carried the Workout. Only
+// freshness reports them; the detail, series and distance reads do not, and
+// the worker role cannot read the sync ledger, so the shared facts loader
+// leaves them out.
+func loadWorkoutBatches(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string, d *workoutDetailData) error {
+	return tx.QueryRow(ctx, `SELECT count(DISTINCT ec.batch_id),COALESCE(max(b.committed_at),'epoch'::timestamptz)
+		FROM entity_changes ec JOIN sync_batches b ON b.dataset_id=ec.dataset_id AND b.batch_id=ec.batch_id
+		WHERE ec.dataset_id=$1 AND ec.sample_type=$2 AND ec.sample_uuid=$3`, p.DatasetID, syncing.WorkoutType, id).Scan(&d.Batches, &d.LastBatchAt)
+}
+
 // loadDetailOverlay adds what is not a synced fact of this Workout: the
 // published analysis of the active stack, HR references and the training
 // execution. It writes only overlay fields, never the shared facts.
@@ -449,9 +456,11 @@ func loadDetailOverlay(ctx context.Context, tx pgx.Tx, p syncing.Principal, id s
 		if err = loadFeatureAnalysis(ctx, tx, p, id, d); err != nil {
 			return err
 		}
+		analysis.Mark(ctx, "feature_analysis")
 		if err = loadRunFitnessDetail(ctx, tx, p, id, d); err != nil {
 			return err
 		}
+		analysis.Mark(ctx, "run_fitness")
 		if err = loadModelQualification(ctx, tx, p, id, d); err != nil {
 			return err
 		}
@@ -466,6 +475,7 @@ func loadDetailOverlay(ctx context.Context, tx pgx.Tx, p syncing.Principal, id s
 			return err
 		}
 	}
+	analysis.Mark(ctx, "load_references")
 
 	var snapshot []byte
 	var completed *time.Time
@@ -813,14 +823,16 @@ func loadFeatureAnalysis(ctx context.Context, tx pgx.Tx, p syncing.Principal, id
 	var schema, hash, stack string
 	var generation int64
 	var payload []byte
-	err := tx.QueryRow(ctx, `SELECT p.published_at,a.schema_version,a.payload,encode(a.content_sha256,'hex'),m.stack_id,p.generation
-		FROM analysis_publications p
-			JOIN analysis_model_channels m ON m.dataset_id=p.dataset_id AND m.channel='active'
-		JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.status='SUCCEEDED' AND r.target_generation=p.generation
-		JOIN analysis_published_artifacts a ON a.dataset_id=p.dataset_id AND a.run_id=p.published_run_id AND a.artifact_key=$3
-		JOIN dirty_scopes x ON x.dataset_id=p.dataset_id AND x.scope_key=p.scope_key AND x.generation=p.generation AND x.clean_generation=p.generation
-		WHERE p.dataset_id=$1 AND p.scope_key='model/'||m.stack_id||'/workout/'||$2 AND p.metric_family IN ('workout_model','model_product_v2/workout_features')
-		ORDER BY p.published_at DESC LIMIT 1`, p.DatasetID, id, wf.ArtifactKey).Scan(&publishedAt, &schema, &payload, &hash, &stack, &generation)
+	err := tx.QueryRow(ctx, `WITH s AS MATERIALIZED (
+ SELECT p.published_at,p.published_run_id,m.stack_id,p.generation
+ FROM analysis_publications p
+ JOIN analysis_model_channels m ON m.dataset_id=p.dataset_id AND m.channel='active'
+ JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.status='SUCCEEDED' AND r.target_generation=p.generation
+ JOIN dirty_scopes x ON x.dataset_id=p.dataset_id AND x.scope_key=p.scope_key AND x.generation=p.generation AND x.clean_generation=p.generation
+ WHERE p.dataset_id=$1 AND p.scope_key='model/'||m.stack_id||'/workout/'||$2 AND p.metric_family IN ('workout_model','model_product_v2/workout_features'))
+SELECT s.published_at,a.schema_version,a.payload,encode(a.content_sha256,'hex'),s.stack_id,s.generation
+ FROM s `+publishedArtifactLateral("s.published_run_id", "$3")+`
+ ORDER BY s.published_at DESC LIMIT 1`, p.DatasetID, id, wf.ArtifactKey).Scan(&publishedAt, &schema, &payload, &hash, &stack, &generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -1388,7 +1400,9 @@ func (s *Store) WorkoutDetail(ctx context.Context, p syncing.Principal, id strin
 	if err != nil {
 		return workoutdetail.Detail{}, err
 	}
-	return d.buildDetail(), nil
+	out := d.buildDetail()
+	analysis.Mark(ctx, "build")
+	return out, nil
 }
 
 func (s *Store) WorkoutSeries(ctx context.Context, p syncing.Principal, id string) (workoutdetail.SeriesResponse, error) {
@@ -1399,7 +1413,9 @@ func (s *Store) WorkoutSeries(ctx context.Context, p syncing.Principal, id strin
 	if err != nil {
 		return workoutdetail.SeriesResponse{}, err
 	}
-	return d.buildSeries(), nil
+	out := d.buildSeries()
+	analysis.Mark(ctx, "build")
+	return out, nil
 }
 
 func (s *Store) WorkoutFreshness(ctx context.Context, p syncing.Principal, id string) (workoutdetail.Freshness, error) {
@@ -1410,6 +1426,7 @@ func (s *Store) WorkoutFreshness(ctx context.Context, p syncing.Principal, id st
 	if err != nil {
 		return workoutdetail.Freshness{}, err
 	}
+	analysis.Mark(ctx, "freshness")
 	return d.buildFreshness(), nil
 }
 
@@ -1436,6 +1453,7 @@ func (s *Store) WorkoutPaceAnalysis(ctx context.Context, p syncing.Principal, id
 	if err != nil {
 		return workoutdetail.PaceAnalysisResponse{}, err
 	}
+	analysis.Mark(ctx, "published_review")
 	if ok {
 		return workoutdetail.PaceAnalysisResponse{WorkoutID: id, PaceAnalysis: review}, tx.Commit(ctx)
 	}
@@ -1444,6 +1462,7 @@ func (s *Store) WorkoutPaceAnalysis(ctx context.Context, p syncing.Principal, id
 	if err = loadPaceAnalysis(ctx, tx, p, id, d); err != nil {
 		return workoutdetail.PaceAnalysisResponse{}, err
 	}
+	analysis.Mark(ctx, "replay")
 	return workoutdetail.PaceAnalysisResponse{WorkoutID: id, PaceAnalysis: d.PaceAnalysis}, tx.Commit(ctx)
 }
 
@@ -1469,13 +1488,14 @@ func publishedPaceReview(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	day := start.In(loc).Format(time.DateOnly)
 	var payload []byte
 	var generation int64
-	err = tx.QueryRow(ctx, `SELECT a.payload,r.target_generation
+	err = tx.QueryRow(ctx, `WITH s AS MATERIALIZED (
+ SELECT r.id AS run,r.target_generation
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation AND r.status='SUCCEEDED'
- JOIN analysis_published_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=$4
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.clean_generation=p.generation
   AND (d.generation=p.generation OR d.stale_mark=d.generation AND d.stale_from>$6)
- WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date AND p.metric_family=$5`,
+ WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date AND p.metric_family=$5)
+SELECT a.payload,s.target_generation FROM s `+publishedArtifactLateral("s.run", "$4"),
 		dataset, modelmanifest.DayScope(act.stack, day), day, workoutdetail.PaceReviewsArtifactKey, workoutdetail.PaceReviewsFamily, end).Scan(&payload, &generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
