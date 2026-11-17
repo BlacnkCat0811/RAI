@@ -27,8 +27,10 @@ type SteadySupport struct {
 // AerobicEfficiencyInput is one workout's common steady support. Multiple
 // steady segments are pooled only within this workout.
 type AerobicEfficiencyInput struct {
-	WorkoutID string          `json:"workoutID"`
-	Supports  []SteadySupport `json:"supports"`
+	WorkoutID string `json:"workoutID"`
+	// EventAt is the Workout's end; trends place the run by it.
+	EventAt  int64           `json:"eventAt"`
+	Supports []SteadySupport `json:"supports"`
 }
 
 // AerobicEfficiencyResult is the research-only aerobic efficiency bypass. The
@@ -37,6 +39,7 @@ type AerobicEfficiencyInput struct {
 type AerobicEfficiencyResult struct {
 	Header
 	WorkoutID          string   `json:"workoutID"`
+	EventAt            int64    `json:"eventAt"`
 	KnownAt            int64    `json:"knownAt"`
 	SourceEpoch        string   `json:"sourceEpoch,omitempty"`
 	Terrain            string   `json:"terrain,omitempty"`
@@ -144,6 +147,7 @@ func CalculateAerobicEfficiency(in AerobicEfficiencyInput) (AerobicEfficiencyRes
 	result.SourceEpoch = source
 	result.Terrain = terrain
 	result.KnownAt = latestKnownAt
+	result.EventAt = in.EventAt
 	if !sourceKnown {
 		result.Reasons.Add(ReasonSourceUnknown)
 	}
@@ -203,19 +207,26 @@ func CalculateAerobicEfficiency(in AerobicEfficiencyInput) (AerobicEfficiencyRes
 // source epoch and terrain as the latest qualified run. Fewer than three
 // comparable runs return StatusCollecting.
 func CalculateAerobicEfficiencyTrend(history []AerobicEfficiencyResult, asOf int64) (AerobicEfficiencyTrendResult, error) {
+	return CalculateAerobicEfficiencyTrendView(history, asOf, "revised")
+}
+
+// CalculateAerobicEfficiencyTrendView windows and orders runs by their event
+// time; "as_known" also requires the run to have been known by asOf.
+func CalculateAerobicEfficiencyTrendView(history []AerobicEfficiencyResult, asOf int64, view string) (AerobicEfficiencyTrendResult, error) {
 	result := AerobicEfficiencyTrendResult{
 		Header:          newHeader(AerobicEfficiencyIdentity()),
 		AsOf:            asOf,
 		WindowDays:      aerobicTrendWindowDays,
 		EfficiencyTrend: TrendUnknown,
 	}
-	if asOf <= 0 {
+	asKnown, ok := trendView(view)
+	if asOf <= 0 || !ok {
 		return AerobicEfficiencyTrendResult{}, ErrInvalidInput
 	}
 	cutoff := asOf - aerobicTrendWindowDays*microsecondsPerDay
 	candidates := make([]AerobicEfficiencyResult, 0, len(history))
 	for _, run := range history {
-		if run.KnownAt <= 0 || run.KnownAt > asOf || run.KnownAt < cutoff {
+		if !inTrendWindow(run.EventAt, run.KnownAt, cutoff, asOf, asKnown) {
 			continue
 		}
 		if run.Status != StatusOK && run.Status != StatusPartial {
@@ -227,12 +238,6 @@ func CalculateAerobicEfficiencyTrend(history []AerobicEfficiencyResult, asOf int
 		}
 		candidates = append(candidates, run)
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].KnownAt == candidates[j].KnownAt {
-			return candidates[i].WorkoutID < candidates[j].WorkoutID
-		}
-		return candidates[i].KnownAt < candidates[j].KnownAt
-	})
 	candidates = dedupeAerobicRuns(candidates)
 	if len(candidates) < aerobicTrendMinRuns {
 		result.Status = StatusCollecting
@@ -263,11 +268,11 @@ func CalculateAerobicEfficiencyTrend(history []AerobicEfficiencyResult, asOf int
 	}
 	values := make([]float64, 0, len(matched))
 	points := make([]trendPoint, 0, len(matched))
-	earliest := matched[0].KnownAt
+	earliest := matched[0].EventAt
 	for _, run := range matched {
 		values = append(values, *run.EfficiencyMPerBeat)
 		points = append(points, trendPoint{
-			x: float64(run.KnownAt-earliest) / float64(microsecondsPerDay),
+			x: float64(run.EventAt-earliest) / float64(microsecondsPerDay),
 			y: *run.EfficiencyMPerBeat,
 		})
 	}
@@ -278,22 +283,24 @@ func CalculateAerobicEfficiencyTrend(history []AerobicEfficiencyResult, asOf int
 	return result, nil
 }
 
+// dedupeAerobicRuns keeps the latest revision (by KnownAt) of each Workout
+// and orders the runs by event time.
 func dedupeAerobicRuns(runs []AerobicEfficiencyResult) []AerobicEfficiencyResult {
-	out := make([]AerobicEfficiencyResult, 0, len(runs))
-	index := make(map[string]int, len(runs))
+	latest := make(map[string]AerobicEfficiencyResult, len(runs))
 	for _, run := range runs {
-		if at, ok := index[run.WorkoutID]; ok {
-			out[at] = run
-			continue
+		if old, ok := latest[run.WorkoutID]; !ok || run.KnownAt >= old.KnownAt {
+			latest[run.WorkoutID] = run
 		}
-		index[run.WorkoutID] = len(out)
+	}
+	out := make([]AerobicEfficiencyResult, 0, len(latest))
+	for _, run := range latest {
 		out = append(out, run)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].KnownAt == out[j].KnownAt {
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].EventAt == out[j].EventAt {
 			return out[i].WorkoutID < out[j].WorkoutID
 		}
-		return out[i].KnownAt < out[j].KnownAt
+		return out[i].EventAt < out[j].EventAt
 	})
 	return out
 }

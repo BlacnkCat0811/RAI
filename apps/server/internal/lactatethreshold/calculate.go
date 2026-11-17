@@ -136,7 +136,7 @@ type qualified struct {
 
 func evaluateWorkout(p Policy, w Workout, a *Anchor, age int) (*workoutEstimate, WorkoutDiagnostic, bool) {
 	d := WorkoutDiagnostic{WorkoutID: w.ID, Day: w.Day, Status: "excluded", Reasons: []string{}}
-	cond, envKnown, extreme := condition(w)
+	cond, envKnown, extreme := condition(p, w)
 	review := false
 	if w.Reference != nil {
 		for _, x := range w.Windows {
@@ -201,8 +201,13 @@ func evaluateWorkout(p Policy, w Workout, a *Anchor, age int) (*workoutEstimate,
 }
 
 // condition implements section 7.3.
-func condition(w Workout) (q float64, known, extreme bool) {
+// condition weights the weather. Humidity is a 0–1 fraction; a value outside
+// that range (such as a percentage) is treated as missing, never guessed.
+func condition(p Policy, w Workout) (q float64, known, extreme bool) {
 	t, h := w.TemperatureC, w.Humidity
+	if h != nil && (!finite(*h) || *h < 0 || *h > 1) {
+		h = nil
+	}
 	if t != nil && (*t < 0 || *t > 30) {
 		return 0, true, true
 	}
@@ -213,7 +218,7 @@ func condition(w Workout) (q float64, known, extreme bool) {
 	if *t < 5 || *t > 25 {
 		q = .7
 	}
-	if *h > 85 {
+	if *h > p.HumidAbove {
 		q *= .8
 	}
 	return q, true, false

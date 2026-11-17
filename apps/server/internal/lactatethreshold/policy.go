@@ -75,15 +75,18 @@ type Policy struct {
 	SupportedRecent   int        `json:"supportedRecentDays"`
 	KnownFlatShare    float64    `json:"knownFlatShare"`
 	KnownEnvShare     float64    `json:"knownEnvironmentShare"`
-	ConflictWidth     float64    `json:"conflictRangeWidthBPM"`
-	ChangeBPM         float64    `json:"changeBPM"`
-	ChangeRecentDays  int        `json:"changeRecentDays"`
-	ConfirmMinDays    int        `json:"confirmMinDaysApart"`
-	HuberDelta        float64    `json:"huberDelta"`
-	MaxIterations     int        `json:"maxIterations"`
-	Tolerance         float64    `json:"tolerance"`
-	MaxDiagnostics    int        `json:"maxWorkoutDiagnostics"`
-	TrainingMinWidth  float64    `json:"trainingPaceMinWidth"`
+	// HumidAbove is a relative-humidity fraction (0–1), as the workout
+	// features read HKWeatherHumidity with unit "1".
+	HumidAbove       float64 `json:"humidAboveFraction"`
+	ConflictWidth    float64 `json:"conflictRangeWidthBPM"`
+	ChangeBPM        float64 `json:"changeBPM"`
+	ChangeRecentDays int     `json:"changeRecentDays"`
+	ConfirmMinDays   int     `json:"confirmMinDaysApart"`
+	HuberDelta       float64 `json:"huberDelta"`
+	MaxIterations    int     `json:"maxIterations"`
+	Tolerance        float64 `json:"tolerance"`
+	MaxDiagnostics   int     `json:"maxWorkoutDiagnostics"`
+	TrainingMinWidth float64 `json:"trainingPaceMinWidth"`
 }
 
 func DefaultPolicy() Policy {
@@ -100,7 +103,7 @@ func DefaultPolicy() Policy {
 		TTMinSeconds: 1680, TTTailSeconds: 1200, TTMinTailSupport: 900, TTMaxTrend: 2, DefinitionDiff: 6,
 		SupportMinutes: 20, UnknownGrade: .8, UncheckedDistance: .7, ErrorFloor: 5,
 		SupportedDays: 2, SupportedSpan: 7, SupportedSeconds: 1800, SupportedNeff: 1.8, SupportedWidth: 12, SupportedLOO: 5, SupportedRecent: 21,
-		KnownFlatShare: .5, KnownEnvShare: .7, ConflictWidth: 24,
+		KnownFlatShare: .5, KnownEnvShare: .7, HumidAbove: .85, ConflictWidth: 24,
 		ChangeBPM: 5, ChangeRecentDays: 14, ConfirmMinDays: 2,
 		HuberDelta: 1.5, MaxIterations: 30, Tolerance: 1e-6, MaxDiagnostics: 512, TrainingMinWidth: .02,
 	}

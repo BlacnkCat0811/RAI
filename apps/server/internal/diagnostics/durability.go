@@ -42,8 +42,11 @@ type DurabilitySample struct {
 // DurabilityInput is one long-run workout. A run may contain pauses; only the
 // longest single active segment is analysed, so a pause can never be spliced.
 type DurabilityInput struct {
-	WorkoutID string             `json:"workoutID"`
-	Samples   []DurabilitySample `json:"samples"`
+	WorkoutID string `json:"workoutID"`
+	// EventAt is the Workout's end; trends place the run by it, never by
+	// when its samples were received.
+	EventAt int64              `json:"eventAt"`
+	Samples []DurabilitySample `json:"samples"`
 }
 
 // DurabilityHalf describes one equal-clock half after the 10-minute warm-up.
@@ -61,6 +64,7 @@ type DurabilityHalf struct {
 type DurabilityResult struct {
 	Header
 	WorkoutID                string          `json:"workoutID"`
+	EventAt                  int64           `json:"eventAt"`
 	KnownAt                  int64           `json:"knownAt"`
 	SourceEpoch              string          `json:"sourceEpoch,omitempty"`
 	Terrain                  string          `json:"terrain,omitempty"`
@@ -164,6 +168,7 @@ func CalculateDurability(in DurabilityInput) (DurabilityResult, error) {
 		result.Reasons.Add(ReasonTemperatureUnknown)
 	}
 	result.KnownAt = latestKnownAt(seg.samples)
+	result.EventAt = in.EventAt
 
 	analysisStart := seg.start + durabilityWarmupSeconds
 	analysisEnd := seg.end
@@ -531,6 +536,13 @@ func halfDurationDifference(a, b float64) float64 {
 // prior qualified runs in the trailing 42 days. Fewer than three independent,
 // same-context runs return StatusCollecting rather than an error.
 func CalculateDurabilityTrend(history []DurabilityResult, asOf int64) (DurabilityTrendResult, error) {
+	return CalculateDurabilityTrendView(history, asOf, "revised")
+}
+
+// CalculateDurabilityTrendView windows and orders runs by their event time.
+// "revised" uses every run in the history; "as_known" also requires the run
+// to have been known by asOf.
+func CalculateDurabilityTrendView(history []DurabilityResult, asOf int64, view string) (DurabilityTrendResult, error) {
 	result := DurabilityTrendResult{
 		Header:          newHeader(WorkoutDurabilityIdentity()),
 		AsOf:            asOf,
@@ -539,14 +551,15 @@ func CalculateDurabilityTrend(history []DurabilityResult, asOf int64) (Durabilit
 		DecouplingTrend: TrendUnknown,
 		PaceDecayTrend:  TrendUnknown,
 	}
-	if asOf <= 0 {
+	asKnown, ok := trendView(view)
+	if asOf <= 0 || !ok {
 		return DurabilityTrendResult{}, ErrInvalidInput
 	}
 
 	cutoff := asOf - durabilityTrendDays*microsecondsPerDay
 	candidates := make([]DurabilityResult, 0, len(history))
 	for _, run := range history {
-		if run.KnownAt <= 0 || run.KnownAt > asOf || run.KnownAt < cutoff {
+		if !inTrendWindow(run.EventAt, run.KnownAt, cutoff, asOf, asKnown) {
 			continue
 		}
 		if run.Status != StatusOK && run.Status != StatusPartial {
@@ -602,9 +615,9 @@ func CalculateDurabilityTrend(history []DurabilityResult, asOf int64) (Durabilit
 	efPoints := make([]trendPoint, 0, len(matched))
 	decouplingPoints := make([]trendPoint, 0, len(matched))
 	pacePoints := make([]trendPoint, 0, len(matched))
-	earliest := matched[0].KnownAt
+	earliest := matched[0].EventAt
 	for _, run := range matched {
-		days := float64(run.KnownAt-earliest) / float64(microsecondsPerDay)
+		days := float64(run.EventAt-earliest) / float64(microsecondsPerDay)
 		if run.EF1 != nil {
 			efValues = append(efValues, *run.EF1)
 			efPoints = append(efPoints, trendPoint{x: days, y: *run.EF1})
@@ -635,29 +648,43 @@ func CalculateDurabilityTrend(history []DurabilityResult, asOf int64) (Durabilit
 }
 
 func dedupeDurabilityRuns(runs []DurabilityResult) []DurabilityResult {
-	sort.SliceStable(runs, func(i, j int) bool {
-		if runs[i].KnownAt == runs[j].KnownAt {
-			return runs[i].WorkoutID < runs[j].WorkoutID
-		}
-		return runs[i].KnownAt < runs[j].KnownAt
-	})
-	out := make([]DurabilityResult, 0, len(runs))
-	index := make(map[string]int, len(runs))
+	latest := make(map[string]DurabilityResult, len(runs))
 	for _, run := range runs {
-		if at, ok := index[run.WorkoutID]; ok {
-			out[at] = run
-			continue
+		if old, ok := latest[run.WorkoutID]; !ok || run.KnownAt >= old.KnownAt {
+			latest[run.WorkoutID] = run
 		}
-		index[run.WorkoutID] = len(out)
+	}
+	out := make([]DurabilityResult, 0, len(latest))
+	for _, run := range latest {
 		out = append(out, run)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].KnownAt == out[j].KnownAt {
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].EventAt == out[j].EventAt {
 			return out[i].WorkoutID < out[j].WorkoutID
 		}
-		return out[i].KnownAt < out[j].KnownAt
+		return out[i].EventAt < out[j].EventAt
 	})
 	return out
+}
+
+// trendView reports whether view is as-known; ok is false for an unknown view.
+func trendView(view string) (asKnown, ok bool) {
+	switch view {
+	case "", "revised":
+		return false, true
+	case "as_known":
+		return true, true
+	}
+	return false, false
+}
+
+// inTrendWindow places a run by its event time; knowledge time only limits
+// the as-known view.
+func inTrendWindow(eventAt, knownAt, cutoff, asOf int64, asKnown bool) bool {
+	if eventAt <= 0 || eventAt < cutoff || eventAt > asOf {
+		return false
+	}
+	return !asKnown || knownAt > 0 && knownAt <= asOf
 }
 
 func durabilityComparable(reference, candidate DurabilityResult) bool {

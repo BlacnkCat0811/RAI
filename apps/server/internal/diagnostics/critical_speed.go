@@ -28,13 +28,19 @@ type CriticalSpeedEffort struct {
 	MeanSpeedMPS    float64 `json:"meanSpeedMPS,omitempty"`
 	Quality         float64 `json:"quality"`
 	SourceEpoch     string  `json:"sourceEpoch,omitempty"`
-	KnownAt         int64   `json:"knownAt"`
+	// EventAt (the Workout's end) places the effort in the 42-day window;
+	// KnownAt (first received) only decides as-known visibility.
+	EventAt int64 `json:"eventAt"`
+	KnownAt int64 `json:"knownAt"`
 }
 
 // CriticalSpeedInput is the candidate set. AsOf is the right edge of the
-// 42-day window; when zero, the latest KnownAt is used.
+// 42-day window; when zero, the latest EventAt is used.
 type CriticalSpeedInput struct {
-	AsOf     int64                 `json:"asOf,omitempty"`
+	AsOf int64 `json:"asOf,omitempty"`
+	// View is "revised" (default: every effort the snapshot holds, placed by
+	// its event time) or "as_known" (also requires KnownAt <= AsOf).
+	View     string                `json:"view,omitempty"`
 	Workouts []CriticalSpeedEffort `json:"workouts"`
 }
 
@@ -107,12 +113,20 @@ func CalculateCriticalSpeed(in CriticalSpeedInput) (CriticalSpeedResult, error) 
 			return CriticalSpeedResult{}, ErrNonFinite
 		}
 		if effort.DurationSeconds <= 0 || effort.DistanceMeters <= 0 ||
-			effort.MeanSpeedMPS < 0 || effort.Quality < 0 || effort.KnownAt < 0 {
+			effort.MeanSpeedMPS < 0 || effort.Quality < 0 || effort.KnownAt < 0 || effort.EventAt < 0 {
 			return CriticalSpeedResult{}, ErrInvalidInput
 		}
-		if effort.KnownAt > anchor {
-			anchor = effort.KnownAt
+		if effort.EventAt > anchor {
+			anchor = effort.EventAt
 		}
+	}
+	asKnown := false
+	switch in.View {
+	case "", "revised":
+	case "as_known":
+		asKnown = true
+	default:
+		return CriticalSpeedResult{}, ErrInvalidInput
 	}
 	if in.AsOf > 0 {
 		anchor = in.AsOf
@@ -122,7 +136,7 @@ func CalculateCriticalSpeed(in CriticalSpeedInput) (CriticalSpeedResult, error) 
 		cutoff := anchor - criticalSpeedWindowDays*microsecondsPerDay
 		filtered := make([]CriticalSpeedEffort, 0, len(in.Workouts))
 		for _, effort := range in.Workouts {
-			if effort.KnownAt == 0 || effort.KnownAt < cutoff || effort.KnownAt > anchor {
+			if effort.EventAt == 0 || effort.EventAt < cutoff || effort.EventAt > anchor || asKnown && (effort.KnownAt == 0 || effort.KnownAt > anchor) {
 				continue
 			}
 			filtered = append(filtered, effort)

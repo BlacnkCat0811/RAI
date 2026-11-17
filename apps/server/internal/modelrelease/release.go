@@ -56,3 +56,15 @@ func Lookup(stack, manifest, timezone string) (Release, bool) {
 	}
 	return Release{}, false
 }
+
+// Manifests lists the full manifest hashes of the retained releases (the
+// current one and its rollback target), oldest first.
+func Manifests() []string {
+	out := make([]string, 0, len(releases))
+	for _, r := range releases {
+		if h, err := modelmanifest.Hash(r.Manifest); err == nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}

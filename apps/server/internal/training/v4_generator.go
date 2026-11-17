@@ -194,6 +194,19 @@ func (g *v4) parseSignals() {
 			}
 			continue
 		}
+		// The schema4 adapter resolves the v3 HR reference with its own quality;
+		// an estimated reference still yields an HR target, never a harder one.
+		if s.Algorithm == "hr_reference" && s.Version == "v3" && adapter == "schema4-v1" {
+			if s.Value != nil && Finite(*s.Value) && *s.Value > 0 && (s.Quality == "complete" || s.Quality == "estimated") {
+				switch s.Name {
+				case "hr_max":
+					g.sig.hrMax = s.Value
+				case "hr_rest":
+					g.sig.hrRest = s.Value
+				}
+			}
+			continue
+		}
 		if s.Name == "ready_after" && s.Algorithm == SessionRecoveryAlgorithm {
 			if newAdapter && s.Value != nil && Finite(*s.Value) {
 				g.sig.readyAfter = s.Value

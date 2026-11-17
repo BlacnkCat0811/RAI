@@ -341,7 +341,7 @@ func loadTrainingLoadSignals(ctx context.Context, q trainingDB, dataset, stack, 
 // PacePrescriptionSnapshot) and the HR reference effective at the plan day.
 // A zone that may not be scheduled emits nothing; sessions then carry only
 // an HR target, never a pace from another zone or a retired v60 formula.
-func loadTrainingTargetSignals(ctx context.Context, q trainingDB, dataset, stack, tz, day string, at time.Time) ([]training.Signal, error) {
+func loadTrainingTargetSignals(ctx context.Context, q pgx.Tx, dataset, stack, tz, day string, at time.Time) ([]training.Signal, error) {
 	out := []training.Signal{}
 	scope := modelmanifest.DayScope(stack, day)
 	var a publishedModelArtifact
@@ -383,17 +383,11 @@ func loadTrainingTargetSignals(ctx context.Context, q trainingDB, dataset, stack
 		if len(inputs) > 1024 {
 			return nil, syncing.Fail(503, "analysis_input_limit")
 		}
-		events := referenceEvents(inputs, at, time.Now())
-		saved := hrref.Saved(events, at, time.Now())
-		if saved.MaxHR != nil {
-			value := saved.MaxHR.Value
-			out = append(out, training.Signal{RunID: hrref.Hash(saved), Day: day, Name: "hr_max", Algorithm: "hr_reference", Version: "v3", Quality: "estimated", Value: &value})
+		signals, err := trainingHRReferenceSignals(ctx, q, dataset, stack, tz, day, inputs, at, time.Now())
+		if err != nil {
+			return nil, err
 		}
-		if saved.RestingHR != nil && saved.RestingHR.ManualValue != nil {
-			value := saved.RestingHR.ManualValue.Value
-			out = append(out, training.Signal{RunID: hrref.Hash(saved), Day: day, Name: "hr_rest", Algorithm: "hr_reference", Version: "v3", Quality: "estimated", Value: &value})
-		}
-		return out, nil
+		return append(out, signals...), nil
 	}
 	ref, err := hrReferenceAt(ctx, q, dataset, at)
 	if err != nil {
@@ -408,15 +402,53 @@ func loadTrainingTargetSignals(ctx context.Context, q trainingDB, dataset, stack
 	return out, nil
 }
 
+// trainingHRReferenceSignals resolves the v3 HR reference at the plan time with
+// the same resolver as the model stack: manual, standard or sparse automatic
+// resting baseline and manual fallback; revoked inputs are already excluded.
+// Each signal keeps the resolver's own quality (complete or estimated) and its
+// source as Mode; a conflict or an invalid reference emits nothing.
+func trainingHRReferenceSignals(ctx context.Context, tx pgx.Tx, dataset, stack, tz, day string, inputs []stackInput, at, now time.Time) ([]training.Signal, error) {
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, training.ErrInvalid
+	}
+	asOf := now
+	if at.After(asOf) {
+		asOf = at
+	}
+	events := referenceEvents(inputs, at, asOf)
+	facts, err := stackRestingHRFacts(ctx, tx, dataset, at.AddDate(0, 0, -29), at, asOf)
+	if err != nil {
+		return nil, err
+	}
+	_, e, err := hrref.ResolveSettings(events, hrref.Input{AsOf: asOf.UnixMicro(), WorkoutStart: at.UnixMicro(), SourceEpoch: "settings", DailyRHR: dailyRHRFacts(facts, at.UnixMicro(), "settings", loc)}, stack)
+	if err != nil || e == nil {
+		return nil, nil
+	}
+	var out []training.Signal
+	add := func(name string, c hrref.ComponentEvidence) {
+		if c.Value == nil || (c.Status != "complete" && c.Status != "estimated") {
+			return
+		}
+		v := *c.Value
+		out = append(out, training.Signal{RunID: e.InputHash, Day: day, Name: name, Algorithm: "hr_reference", Version: "v3", Quality: c.Status, Mode: c.Source, Value: &v})
+	}
+	add("hr_max", e.MaxHR)
+	add("hr_rest", e.RestingHR)
+	return out, nil
+}
+
 // trainingPaceSignals maps schedulable zones to target paces: the midpoint of
 // the zone (for Z5 the slow end of its estimated range is already the fast
 // bound) and the marathon race pace when it may be scheduled.
 func trainingPaceSignals(r rf.State) []training.Signal {
 	var out []training.Signal
-	add := func(name string, pace float64, support string) {
-		v := pace
-		out = append(out, training.Signal{Name: "pace_" + name, Algorithm: training.PaceAlgorithm, Version: rf.Version, Quality: "complete", Mode: support, Value: &v})
+	// Paces (s/km) are named pace_<zone>; race predictions (s) predict_<distance>.
+	signal := func(name string, value float64, support string) {
+		v := value
+		out = append(out, training.Signal{Name: name, Algorithm: training.PaceAlgorithm, Version: rf.Version, Quality: "complete", Mode: support, Value: &v})
 	}
+	add := func(zone string, pace float64, support string) { signal("pace_"+zone, pace, support) }
 	for _, z := range r.Zones.Zones {
 		if !z.Schedulable || z.FastPace == nil || z.SlowPace == nil {
 			continue
@@ -435,7 +467,7 @@ func trainingPaceSignals(r rf.State) []training.Signal {
 	// let a v4 race plan assess its goal; v3 ignores them.
 	for _, p := range r.Predictions {
 		if p.TargetEligible && p.Status == "available" && p.Seconds != nil && *p.Seconds > 0 {
-			add("predict_"+p.Distance, *p.Seconds, p.Support)
+			signal("predict_"+p.Distance, *p.Seconds, p.Support)
 		}
 	}
 	return out

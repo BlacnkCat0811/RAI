@@ -490,3 +490,47 @@ func TestTestsNeedMainSegment(t *testing.T) {
 		t.Fatalf("%+v", r.Race)
 	}
 }
+
+// An extreme-weather race may establish ability but never raise any anchor of
+// an ability supported by unrestricted evidence, nor make vT look calibrated.
+func TestExtremeWeatherRaceCannotRaiseAbility(t *testing.T) {
+	obs := easyHistory(10, 3, 145)
+	race := func(temp float64) SingleResult {
+		r := raceObs("race", "2026-10-11", 10000, 1800)
+		f := features(0, 0, 0)
+		f.DistanceM, f.Elapsed, f.TemperatureC = f64(10000), 1800, f64(temp)
+		d, _ := time.Parse(time.DateOnly, "2026-10-11")
+		r = Single(SingleInput{WorkoutID: "race", Day: "2026-10-11", Start: d.Add(8 * time.Hour).UnixMicro(), End: d.Add(8*time.Hour + 1800*time.Second).UnixMicro(), Features: f, Effort: &Effort{Kind: "race"}})
+		if r.Race == nil {
+			t.Fatal("race not scored")
+		}
+		return r
+	}
+	before := CalculateState(StateInput{Date: "2026-10-11", Observations: obs})
+	hot := race(33)
+	if !hot.NoUpgrade {
+		t.Fatal("33 C race not restricted")
+	}
+	after := CalculateState(StateInput{Date: "2026-10-11", Observations: append(append([]SingleResult(nil), obs...), hot)})
+	for name, v := range map[string][2]float64{"A": {*before.Params.A, *after.Params.A}, "vT": {*before.Params.VT, *after.Params.VT}, "v6": {*before.Params.V6, *after.Params.V6}} {
+		if v[1] > v[0]*(1+1e-9) {
+			t.Fatalf("hot race raised %s from %.4f to %.4f", name, v[0], v[1])
+		}
+	}
+	if after.Overall.Score != nil && before.Overall.Score != nil && *after.Overall.Score > *before.Overall.Score {
+		t.Fatalf("hot race raised the overall score %.2f → %.2f", *before.Overall.Score, *after.Overall.Score)
+	}
+	if after.Dimensions.Threshold.Status == "calibrated" || after.Dimensions.Threshold.Status == "supported" {
+		t.Fatalf("dropped hot race calibrated the threshold dimension: %s", after.Dimensions.Threshold.Status)
+	}
+	// The same race in mild weather is unrestricted and lifts vT.
+	mild := CalculateState(StateInput{Date: "2026-10-11", Observations: append(append([]SingleResult(nil), obs...), race(15))})
+	if *mild.Params.VT <= *before.Params.VT {
+		t.Fatal("mild-weather race no longer informs vT")
+	}
+	// Without unrestricted evidence the hot race still establishes a value.
+	alone := CalculateState(StateInput{Date: "2026-10-11", Observations: []SingleResult{hot}})
+	if alone.Params.VT == nil {
+		t.Fatalf("hot race alone established nothing: %s %v", alone.Status, alone.Reasons)
+	}
+}

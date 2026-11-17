@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -174,6 +175,7 @@ func durabilityRun(id string, at int64, ef, decoupling, pace, speed float64) Dur
 	return DurabilityResult{
 		Header:          Header{Status: StatusOK},
 		WorkoutID:       id,
+		EventAt:         at,
 		KnownAt:         at,
 		SourceEpoch:     "healthkit",
 		Terrain:         "road",
@@ -258,6 +260,7 @@ func makeCriticalEffort(id string, seconds, distance float64, at int64) Critical
 		MeanSpeedMPS:    distance / seconds,
 		Quality:         1,
 		SourceEpoch:     "healthkit",
+		EventAt:         at,
 		KnownAt:         at,
 	}
 }
@@ -426,6 +429,7 @@ func aerobicRun(id string, at int64, value float64, terrain string) AerobicEffic
 	return AerobicEfficiencyResult{
 		Header:             Header{Status: StatusOK},
 		WorkoutID:          id,
+		EventAt:            at,
 		KnownAt:            at,
 		SourceEpoch:        "healthkit",
 		Terrain:            terrain,
@@ -633,4 +637,91 @@ func TestDurabilityTrendKeepsPaceDecayWhenHRIsMissing(t *testing.T) {
 		t.Fatal("pace decay median should remain available")
 	}
 	closeTo(t, *result.MedianPaceDecay, 0.008, 1e-12)
+}
+
+// The 42-day window follows the event time: old efforts synced today are not
+// recent evidence, and late-synced recent efforts count in the revised view
+// but not in the as-known view.
+func TestCriticalSpeedWindowUsesEventTime(t *testing.T) {
+	now := int64(1_700_000_000_000_000)
+	efforts := func(eventAt, knownAt int64) []CriticalSpeedEffort {
+		var out []CriticalSpeedEffort
+		for i, e := range []struct{ s, d float64 }{{180, 920}, {300, 1400}, {600, 2600}} {
+			x := makeCriticalEffort(fmt.Sprint("w", i), e.s, e.d, eventAt+int64(i)*testDayMicros)
+			x.KnownAt = knownAt
+			out = append(out, x)
+		}
+		return out
+	}
+	old, err := CalculateCriticalSpeed(CriticalSpeedInput{AsOf: now, Workouts: efforts(now-100*testDayMicros, now)})
+	if err != nil || old.Status == StatusOK || old.CSMPS != nil || old.WorkoutCount != 0 {
+		t.Fatalf("100-day-old efforts synced today counted as recent: %+v %v", old, err)
+	}
+	late := efforts(now-10*testDayMicros, now+5*testDayMicros)
+	revised, err := CalculateCriticalSpeed(CriticalSpeedInput{AsOf: now, Workouts: late})
+	if err != nil || revised.Status != StatusOK || revised.CSMPS == nil {
+		t.Fatalf("revised view lost late-synced recent efforts: %+v %v", revised, err)
+	}
+	known, err := CalculateCriticalSpeed(CriticalSpeedInput{AsOf: now, View: "as_known", Workouts: late})
+	if err != nil || known.CSMPS != nil {
+		t.Fatalf("as-known view used efforts unknown at AsOf: %+v %v", known, err)
+	}
+	if _, err := CalculateCriticalSpeed(CriticalSpeedInput{AsOf: now, View: "bogus", Workouts: late}); err != ErrInvalidInput {
+		t.Fatalf("unknown view accepted: %v", err)
+	}
+}
+
+// Trends place runs by event time: old runs synced today are not recent, a
+// late-synced recent run counts in the revised view only, and the latest
+// revision of a Workout replaces its earlier one at its event position.
+func TestTrendsWindowByEventTime(t *testing.T) {
+	now := int64(1_700_000_000_000_000)
+	late := func(r DurabilityResult, knownAt int64) DurabilityResult { r.KnownAt = knownAt; return r }
+	old := []DurabilityResult{
+		late(durabilityRun("a", now-100*testDayMicros, 1.20, .04, .01, 3), now),
+		late(durabilityRun("b", now-95*testDayMicros, 1.22, .03, .008, 3.05), now),
+		late(durabilityRun("c", now-90*testDayMicros, 1.24, .02, .006, 3.1), now),
+	}
+	if r, err := CalculateDurabilityTrend(old, now); err != nil || r.Status != StatusCollecting {
+		t.Fatalf("old runs synced today formed a recent trend: %+v %v", r, err)
+	}
+	recent := []DurabilityResult{
+		durabilityRun("a", now-14*testDayMicros, 1.20, .04, .01, 3),
+		durabilityRun("b", now-7*testDayMicros, 1.22, .03, .008, 3.05),
+		late(durabilityRun("c", now, 1.24, .02, .006, 3.1), now+3*testDayMicros),
+	}
+	if r, err := CalculateDurabilityTrendView(recent, now, "revised"); err != nil || r.Status == StatusCollecting || r.ComparableRuns != 3 {
+		t.Fatalf("revised durability lost a late-synced run: %+v %v", r, err)
+	}
+	if r, _ := CalculateDurabilityTrendView(recent, now, "as_known"); r.Status != StatusCollecting {
+		t.Fatalf("as-known durability used a run unknown at asOf: %+v", r)
+	}
+	if _, err := CalculateDurabilityTrendView(recent, now, "bogus"); err != ErrInvalidInput {
+		t.Fatalf("unknown view accepted: %v", err)
+	}
+
+	aLate := func(r AerobicEfficiencyResult, knownAt int64) AerobicEfficiencyResult { r.KnownAt = knownAt; return r }
+	aOld := []AerobicEfficiencyResult{
+		aLate(aerobicRun("a", now-100*testDayMicros, 1.2, "road"), now),
+		aLate(aerobicRun("b", now-95*testDayMicros, 1.25, "road"), now),
+		aLate(aerobicRun("c", now-90*testDayMicros, 1.3, "road"), now),
+	}
+	if r, err := CalculateAerobicEfficiencyTrend(aOld, now); err != nil || r.Status != StatusCollecting {
+		t.Fatalf("old efficiency runs synced today formed a recent trend: %+v %v", r, err)
+	}
+	// "b" was revised later (higher KnownAt): the revision replaces it but
+	// keeps its event position, so "c" stays the reference run.
+	aRecent := []AerobicEfficiencyResult{
+		aerobicRun("a", now-14*testDayMicros, 1.2, "road"),
+		aerobicRun("b", now-7*testDayMicros, 1.25, "road"),
+		aLate(aerobicRun("b", now-7*testDayMicros, 1.26, "road"), now+testDayMicros),
+		aLate(aerobicRun("c", now, 1.3, "road"), now+2*testDayMicros),
+	}
+	r, err := CalculateAerobicEfficiencyTrendView(aRecent, now, "revised")
+	if err != nil || r.ComparableRuns != 3 || r.ReferenceWorkoutID != "c" || r.MedianEfficiency == nil || *r.MedianEfficiency != 1.26 {
+		t.Fatalf("revised efficiency trend %+v %v", r, err)
+	}
+	if r, _ := CalculateAerobicEfficiencyTrendView(aRecent, now, "as_known"); r.Status != StatusCollecting {
+		t.Fatalf("as-known efficiency used runs unknown at asOf: %+v", r)
+	}
 }

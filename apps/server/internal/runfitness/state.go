@@ -165,15 +165,19 @@ func (e estimate) overallRaw() float64 {
 }
 
 // runFit applies the "no upgrade from restricted evidence" rule: indoor,
-// unknown-grade and extreme-weather observations may establish a value but
-// never raise one supported by unrestricted evidence.
+// unknown-grade and extreme-weather observations (races included) may
+// establish a value but never raise any anchor of the curve (A, vT or v6)
+// supported by unrestricted evidence. When the restricted evidence is
+// dropped, the estimate's items are the unrestricted ones only.
 func runFit(p Policy, items []evidenceItem) estimate {
 	var all, base []fitObs
+	var baseItems []evidenceItem
 	hasBase := false
 	for _, it := range items {
 		all = append(all, it.o)
 		if !it.restricted {
 			base = append(base, it.o)
+			baseItems = append(baseItems, it)
 			if it.o.kind == obsA || it.o.kind == obsRace {
 				hasBase = true
 			}
@@ -184,11 +188,18 @@ func runFit(p Policy, items []evidenceItem) estimate {
 		return estimate{items: items}
 	}
 	if hasBase && len(base) < len(all) {
-		if b, err := Fit(p, base); err == nil && full.A > b.A {
-			return estimate{fit: b, ok: true, items: items}
+		if b, err := Fit(p, base); err == nil && raisesCurve(full, b) {
+			return estimate{fit: b, ok: true, items: baseItems}
 		}
 	}
 	return estimate{fit: full, ok: true, items: items}
+}
+
+// raisesCurve reports whether the full fit lifts any anchor above the fit of
+// unrestricted evidence beyond floating-point noise.
+func raisesCurve(full, base FitResult) bool {
+	up := func(a, b float64) bool { return a > b*(1+1e-9) }
+	return up(full.A, base.A) || up(full.Curve.VT, base.Curve.VT) || up(full.Curve.V6, base.Curve.V6)
 }
 
 // CalculateState rebuilds one evaluation day from its bounded evidence.
@@ -299,7 +310,7 @@ func CalculateState(in StateInput) State {
 			}
 			g, h := speedObs(p, o.Race.Seconds, p.BL0)
 			items = append(items, evidenceItem{o: fitObs{kind: obsRace, x: math.Log(o.Race.DistanceM / o.Race.Seconds), sigma: p.SigmaRace, w: w, g: g, h: h,
-				day: o.Day, workout: o.WorkoutID, duration: o.Race.Seconds, bLDependent: o.Race.Seconds > TT}, race: true})
+				day: o.Day, workout: o.WorkoutID, duration: o.Race.Seconds, bLDependent: o.Race.Seconds > TT}, race: true, restricted: o.NoUpgrade})
 			out.Evidence = append(out.Evidence, EvidenceRef{o.WorkoutID, o.Day, o.Race.Kind, raceDimension(o.Race.Seconds), w, o.Race.DistanceM / o.Race.Seconds, o.Race.Seconds})
 			latestRace = max(latestRace, today-age)
 			latestEnd = max(latestEnd, o.End)
@@ -554,9 +565,17 @@ func identifiedShapes(p Policy, items []evidenceItem, obs []SingleResult, ageOf 
 		t   float64
 	}
 	var long, short []perf
+	// Only races the estimate kept calibrate a shape; a restricted race the
+	// fit dropped cannot make vT, v6 or bL look measured.
+	used := map[string]bool{}
+	for _, it := range items {
+		if it.race {
+			used[it.o.workout] = true
+		}
+	}
 	for _, o := range obs {
 		age, ok := ageOf[o.WorkoutID]
-		if !ok || o.Race == nil || age >= p.RaceWindow {
+		if !ok || o.Race == nil || age >= p.RaceWindow || !used[o.WorkoutID] {
 			continue
 		}
 		t := o.Race.Seconds

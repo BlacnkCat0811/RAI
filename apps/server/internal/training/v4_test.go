@@ -699,3 +699,37 @@ func TestV4ActiveWeekBaseline(t *testing.T) {
 		t.Fatalf("return must use 70%% of the active-week median: %+v", w)
 	}
 }
+
+// The schema4 adapter's v3 HR reference keeps its quality; complete and
+// estimated references give HR targets, other adapters or qualities none.
+func TestV4AcceptsHRReferenceV3FromSchema4(t *testing.T) {
+	hr := func(adapter, quality string) int {
+		in := v4Context("2026-11-16")
+		in.ObservedModelBinding = &ModelBinding{Adapter: adapter}
+		in.Signals = []Signal{{Name: "hr_max", Algorithm: "hr_reference", Version: "v3", Quality: quality, Mode: "manual", Value: Ptr(190)},
+			{Name: "hr_rest", Algorithm: "hr_reference", Version: "v3", Quality: quality, Mode: "baseline_sparse", Value: Ptr(50)}}
+		b, e := Generate(in)
+		if e != nil {
+			t.Fatal(e)
+		}
+		n := 0
+		for _, s := range b.Sessions {
+			if s.TargetHR != nil {
+				if *s.TargetHR <= 50 || *s.TargetHR >= 190 {
+					t.Fatalf("target HR %v outside reference", *s.TargetHR)
+				}
+				n++
+			}
+		}
+		return n
+	}
+	if hr("schema4-v1", "estimated") == 0 || hr("schema4-v1", "complete") == 0 {
+		t.Fatal("v3 reference gave no HR target")
+	}
+	if n := hr("schema4-v1", "partial"); n != 0 {
+		t.Fatalf("partial reference gave %d targets", n)
+	}
+	if n := hr("schema3-v1", "estimated"); n != 0 {
+		t.Fatalf("schema3 adapter accepted v3 reference: %d", n)
+	}
+}

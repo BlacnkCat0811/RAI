@@ -243,6 +243,8 @@ type DirtyScope struct {
 	DirtyFrom       pgtype.Timestamptz
 	DirtyThrough    pgtype.Timestamptz
 	CleanGeneration int64
+	StaleFrom       pgtype.Timestamptz
+	StaleMark       pgtype.Int8
 }
 
 type EntityChange struct {
@@ -365,6 +367,10 @@ type ModelWorkoutResult struct {
 	Exposure       []byte
 	Load           []byte
 	UpdatedAt      pgtype.Timestamptz
+	Vo2Key         pgtype.Text
+	Vo2Evidence    []byte
+	EffectKey      pgtype.Text
+	Effect         []byte
 }
 
 type RouteChunk struct {

@@ -44,6 +44,7 @@ type Policy struct {
 	Calendar         string     `json:"calendarPolicy"`
 	Features         string     `json:"featurePolicy"`
 	Efforts          string     `json:"effortPolicy"`
+	Restriction      string     `json:"restrictionPolicy"`
 	Beta             float64    `json:"beta"`
 	BetaRange        [2]float64 `json:"betaRange"`
 	RT               float64    `json:"rT"`
@@ -109,7 +110,10 @@ func DefaultPolicy() Policy {
 		Version: "rai.running_fitness.policy/1", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75/v2",
-		Beta:     Beta, BetaRange: [2]float64{.85, 1.15}, RT: RT, RTRange: [2]float64{.80, .90}, TT: TT,
+		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
+		// included) never raises A, vT or v6; a dropped race calibrates nothing.
+		Restriction: "no-upgrade-a-vt-v6;extreme-weather-races-restricted;dropped-races-not-calibrating/v2",
+		Beta:        Beta, BetaRange: [2]float64{.85, 1.15}, RT: RT, RTRange: [2]float64{.80, .90}, TT: TT,
 		BL0: BL0, BLRange: [2]float64{1.06, 1.18}, BLDomain: [2]float64{1.02, 1.25}, BLStep: .001, BLPriorSigma: .03,
 		BS0: BS0, BSRange: [2]float64{1.03, 1.12},
 		CoreHRR: [2]float64{.50, .85}, LowHRR: .40, EdgeHRR: .92, EdgeQuality: .6, LowQuality: .7, CycleQuality: .5,

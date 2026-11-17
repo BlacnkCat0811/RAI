@@ -1,6 +1,7 @@
 package vo2max
 
 import (
+	"fmt"
 	"math"
 	"testing"
 )
@@ -258,5 +259,42 @@ func TestEvaluateGradeAdjusted(t *testing.T) {
 	w.Samples = sampleSeries(0, 30, 141, 2.6, .08, true, true)
 	if steep, _ := EvaluateWorkout(w, ref()); steep.Qualified {
 		t.Fatal("8% grade must not qualify")
+	}
+}
+
+// A historical run synced late counts on its event day in the revised view
+// (same result as an on-time upload) and not in the as-known view.
+func TestAggregateRevisedViewUsesLateSyncedHistory(t *testing.T) {
+	var onTime, late []Evidence
+	for i, d := range []int{0, 3, 6, 9, 12, 15, 18} {
+		e := ev(fmt.Sprint("w", i), fmt.Sprint("d", d), int64(d)*DayUs+1, 35.22244897959183, 182, 134.0/60, 1)
+		e.MaxHR, e.RestHR = 209, 35
+		onTime = append(onTime, e)
+		e.KnownAt = 100 * DayUs // synced long after the evaluation day
+		late = append(late, e)
+	}
+	in := func(es []Evidence, view string) AggregateInput {
+		return AggregateInput{DatasetID: "ds", Generation: 1, AsOf: 21 * DayUs, ComputedAt: 100 * DayUs, ReferenceHash: "h", SourceEpoch: "e1", Evidence: es, View: view}
+	}
+	want, err := Aggregate(in(onTime, "revised"))
+	if err != nil || want.Value == nil {
+		t.Fatalf("on-time %+v %v", want, err)
+	}
+	got, err := Aggregate(in(late, "revised"))
+	if err != nil || got.Value == nil || *got.Value != *want.Value || got.Status != want.Status || got.Workouts != want.Workouts {
+		t.Fatalf("revised late sync %+v, want %+v (%v)", got, want, err)
+	}
+	asKnown, err := Aggregate(in(late, "as_known"))
+	if err != nil || asKnown.Value != nil || asKnown.Workouts != 0 {
+		t.Fatalf("as-known saw evidence unknown at the time: %+v %v", asKnown, err)
+	}
+	// Evidence the computation snapshot does not know stays out of both views.
+	future := in(late, "revised")
+	future.ComputedAt = 50 * DayUs
+	if r, _ := Aggregate(future); r.Value != nil {
+		t.Fatal("revised view used evidence unknown to the snapshot")
+	}
+	if _, err := Aggregate(in(onTime, "bogus")); err != ErrInvalid {
+		t.Fatalf("unknown view accepted: %v", err)
 	}
 }

@@ -26,7 +26,7 @@ type stage struct {
 func run(id string, day int, stages ...stage) Workout {
 	start := t0.AddDate(0, 0, day)
 	w := Workout{ID: id, Day: start.Format(time.DateOnly), Start: start.UnixMicro(), SourceEpoch: "sha256:x", DistanceCheck: "consistent",
-		TemperatureC: f(15), Humidity: f(60), Indoor: f2(false), Reference: &Reference{MaxHR: 190, RestHR: 50}}
+		TemperatureC: f(15), Humidity: f(.60), Indoor: f2(false), Reference: &Reference{MaxHR: 190, RestHR: 50}}
 	at := start.Add(120 * time.Second)
 	running := 0.0
 	add := func(ratio, hr, trend float64) {
@@ -286,5 +286,22 @@ func TestFreshenOnlyChangesTimeStatus(t *testing.T) {
 	later := Freshen(r, t0.AddDate(0, 0, 18+42).Format(time.DateOnly))
 	if later.HeartRate.Freshness != "expired" || *later.HeartRate.BPM != *r.HeartRate.BPM || r.HeartRate.Freshness != "fresh" {
 		t.Fatalf("%+v", later.HeartRate)
+	}
+}
+
+// Humidity is the 0–1 fraction the workout features carry (HKWeatherHumidity,
+// unit "1"); a percentage or invalid value is missing weather, not a guess.
+func TestConditionHumidityFraction(t *testing.T) {
+	p := DefaultPolicy()
+	for _, c := range []struct {
+		h     *float64
+		q     float64
+		known bool
+	}{{f(.60), 1, true}, {f(.85), 1, true}, {f(.90), .8, true}, {f(1), .8, true}, {f(0), 1, true},
+		{f(90), .8, false}, {f(-.1), .8, false}, {f(math.NaN()), .8, false}, {nil, .8, false}} {
+		q, known, extreme := condition(p, Workout{TemperatureC: f(15), Humidity: c.h})
+		if q != c.q || known != c.known || extreme {
+			t.Fatalf("humidity %v: q=%v known=%v extreme=%v", c.h, q, known, extreme)
+		}
 	}
 }

@@ -57,7 +57,7 @@ type Workout struct {
 	SourceEpoch   string     `json:"sourceEpoch"`
 	Indoor        *bool      `json:"indoor"`
 	TemperatureC  *float64   `json:"temperatureC"`
-	Humidity      *float64   `json:"humidity"`
+	Humidity      *float64   `json:"humidity"` // relative humidity fraction, 0–1
 	DistanceCheck string     `json:"distanceCheck"`
 	Reference     *Reference `json:"reference,omitempty"`
 	Windows       []Window   `json:"windows"`

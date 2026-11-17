@@ -52,3 +52,11 @@ func TestRetainedReleaseIdentityAndConfigAreIndependentOfCurrentCode(t *testing.
 		t.Fatalf("keep exactly the current release and at most one previous, have %d", len(seen))
 	}
 }
+
+func TestManifestsListsRetainedReleases(t *testing.T) {
+	h, _ := modelmanifest.CurrentHash()
+	ms := Manifests()
+	if len(ms) != len(releases) || len(ms) > 2 || ms[len(ms)-1] != h {
+		t.Fatalf("retained manifests %v, current %s", ms, h)
+	}
+}

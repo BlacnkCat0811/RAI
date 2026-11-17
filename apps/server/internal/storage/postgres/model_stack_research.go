@@ -95,7 +95,7 @@ func latestDurability(workouts []stackWorkout) (diag.DurabilityResult, bool) {
 			{StartSeconds: 600, EndSeconds: 600 + firstSeconds, SpeedMPS: first.Speed, HeartRateBPM: first.HR, SourceEpoch: first.SourceEpoch, Terrain: string(f.Route.State), Environment: diag.Environment{Indoor: f.Environment.Indoor, TemperatureC: f.Environment.TemperatureC}, KnownAt: w.known.UnixMicro()},
 			{StartSeconds: 600 + firstSeconds, EndSeconds: 600 + firstSeconds + secondSeconds, SpeedMPS: second.Speed, HeartRateBPM: second.HR, SourceEpoch: second.SourceEpoch, Terrain: string(f.Route.State), Environment: diag.Environment{Indoor: f.Environment.Indoor, TemperatureC: f.Environment.TemperatureC}, KnownAt: w.known.UnixMicro()},
 		}
-		result, err := diag.CalculateDurability(diag.DurabilityInput{WorkoutID: f.WorkoutID, Samples: samples})
+		result, err := diag.CalculateDurability(diag.DurabilityInput{WorkoutID: f.WorkoutID, EventAt: w.end, Samples: samples})
 		if err == nil {
 			return result, true
 		}
@@ -121,7 +121,7 @@ func latestAerobic(workouts []stackWorkout) (diag.AerobicEfficiencyResult, bool)
 				KnownAt:           w.known.UnixMicro(),
 			})
 		}
-		result, err := diag.CalculateAerobicEfficiency(diag.AerobicEfficiencyInput{WorkoutID: w.feature.WorkoutID, Supports: supports})
+		result, err := diag.CalculateAerobicEfficiency(diag.AerobicEfficiencyInput{WorkoutID: w.feature.WorkoutID, EventAt: w.end, Supports: supports})
 		if err == nil {
 			return result, true
 		}
@@ -143,13 +143,13 @@ func criticalSpeed(workouts []stackWorkout, at int64) (diag.CriticalSpeedResult,
 			} else if best.Quality == "moderate" {
 				quality = 0.7
 			}
-			efforts = append(efforts, diag.CriticalSpeedEffort{WorkoutID: w.feature.WorkoutID, DurationSeconds: float64(best.Duration), DistanceMeters: best.Distance, MeanSpeedMPS: best.MeanSpeed, Quality: quality, SourceEpoch: best.SourceEpoch, KnownAt: w.known.UnixMicro()})
+			efforts = append(efforts, diag.CriticalSpeedEffort{WorkoutID: w.feature.WorkoutID, DurationSeconds: float64(best.Duration), DistanceMeters: best.Distance, MeanSpeedMPS: best.MeanSpeed, Quality: quality, SourceEpoch: best.SourceEpoch, EventAt: w.end, KnownAt: w.known.UnixMicro()})
 		}
 	}
 	if len(efforts) == 0 {
 		return diag.CriticalSpeedResult{}, false
 	}
-	result, err := diag.CalculateCriticalSpeed(diag.CriticalSpeedInput{AsOf: at, Workouts: efforts})
+	result, err := diag.CalculateCriticalSpeed(diag.CriticalSpeedInput{AsOf: at, View: "revised", Workouts: efforts})
 	return result, err == nil
 }
 

@@ -573,7 +573,11 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	recoveryID := syncing.NewID()
 	// The same day release computes structure -> fatigue -> readiness in that
 	// order. Running fitness consumes only neutral Workout features.
-	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, loads, state, recovery, writeLoad)
+	prior, err := newPreRunReferences(ctx, tx, l.DatasetID, stack, date, pending, efforts, source, ambiguous)
+	if err != nil {
+		return nil, err
+	}
+	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, prior, loads, state, recovery, writeLoad)
 	if err != nil {
 		return nil, err
 	}

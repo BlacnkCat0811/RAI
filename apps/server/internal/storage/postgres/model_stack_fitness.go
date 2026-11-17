@@ -111,45 +111,69 @@ type fitnessDetail struct {
 }
 
 func stackRunFitnessDetail(dataset string, generation int64, date, at time.Time, pending []stackPendingLoad, efforts []stackEffort, source string, ambiguous map[string]bool) (rf.State, fitnessDetail) {
-	loc := date.Location()
-	first := date.AddDate(0, 0, -89).Format(time.DateOnly)
-	day := date.Format(time.DateOnly)
+	label := stackEffortLabels(efforts)
+	source = stackFitnessSource(pending, source, ambiguous)
+	obs := stackFitnessObservations(date, at, pending, source, ambiguous, func(p stackPendingLoad) rf.SingleResult { return stackSingle(p, label, date.Location()) })
+	state := rf.CalculateState(rf.StateInput{DatasetID: dataset, Date: date.Format(time.DateOnly), AsOf: at.UnixMicro(), View: "revised", Observations: obs})
+	state.Generation = generation
+	return state, fitnessDetail{obs: obs, source: source, labels: label}
+}
+
+// stackEffortLabels keeps the latest known effort label of each Workout.
+func stackEffortLabels(efforts []stackEffort) map[string]stackEffort {
 	label := map[string]stackEffort{}
 	for _, e := range efforts {
 		if old, ok := label[e.WorkoutID]; !ok || e.KnownAt >= old.KnownAt {
 			label[e.WorkoutID] = e
 		}
 	}
-	// Without an explicit source selection the latest Workout's stable source
-	// identity is used; other devices are not fused without cross-calibration.
+	return label
+}
+
+// stackFitnessSource: without an explicit source selection the latest
+// Workout's stable source identity is used; other devices are not fused
+// without cross-calibration.
+func stackFitnessSource(pending []stackPendingLoad, source string, ambiguous map[string]bool) string {
 	if source == "" {
 		for i := len(pending) - 1; i >= 0; i-- {
 			if p := pending[i]; p.r.failure == "" && !ambiguous[p.w.id] && p.w.sourceEpoch != "" {
-				source = p.w.sourceEpoch
-				break
+				return p.w.sourceEpoch
 			}
 		}
 	}
+	return source
+}
+
+// stackFitnessObservations selects the single results of the 90 local days
+// ending on date from the source, among Workouts that ended by at.
+func stackFitnessObservations(date, at time.Time, pending []stackPendingLoad, source string, ambiguous map[string]bool, single func(stackPendingLoad) rf.SingleResult) []rf.SingleResult {
+	loc := date.Location()
+	first := date.AddDate(0, 0, -89).Format(time.DateOnly)
+	day := date.Format(time.DateOnly)
 	var obs []rf.SingleResult
 	for _, p := range pending {
 		w := p.w
-		if p.r.failure != "" || ambiguous[w.id] || w.feature.RunFitness == nil || source != "" && w.sourceEpoch != source {
+		if p.r.failure != "" || ambiguous[w.id] || w.feature.RunFitness == nil || source != "" && w.sourceEpoch != source || w.end > at.UnixMicro() {
 			continue
 		}
 		d := time.UnixMicro(w.start).In(loc).Format(time.DateOnly)
 		if d < first || d > day {
 			continue
 		}
-		ref, conflict := fitnessReference(p.r.ref, p.r.refConflict)
-		in := rf.SingleInput{WorkoutID: w.id, Day: d, Start: w.start, End: w.end, KnownAt: w.known.UnixMicro(), SourceEpoch: w.sourceEpoch,
-			Features: w.feature.RunFitness, Reference: ref, ReferenceConflict: conflict}
-		if e, ok := label[w.id]; ok {
-			in.Effort = &rf.Effort{Kind: e.Kind, ID: e.ID, Segment: e.Segment}
-			in.KnownAt = max(in.KnownAt, e.KnownAt)
-		}
-		obs = append(obs, rf.Single(in))
+		obs = append(obs, single(p))
 	}
-	state := rf.CalculateState(rf.StateInput{DatasetID: dataset, Date: day, AsOf: at.UnixMicro(), View: "revised", Observations: obs})
-	state.Generation = generation
-	return state, fitnessDetail{obs: obs, source: source, labels: label}
+	return obs
+}
+
+// stackSingle is one Workout's single-run fitness with its effort label.
+func stackSingle(p stackPendingLoad, label map[string]stackEffort, loc *time.Location) rf.SingleResult {
+	w := p.w
+	ref, conflict := fitnessReference(p.r.ref, p.r.refConflict)
+	in := rf.SingleInput{WorkoutID: w.id, Day: time.UnixMicro(w.start).In(loc).Format(time.DateOnly), Start: w.start, End: w.end, KnownAt: w.known.UnixMicro(), SourceEpoch: w.sourceEpoch,
+		Features: w.feature.RunFitness, Reference: ref, ReferenceConflict: conflict}
+	if e, ok := label[w.id]; ok {
+		in.Effort = &rf.Effort{Kind: e.Kind, ID: e.ID, Segment: e.Segment}
+		in.KnownAt = max(in.KnownAt, e.KnownAt)
+	}
+	return rf.Single(in)
 }

@@ -146,6 +146,10 @@ func Current() Manifest {
 	m.RunningAbility = Component{Name: "running_fitness", ModelID: "rai.running_fitness", Version: "v1", Schema: "rai.running_fitness/1", InputSchema: "rai.running_fitness.input/1", JobKind: StackJobKind, ArtifactKey: "running_fitness",
 		ConfigHash: rf.ConfigHash(), SourcePolicy: "recorded-running;stable-source-identity;hr-reference-at-event;effort-labels-known-at/v1", AnnotationMode: AnnotationPolicy, ConsumerSchema: "rai.running_fitness/1"}
 	m.LoadFocus.ConfigHash = digest("hrr-proxy.70;short-repeat3x20-120s;pre-workout-v6x1.0;recovery-v6x.78;native5s;measured-grade.03;unclassified-gap;local-days/v2")
+	// Pre-run speed references: the running-fitness state at the end of the
+	// local day before the run (evidence cutoff, never publication time),
+	// evaluated in the job for runs up to 96 days old.
+	m.LoadFocus.SourcePolicy = "recorded-running;no-plan-labels;pre-run-state-previous-day-evidence-cutoff/v2"
 	m.Recovery.Version = "v4"
 	m.Recovery.Schema, m.Recovery.ConsumerSchema = rc.SchemaV4, rc.SchemaV4
 	m.Recovery.InputSchema = rc.InputSchemaV4
@@ -156,7 +160,7 @@ func Current() Manifest {
 	// Per-run training effect: stored with each Workout's load result and
 	// read only by the Workout detail; the athlete product is unchanged.
 	m.TrainingEffect = &Component{Name: "training_effect", ModelID: te.Algorithm, Version: te.Version, Schema: te.Schema, ConfigHash: te.ConfigHash(),
-		SourcePolicy: "recorded-running;hr-reference-at-event;pre-workout-running-fitness;pre-workout-training-level;workout-detail-only", ConsumerSchema: te.Schema}
+		SourcePolicy: "recorded-running;hr-reference-at-event;pre-workout-running-fitness-previous-day-evidence-cutoff;pre-workout-training-level;workout-detail-only/v2", ConsumerSchema: te.Schema}
 	// Lactate threshold v1: published with the day release in its own
 	// family; the pace is the running-fitness vT, never a second curve.
 	m.LactateThreshold = &Component{Name: "lactate_threshold", ModelID: lt.Algorithm, Version: lt.Version, Schema: lt.Schema, JobKind: StackJobKind, ArtifactKey: lt.ArtifactKey,
@@ -165,6 +169,23 @@ func Current() Manifest {
 	// each Workout starting that day; the review itself is unchanged.
 	m.PaceReview = &Component{Name: "workout_pace_review", ModelID: "rai.workout_pace_review", Version: "v1", Schema: "rai.workout_pace_reviews/1", JobKind: StackJobKind, ArtifactKey: "workout_pace_reviews",
 		ConfigHash: digest("pace-zones/3;pre-run-then-post-run-estimate;window90;start-day-release;" + rf.ConfigHash()), SourcePolicy: "recorded-running;running-fitness-replay-at-event;absolute-supported-signal/v1", ConsumerSchema: "rai.workout_pace_analysis/1"}
+	// RAI VO2 revised view: evidence known to the computation snapshot counts
+	// on its event day; critical speed and the durability/efficiency trends
+	// window by event time, not upload time.
+	m.VO2Max.ConfigHash = digest("vo2:3.5+0.2v/r;25min;10min-warmup;5min;42d;q.exp28;waterfill.333;mad.04;winsor2;outlier.20;confirm.14d.10;7d;8corners;loo;experimental;hrmax-reference-identity;minetti-grade.05;env-weighted-0-30c;view-aware-known-cutoff/v1.1")
+	diagnostics := append([]Component(nil), m.Diagnostics...)
+	for i := range diagnostics {
+		switch diagnostics[i].Name {
+		case "critical_speed":
+			diagnostics[i].ConfigHash = digest("cs:42d-event-time;3-15min;3workouts;3durations;2.5;wls;loo.05/rmse.03;view-aware-known-cutoff/v1.1")
+		case "workout_durability":
+			// Results carry the Workout's event time; trends window by it.
+			diagnostics[i].ConfigHash = digest("durability:60min;10min;half20;cv.10;support.90;trend42-event-time;view-aware-known-cutoff/v1.1")
+		case "aerobic_efficiency":
+			diagnostics[i].ConfigHash = digest("aerobic:v/min/hr;300s;support.90;context;trend-event-time;view-aware-known-cutoff/v1.1")
+		}
+	}
+	m.Diagnostics = diagnostics
 	return m
 }
 

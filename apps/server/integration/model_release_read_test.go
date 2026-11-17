@@ -11,6 +11,7 @@ import (
 
 	am "rai/server/internal/athletemodel"
 	"rai/server/internal/modelmanifest"
+	"rai/server/internal/modelrelease"
 )
 
 func setModelChannel(t *testing.T, f *fixture, channel, stack, manifest string) {
@@ -91,7 +92,15 @@ func TestModelReleasePendingFailureAndUnknownNeverClaimUnactivated(t *testing.T)
 	// The previous registered release is active (before auto-activation or
 	// after a rollback) and has no clean result: the server is switching
 	// models, which an App update cannot fix.
-	const previous = "eae55bfc11c17a901f0a6bcec01c5cd82a72501c6c7ef8add0db74395b75977f"
+	previous := ""
+	for _, h := range modelrelease.Manifests() {
+		if h != hash {
+			previous = h
+		}
+	}
+	if previous == "" {
+		t.Fatal("no retained previous release")
+	}
 	setModelChannel(t, f, "active", "rai-v2-"+previous[:16], previous)
 	s, err = f.s.ReadAthleteProductV4(ctx, f.p, time.Now())
 	if err != nil || s.TrainingReadiness.Envelope.ModelStatus != "model_switching" || s.TrainingReadiness.Envelope.PrimaryReason != "model_switching" {

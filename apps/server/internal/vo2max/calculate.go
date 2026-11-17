@@ -688,11 +688,18 @@ func fitAt(evs []Evidence, asOf int64) (target, qAgg, nEff float64, weights []fl
 	return fitWithWeights(evs, w)
 }
 
+// knownLimit is the knowledge cutoff for evaluating at cutoff: "as_known"
+// sees only evidence known by then; "revised" sees every event before cutoff
+// that the computation snapshot knows, so a late-synced historical run counts
+// on its event day. Known-at times are never rewritten.
+type knownLimit func(cutoff int64) int64
+
 // eligibleAt freezes both event and known-at times before isolating outliers.
-func eligibleAt(evs []Evidence, cutoff int64) ([]Evidence, bool) {
+func eligibleAt(evs []Evidence, cutoff int64, known knownLimit) ([]Evidence, bool) {
 	visible := make([]Evidence, 0, len(evs))
+	limit := known(cutoff)
 	for _, e := range evs {
-		if e.At >= cutoff-42*DayUs && e.At <= cutoff && e.KnownAt <= cutoff {
+		if e.At >= cutoff-42*DayUs && e.At <= cutoff && e.KnownAt <= limit {
 			visible = append(visible, e)
 		}
 	}
@@ -790,9 +797,18 @@ func Aggregate(in AggregateInput) (Result, error) {
 			return r, ErrInvalid
 		}
 	}
+	var known knownLimit
+	switch in.View {
+	case "", "as_known":
+		known = func(cutoff int64) int64 { return cutoff }
+	case "revised":
+		known = func(int64) int64 { return r.ComputedAt }
+	default:
+		return r, ErrInvalid
+	}
 	byID := make(map[string]Evidence, len(in.Evidence))
 	for _, e := range in.Evidence {
-		if e.WorkoutID == "" || e.At <= 0 || !finite(e.V) || e.V <= 0 || !finite(e.Q) || e.Q <= 0 || e.Q > 1 || e.KnownAt > in.AsOf || e.At > in.AsOf {
+		if e.WorkoutID == "" || e.At <= 0 || !finite(e.V) || e.V <= 0 || !finite(e.Q) || e.Q <= 0 || e.Q > 1 || e.KnownAt > known(in.AsOf) || e.At > in.AsOf {
 			continue
 		}
 		if in.ReferenceHash == "" || e.ReferenceHash != in.ReferenceHash || in.SourceEpoch == "" || e.SourceEpoch != in.SourceEpoch {
@@ -828,7 +844,7 @@ func Aggregate(in AggregateInput) (Result, error) {
 	anchor = time.Date(anchor.Year(), anchor.Month(), anchor.Day(), 0, 0, 0, 0, loc)
 	end := min(in.AsOf, anchor.AddDate(0, 0, 1).UnixMicro()-1)
 	all := pool
-	pool, excluded := eligibleAt(all, end)
+	pool, excluded := eligibleAt(all, end, known)
 	if excluded {
 		r.Reasons = append(r.Reasons, "outlier_unconfirmed")
 	}
@@ -849,7 +865,7 @@ func Aggregate(in AggregateInput) (Result, error) {
 	validDays := 0
 	for k := 6; k >= 0; k-- {
 		cutoff := min(in.AsOf, anchor.AddDate(0, 0, 1-k).UnixMicro()-1)
-		daily, _ := eligibleAt(all, cutoff)
+		daily, _ := eligibleAt(all, cutoff, known)
 		if !supportedTarget(daily, cutoff) {
 			continue
 		}

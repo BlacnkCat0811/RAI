@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	rf "rai/server/internal/runfitness"
 	"rai/server/internal/syncing"
@@ -78,8 +79,9 @@ func intervalRun(f *fixture, id string, start time.Time) []byte {
 }
 
 // seedFitness publishes a clean running-fitness day state (vT 4.3, v6 5.0)
-// for the given day of the current stack, as an earlier release would have.
-func seedFitness(t *testing.T, f *fixture, day time.Time) {
+// for the given day of the current stack, as an earlier release would have;
+// published is when that release committed (a republication may be today).
+func seedFitness(t *testing.T, f *fixture, day, published time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	vt, v6 := 4.3, 5.0
@@ -111,7 +113,7 @@ func seedFitness(t *testing.T, f *fixture, day time.Time) {
  VALUES($1,$2,$3,1,$4,1,$5,$6,'rai.model_stack.input/2',decode(repeat('00',32),'hex'),$7,$7,jsonb_build_object('manifestSHA256',$8::text),'RUNNING')`, []any{f.p.DatasetID, run, job, scope, rf.Algorithm, rf.Version, day, manifest}},
 		{`INSERT INTO analysis_artifacts(dataset_id,run_id,artifact_key,schema_version,content_sha256,payload) VALUES($1,$2,$3,$4,decode($5,'hex'),$6::jsonb)`, []any{f.p.DatasetID, run, rf.ArtifactKey, rf.Schema, rf.Hash(state), payload}},
 		{`UPDATE analysis_runs SET status='SUCCEEDED',finished_at=now() WHERE dataset_id=$1 AND id=$2`, []any{f.p.DatasetID, run}},
-		{`INSERT INTO analysis_publications(dataset_id,scope_key,metric_family,day,published_run_id,generation,published_at) VALUES($1,$2,$3,$4,$5,1,$6)`, []any{f.p.DatasetID, scope, "model_product_v3/" + rf.ArtifactKey, day, run, day.Add(12 * time.Hour)}},
+		{`INSERT INTO analysis_publications(dataset_id,scope_key,metric_family,day,published_run_id,generation,published_at) VALUES($1,$2,$3,$4,$5,1,$6)`, []any{f.p.DatasetID, scope, "model_product_v3/" + rf.ArtifactKey, day, run, published}},
 	} {
 		if _, err := tx.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatal(err)
@@ -125,16 +127,26 @@ func seedFitness(t *testing.T, f *fixture, day time.Time) {
 // TestModelStackDayTrainingEffect runs a real day release: the interval run
 // after a published fitness state gets both scores; the HR-only run before it
 // keeps a null anaerobic score with its reason, never 0. The detail API serves
-// exactly the stored result.
+// exactly the stored result. The runs are older than the in-job pre-run range,
+// so they use the published day state, which was republished today: its
+// evidence cutoff, not its publication time, decides that it precedes them.
 func TestModelStackDayTrainingEffect(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	steady, intervals := syncing.NewID(), syncing.NewID()
 	runs := []stackDayRun{
-		{steady, -2, "11.0", steadyHR},
-		{intervals, -1, "11.0", nil},
+		{steady, -102, "11.0", steadyHR},
+		{intervals, -100, "11.0", nil},
 	}
-	runStackDay(t, f, runs, stackDayOptions{seed: func(today time.Time) { seedFitness(t, f, today.AddDate(0, 0, -2)) },
+	runStackDay(t, f, runs, stackDayOptions{seed: func(today time.Time) {
+		// The fixture's reference starts 90 days ago; these runs need an older one.
+		measured := today.AddDate(0, 0, -200).Format(time.RFC3339)
+		if _, err := f.s.CommitModelInput(ctx, f.p, modelinput.Request{ID: syncing.NewID(), Kind: "hr_reference", SubjectKey: "athlete", EffectiveFrom: measured, Provenance: "synthetic integration reference",
+			Payload: modelinput.Payload{"maxHR": 190.0, "restingHR": 50.0, "measuredAt": measured, "restingMeasuredAt": measured, "method": "user_entered", "unit": "bpm"}}); err != nil {
+			t.Fatal(err)
+		}
+		seedFitness(t, f, today.AddDate(0, 0, -101), time.Now())
+	},
 		payloads: map[string]func(*fixture, string, time.Time) []byte{intervals: intervalRun}})
 	stack := modelmanifest.StackID()
 	read := func(id string) te.Result {

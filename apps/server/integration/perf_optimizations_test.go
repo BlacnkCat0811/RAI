@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -123,13 +124,18 @@ func TestWorkoutCachesReproduceUncachedResults(t *testing.T) {
 	today, _ := runStackDay(t, f, nil, stackDayOptions{})
 	stack := modelmanifest.StackID()
 	scope := modelmanifest.DayScope(stack, today.Format(time.DateOnly))
+	// Confidence decays continuously with AsOf (today's capture time), so
+	// reruns seconds apart differ in it only; it is compared with a tolerance.
+	var confidences []float64
 	capture := func() (string, string) {
 		var vo2 string
-		if err := f.s.Pool.QueryRow(ctx, `SELECT (a.payload-'generation'-'asOfUs'-'computedAtUs')::text FROM analysis_publications p
+		var confidence float64
+		if err := f.s.Pool.QueryRow(ctx, `SELECT (a.payload-'generation'-'asOfUs'-'computedAtUs'-'confidence')::text,COALESCE((a.payload->>'confidence')::float8,0) FROM analysis_publications p
  JOIN analysis_artifacts a ON a.dataset_id=p.dataset_id AND a.run_id=p.published_run_id AND a.artifact_key='vo2max_submax'
- WHERE p.dataset_id=$1 AND p.scope_key=$2`, f.p.DatasetID, scope).Scan(&vo2); err != nil {
+ WHERE p.dataset_id=$1 AND p.scope_key=$2`, f.p.DatasetID, scope).Scan(&vo2, &confidence); err != nil {
 			t.Fatal(err)
 		}
+		confidences = append(confidences, confidence)
 		var effects string
 		if err := f.s.Pool.QueryRow(ctx, `SELECT COALESCE(jsonb_object_agg(workout_uuid::text,load->'trainingEffect' ORDER BY workout_uuid),'{}')::text
  FROM model_workout_results WHERE dataset_id=$1 AND stack_id=$2`, f.p.DatasetID, stack).Scan(&effects); err != nil {
@@ -167,6 +173,11 @@ func TestWorkoutCachesReproduceUncachedResults(t *testing.T) {
 	vo2C, effectsC := capture()
 	if vo2A != vo2B || vo2A != vo2C {
 		t.Fatalf("VO2 differs with caches:\n A=%s\n B=%s\n C=%s", vo2A, vo2B, vo2C)
+	}
+	for _, c := range confidences[1:] {
+		if math.Abs(c-confidences[0]) > 1e-4 {
+			t.Fatalf("VO2 confidence differs beyond capture-time decay: %v", confidences)
+		}
 	}
 	if effectsA != effectsB || effectsA != effectsC {
 		t.Fatalf("training effects differ with caches:\n A=%s\n B=%s\n C=%s", effectsA, effectsB, effectsC)

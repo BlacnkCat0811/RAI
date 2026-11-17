@@ -49,7 +49,7 @@ type priorFitnessEntry struct {
 const priorFitnessCacheMax = 8192
 
 func preWorkoutAbilities(ctx context.Context, tx pgx.Tx, dataset, stack string, from, to time.Time) ([]priorFitness, error) {
-	rows, err := tx.Query(ctx, `SELECT r.id::text,encode(a.content_sha256,'hex'),p.published_at FROM analysis_publications p
+	rows, err := tx.Query(ctx, `SELECT r.id::text,encode(a.content_sha256,'hex') FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.status='SUCCEEDED'
  JOIN analysis_artifacts a ON a.dataset_id=r.dataset_id AND a.run_id=r.id AND a.artifact_key=$5
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
@@ -60,11 +60,10 @@ func preWorkoutAbilities(ctx context.Context, tx pgx.Tx, dataset, stack string, 
 	}
 	type ref struct {
 		run, hash string
-		published time.Time
 	}
 	refs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ref, error) {
 		var x ref
-		return x, r.Scan(&x.run, &x.hash, &x.published)
+		return x, r.Scan(&x.run, &x.hash)
 	})
 	if err != nil {
 		return nil, err
@@ -96,13 +95,8 @@ func preWorkoutAbilities(ctx context.Context, tx pgx.Tx, dataset, stack string, 
 			}
 			var r rf.State
 			e := priorFitnessEntry{}
-			if json.Unmarshal(payload, &r) == nil && r.DatasetID == dataset && r.Schema == rf.Schema && rf.Hash(r) == hash && r.Params.V6 != nil {
-				if s := r.Dimensions.Speed.Status; s == "supported" || s == "estimated" {
-					e = priorFitnessEntry{usable: true, asOf: r.AsOf, status: s, v6: *r.Params.V6, v90s: r.Params.V90s}
-					if r.Params.VT != nil {
-						e.vt, e.hasVT = *r.Params.VT, true
-					}
-				}
+			if json.Unmarshal(payload, &r) == nil && r.DatasetID == dataset && r.Schema == rf.Schema && rf.Hash(r) == hash {
+				e = priorEntry(r)
 			}
 			entries[run] = e
 			priorFitnessCache.Lock()
@@ -119,18 +113,175 @@ func preWorkoutAbilities(ctx context.Context, tx pgx.Tx, dataset, stack string, 
 	}
 	var out []priorFitness
 	for _, x := range refs {
-		e, ok := entries[x.run]
-		if !ok || !e.usable {
-			continue
+		if e, ok := entries[x.run]; ok && e.usable {
+			// The state's AsOf is its evidence cutoff; when the day was
+			// (re)published is irrelevant to which runs it may precede.
+			out = append(out, e.reference())
 		}
-		at := max(e.asOf, x.published.UnixMicro())
-		p := priorFitness{ability: tl.AbilityReference{V6: e.v6, At: at, Hash: x.hash, Status: e.status}}
-		if e.hasVT {
-			p.fitness = &te.FitnessReference{VT: e.vt, V6: e.v6, V90s: e.v90s, At: at, Hash: x.hash, Status: e.status}
-		}
-		out = append(out, p)
 	}
 	return out, nil
+}
+
+// priorEntry extracts the speed reference of a running-fitness day state.
+// Only a speed dimension with direct evidence can serve as a reference.
+func priorEntry(r rf.State) priorFitnessEntry {
+	e := priorFitnessEntry{}
+	if r.Params.V6 == nil {
+		return e
+	}
+	if s := r.Dimensions.Speed.Status; s == "supported" || s == "estimated" {
+		e = priorFitnessEntry{usable: true, asOf: r.AsOf, status: s, v6: *r.Params.V6, v90s: r.Params.V90s}
+		if r.Params.VT != nil {
+			e.vt, e.hasVT = *r.Params.VT, true
+		}
+	}
+	return e
+}
+
+// reference identifies a pre-run reference by its values and evidence
+// cutoff, so the same reference computed in the job or read from a published
+// day state has the same identity.
+func (e priorFitnessEntry) reference() priorFitness {
+	hash := rf.Hash(struct {
+		V6, VT float64
+		HasVT  bool
+		V90s   *float64
+		Status string
+		AsOf   int64
+	}{e.v6, e.vt, e.hasVT, e.v90s, e.status, e.asOf})
+	p := priorFitness{ability: tl.AbilityReference{V6: e.v6, At: e.asOf, Hash: hash, Status: e.status}}
+	if e.hasVT {
+		p.fitness = &te.FitnessReference{VT: e.vt, V6: e.v6, V90s: e.v90s, At: e.asOf, Hash: hash, Status: e.status}
+	}
+	return p
+}
+
+// preRunReferences gives each Workout its pre-run speed reference: the
+// running-fitness state at the end of the local day before the Workout, so a
+// run never informs its own reference and the same run gets the same
+// reference online, in a backfill and after a republication, in any job
+// order. Workouts whose 90-day evidence window lies inside the loaded
+// Workouts (the last preRunInJobDays days) are evaluated here from those
+// Workouts; older ones use the published day states, by evidence cutoff.
+type preRunReferences struct {
+	dataset   string
+	loc       *time.Location
+	inJobFrom string
+	pending   []stackPendingLoad
+	label     map[string]stackEffort
+	source    string
+	ambiguous map[string]bool
+	singles   map[string]rf.SingleResult
+	hashes    map[string]string
+	days      map[string]*priorFitness
+	published []priorFitness
+}
+
+// preRunInJobDays: the job loads 186 days and a day state reads 90 local days,
+// so a Workout up to 96 days old has its whole pre-run window loaded.
+const preRunInJobDays = 96
+
+// preRunStateCache memoises in-job pre-run day states by their full input
+// identity (day, source and the hash of every single result), so consecutive
+// day jobs and a backfill evaluate each state once per process.
+var preRunStateCache = struct {
+	sync.Mutex
+	m map[string]priorFitnessEntry
+}{m: map[string]priorFitnessEntry{}}
+
+func newPreRunReferences(ctx context.Context, tx pgx.Tx, dataset, stack string, date time.Time, pending []stackPendingLoad, efforts []stackEffort, source string, ambiguous map[string]bool) (*preRunReferences, error) {
+	inJob := date.AddDate(0, 0, -preRunInJobDays)
+	// Published states for the older Workouts: up to 28 days before the
+	// first loaded day through the day before the in-job range.
+	published, err := preWorkoutAbilities(ctx, tx, dataset, stack, date.AddDate(0, 0, -186-28), inJob.AddDate(0, 0, -1))
+	if err != nil {
+		return nil, err
+	}
+	return &preRunReferences{dataset: dataset, loc: date.Location(), inJobFrom: inJob.Format(time.DateOnly), pending: pending, label: stackEffortLabels(efforts),
+		source: source, ambiguous: ambiguous, singles: map[string]rf.SingleResult{}, hashes: map[string]string{}, days: map[string]*priorFitness{}, published: published}, nil
+}
+
+func (r *preRunReferences) single(p stackPendingLoad) rf.SingleResult {
+	if s, ok := r.singles[p.w.id]; ok {
+		return s
+	}
+	s := stackSingle(p, r.label, r.loc)
+	r.singles[p.w.id], r.hashes[p.w.id] = s, rf.Hash(s)
+	return s
+}
+
+// at returns the reference for a Workout, or nils when there is none.
+func (r *preRunReferences) at(w stackWorkout) (*tl.AbilityReference, *te.FitnessReference) {
+	start := time.UnixMicro(w.start).In(r.loc)
+	dayStart := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, r.loc)
+	var p *priorFitness
+	if dayStart.Format(time.DateOnly) >= r.inJobFrom {
+		p = r.dayState(dayStart)
+	} else {
+		cutoff := dayStart.UnixMicro()
+		for i := range r.published {
+			x := &r.published[i]
+			if x.ability.At < cutoff && cutoff-x.ability.At < 28*sr.Hour*24 && (p == nil || x.ability.At > p.ability.At) {
+				p = x
+			}
+		}
+	}
+	if p == nil {
+		return nil, nil
+	}
+	return &p.ability, p.fitness
+}
+
+// dayState evaluates the state at the end of the local day before dayStart
+// from the Workouts that ended by then.
+func (r *preRunReferences) dayState(dayStart time.Time) *priorFitness {
+	prev := dayStart.AddDate(0, 0, -1)
+	day := prev.Format(time.DateOnly)
+	if p, ok := r.days[day]; ok {
+		return p
+	}
+	asOf := dayStart.Add(-time.Microsecond)
+	source := r.source
+	if source == "" {
+		for i := len(r.pending) - 1; i >= 0; i-- {
+			if p := r.pending[i]; p.w.end <= asOf.UnixMicro() && p.r.failure == "" && !r.ambiguous[p.w.id] && p.w.sourceEpoch != "" {
+				source = p.w.sourceEpoch
+				break
+			}
+		}
+	}
+	obs := stackFitnessObservations(prev, asOf, r.pending, source, r.ambiguous, r.single)
+	ids := make([]string, len(obs))
+	for i, o := range obs {
+		ids[i] = r.hashes[o.WorkoutID]
+	}
+	key := rf.Hash(struct {
+		Dataset, Day, Source string
+		AsOf                 int64
+		Policy               string
+		Singles              []string
+	}{r.dataset, day, source, asOf.UnixMicro(), rf.ConfigHash(), ids})
+	preRunStateCache.Lock()
+	e, ok := preRunStateCache.m[key]
+	preRunStateCache.Unlock()
+	if !ok {
+		if len(obs) > 0 {
+			e = priorEntry(rf.CalculateState(rf.StateInput{DatasetID: r.dataset, Date: day, AsOf: asOf.UnixMicro(), View: "revised", Observations: obs}))
+		}
+		preRunStateCache.Lock()
+		if len(preRunStateCache.m) >= priorFitnessCacheMax {
+			preRunStateCache.m = map[string]priorFitnessEntry{}
+		}
+		preRunStateCache.m[key] = e
+		preRunStateCache.Unlock()
+	}
+	var p *priorFitness
+	if e.usable {
+		x := e.reference()
+		p = &x
+	}
+	r.days[day] = p
+	return p
 }
 
 // trainingLevelInput sums completed, non-conflicting runs of the same source
@@ -175,13 +326,9 @@ func floatMedian(xs []float64) *float64 {
 // Training effects are only needed where today's release records them on each
 // Workout (needEffects); a cached effect with the same input key is reused and
 // only the remaining Workouts load their effort points.
-func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, workouts []stackWorkout, pending []stackPendingLoad, loads []rd.WorkoutLoad, state tl.StateResult, recovery rc.V3Result, needEffects bool) ([]stackArtifact, map[string]te.Result, []workoutCacheRow, rd.V4Result, error) {
+func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, workouts []stackWorkout, pending []stackPendingLoad, prior *preRunReferences, loads []rd.WorkoutLoad, state tl.StateResult, recovery rc.V3Result, needEffects bool) ([]stackArtifact, map[string]te.Result, []workoutCacheRow, rd.V4Result, error) {
 	var artifacts []stackArtifact
 	loc := date.Location()
-	prior, err := preWorkoutAbilities(ctx, tx, l.DatasetID, stack, date.AddDate(0, 0, -186), date)
-	if err != nil {
-		return nil, nil, nil, rd.V4Result{}, err
-	}
 	type effectJob struct {
 		i         int
 		in        te.Input
@@ -199,14 +346,7 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 	}
 	for pi, p := range pending {
 		w, r := p.w, p.r
-		var pre *tl.AbilityReference
-		var fitness *te.FitnessReference
-		for i := range prior {
-			p := &prior[i]
-			if p.ability.At < w.start && w.start-p.ability.At < 28*sr.Hour*24 && (pre == nil || p.ability.At > pre.At) {
-				pre, fitness = &p.ability, p.fitness
-			}
-		}
+		pre, fitness := prior.at(w)
 		f, e := tl.ClassifyLoad(r.load, w.exposure, w.feature, r.doseRef, pre, loc)
 		if e != nil {
 			return nil, nil, nil, rd.V4Result{}, analysis.Invalid()
