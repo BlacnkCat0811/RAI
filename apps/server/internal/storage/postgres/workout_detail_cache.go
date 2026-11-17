@@ -80,19 +80,43 @@ func ResetWorkoutDetailCache() {
 	detailCache.weight = 0
 }
 
-// cachedWorkoutFacts returns the Workout's facts as loadWorkoutFactsTx reads
-// them in tx's snapshot. Concurrent requests for the same key share one load.
-// The result is shared: callers take overlayCopy and never modify facts.
-func cachedWorkoutFacts(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string) (*workoutDetailData, error) {
+// detailFactsKey reads the cache key of the Workout's facts in tx's snapshot.
+func detailFactsKey(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string) (string, error) {
 	var epoch, routes string
 	var generation int64
 	if err := tx.QueryRow(ctx, `SELECT d.epoch::text,
  COALESCE((SELECT s.generation FROM dirty_scopes s WHERE s.dataset_id=d.id AND s.scope_key='workout:HKWorkoutTypeIdentifier:'||$2::uuid::text),0),
  (SELECT count(*)::text||':'||COALESCE(max(r.sealed_at)::text,'') FROM workout_routes r WHERE r.dataset_id=d.id AND r.workout_uuid=$2::uuid)
  FROM datasets d WHERE d.id=$1`, p.DatasetID, id).Scan(&epoch, &generation, &routes); err != nil {
+		return "", err
+	}
+	return p.DatasetID + "|" + epoch + "|" + strings.ToLower(id) + "|" + strconv.FormatInt(generation, 10) + "|" + routes, nil
+}
+
+// peekWorkoutFacts returns the cached facts for key, or nil; it never loads.
+func peekWorkoutFacts(key string) *workoutDetailData {
+	detailCache.Lock()
+	defer detailCache.Unlock()
+	el, ok := detailCache.entries[key]
+	if !ok {
+		return nil
+	}
+	e := el.Value.(*detailCacheEntry)
+	if time.Since(e.at) >= detailCacheTTL {
+		return nil
+	}
+	detailCache.order.MoveToFront(el)
+	return e.facts
+}
+
+// cachedWorkoutFacts returns the Workout's facts as loadWorkoutFactsTx reads
+// them in tx's snapshot. Concurrent requests for the same key share one load.
+// The result is shared: callers take overlayCopy and never modify facts.
+func cachedWorkoutFacts(ctx context.Context, tx pgx.Tx, p syncing.Principal, id string) (*workoutDetailData, error) {
+	key, err := detailFactsKey(ctx, tx, p, id)
+	if err != nil {
 		return nil, err
 	}
-	key := p.DatasetID + "|" + epoch + "|" + strings.ToLower(id) + "|" + strconv.FormatInt(generation, 10) + "|" + routes
 
 	detailCache.Lock()
 	if el, ok := detailCache.entries[key]; ok {

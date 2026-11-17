@@ -154,3 +154,28 @@ func removeRawEntry(el *list.Element) {
 	delete(rawCache.entries, e.key)
 	rawCache.weight -= e.weight
 }
+
+// prefetchDetailRaw starts loading the raw snapshot the detail page's
+// running-fitness step will ask for, on its own read-only connection, while
+// the request reads the Workout's facts. The step then joins this load through
+// cachedStackRaw. Both sides compute the key in their own snapshots, so a
+// commit in between only makes the step load its own snapshot; nothing is
+// shared across different inputs. Failures are dropped: the step loads again.
+func (s *Store) prefetchDetailRaw(ctx context.Context, dataset, id string) {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(ctx)
+	act, err := activeFitnessRelease(ctx, tx, dataset)
+	if err != nil {
+		return
+	}
+	var generation int64
+	if tx.QueryRow(ctx, `SELECT generation FROM dirty_scopes WHERE dataset_id=$1 AND scope_key='workout:HKWorkoutTypeIdentifier:'||$2`, dataset, id).Scan(&generation) != nil {
+		return
+	}
+	if _, err = cachedStackRaw(ctx, tx, dataset, act.stack, id, generation); err == nil {
+		_ = tx.Commit(ctx)
+	}
+}

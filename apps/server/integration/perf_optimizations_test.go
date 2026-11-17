@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"rai/server/internal/storage/postgres"
 	"testing"
 	"time"
 
@@ -30,7 +31,17 @@ func TestWorkoutFreshnessMatchesFullLoader(t *testing.T) {
 	processIngest(t, f.s)
 	compare := func(stage string) {
 		for _, id := range []string{rich, plain} {
+			// Uncached facts: the counting queries.
+			postgres.ResetWorkoutDetailCache()
 			light, err := f.s.WorkoutFreshness(ctx, f.p, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Facts cached by the page's series read: built from them.
+			if _, err = f.s.WorkoutSeries(ctx, f.p, id); err != nil {
+				t.Fatal(err)
+			}
+			cached, err := f.s.WorkoutFreshness(ctx, f.p, id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -42,6 +53,9 @@ func TestWorkoutFreshnessMatchesFullLoader(t *testing.T) {
 			b, _ := json.Marshal(full)
 			if string(a) != string(b) {
 				t.Fatalf("%s freshness differs:\n light=%s\n  full=%s", stage, a, b)
+			}
+			if c, _ := json.Marshal(cached); string(c) != string(b) {
+				t.Fatalf("%s cached freshness differs:\n cached=%s\n   full=%s", stage, c, b)
 			}
 		}
 	}

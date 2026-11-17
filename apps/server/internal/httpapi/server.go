@@ -188,8 +188,11 @@ func (a *API) observe(next http.Handler) http.Handler {
 		// Reads that mark stages (the Workout detail reads) log how long each
 		// took: stage names and milliseconds only.
 		ctx, phases := analysis.WithPhases(r.Context())
-		next.ServeHTTP(sw, r.WithContext(ctx))
-		operation := r.Pattern
+		// The mux records the matched pattern on the request it serves, so read
+		// it from that request, not from the caller's.
+		served := r.WithContext(ctx)
+		next.ServeHTTP(sw, served)
+		operation := served.Pattern
 		if operation == "" {
 			operation = "unmatched"
 		}

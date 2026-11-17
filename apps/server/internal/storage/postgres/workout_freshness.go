@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"rai/server/internal/analysis"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,25 @@ func (s *Store) loadWorkoutFreshnessData(ctx context.Context, p syncing.Principa
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// While the detail page is open (when freshness is polled) its facts are
+	// usually cached: build freshness from them exactly as the full reference
+	// read does (facts, sync batches, published load), without the counting
+	// queries below.
+	key, err := detailFactsKey(ctx, tx, p, id)
+	if err != nil {
+		return nil, err
+	}
+	if facts := peekWorkoutFacts(key); facts != nil {
+		d := facts.overlayCopy()
+		if err = loadWorkoutBatches(ctx, tx, p, id, d); err != nil {
+			return nil, err
+		}
+		if err = loadDetailOverlay(ctx, tx, p, id, d, false); err != nil {
+			return nil, err
+		}
+		analysis.Mark(ctx, "facts_hit")
+		return d, tx.Commit(ctx)
+	}
 	d := &workoutDetailData{ID: id, SampleCounts: map[string]int{}, SeriesCounts: map[string]int{}, LastObservedByType: map[string]time.Time{}}
 	err = tx.QueryRow(ctx, `SELECT event_start,event_end,first_received_at FROM workouts WHERE dataset_id=$1 AND workout_uuid=$2`, p.DatasetID, id).
 		Scan(&d.Start, &d.End, &d.ReceivedAt)

@@ -24,6 +24,12 @@ func WithPhases(ctx context.Context) (context.Context, *Phases) {
 	return context.WithValue(ctx, phasesKey{}, p), p
 }
 
+// WithoutPhases detaches ctx from its stage recorder, for work running beside
+// the job or request (its marks would interleave with the caller's).
+func WithoutPhases(ctx context.Context) context.Context {
+	return context.WithValue(ctx, phasesKey{}, (*Phases)(nil))
+}
+
 // Mark closes the stage that ran since the previous mark (or the start). It is
 // a no-op without a recorder.
 func Mark(ctx context.Context, name string) {

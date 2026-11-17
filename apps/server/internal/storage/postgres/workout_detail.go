@@ -172,6 +172,17 @@ type executionRow struct {
 // committed since they were read (see workout_detail_cache.go); the published
 // analysis overlay is always read in this request's snapshot.
 func (s *Store) loadWorkoutDetailData(ctx context.Context, p syncing.Principal, id string, withAnalysis bool) (*workoutDetailData, error) {
+	if withAnalysis {
+		// The running-fitness step needs the raw snapshot after the facts:
+		// load both at once (see prefetchDetailRaw). The prefetch outlives the
+		// request (bounded) so a snapshot this request did not need still
+		// lands in the cache for the next opening.
+		go func() {
+			prefetch, cancel := context.WithTimeout(context.WithoutCancel(analysis.WithoutPhases(ctx)), 10*time.Second)
+			defer cancel()
+			s.prefetchDetailRaw(prefetch, p.DatasetID, id)
+		}()
+	}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
