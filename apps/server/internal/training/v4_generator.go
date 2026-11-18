@@ -70,7 +70,12 @@ type v4 struct {
 	// userKey: slot -> duration of the user-added quality sessions
 	// (TEMPO/INTERVAL, e.g. a field test) that are still scheduled.
 	userKey map[int]float64
-	recs    []string
+	// movedKey: target slot -> duration of generated quality sessions the
+	// user moved to another day; pinned: their own slots, which keep the
+	// previous content so the move keeps applying to the same session.
+	movedKey map[int]float64
+	pinned   map[int]Session
+	recs     []string
 }
 
 func generateV4(in Context) (Base, error) {
@@ -105,7 +110,7 @@ func (g *v4) idx(s string) (int, error) {
 func (g *v4) date(i int) string { return g.anchor.AddDate(0, 0, i).Format(layout) }
 
 func newV4(in Context) (*v4, error) {
-	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, userKey: map[int]float64{}}
+	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, userKey: map[int]float64{}, movedKey: map[int]float64{}, pinned: map[int]Session{}}
 	g.loc, _ = time.LoadLocation(in.Timezone)
 	g.anchor, _ = time.ParseInLocation(layout, in.Config.StartDate, g.loc)
 	t, e := g.idx(in.AsOf)
@@ -482,6 +487,12 @@ func (g *v4) decide(w int, prev *WeekSummary, at int, preview bool) WeekSummary 
 			s.State, level = "start", p.ColdStartWeekS
 			s.Reasons = append(s.Reasons, "cold_start_conservative")
 		}
+		// A plan created inside the taper, race or post-race weeks starts
+		// from the same level but follows the phase's budget at once, as the
+		// later weeks do (a break only overrides the taper).
+		if s.Phase == "race" || s.Phase == "post" || (s.Phase == "taper" && s.State != "return") {
+			s.State = s.Phase
+		}
 	case g.hasRuns && !preview && gap >= p.ReturnGapDays && s.Phase != "race" && s.Phase != "post":
 		// Only a break in recorded running is a break: with no runs in the
 		// history window at all (nothing synced yet) the plan keeps its level.
@@ -579,8 +590,13 @@ func (g *v4) decide(w int, prev *WeekSummary, at int, preview bool) WeekSummary 
 	s.LowBase = (hist && avg < p.LowBaseWeekS) || (!hist && baseline < p.LowBaseWeekS)
 	if hist && avg > 0 && 2*p.MinSessionS > p.LowFloorFactor*avg && s.State != "return" {
 		floorDone := 0
-		if prev != nil && prev.SingleSession && g.weekActual(w-1) >= prev.PlannedS && prev.PlannedS > 0 {
+		switch {
+		case prev != nil && prev.SingleSession && g.weekActual(w-1) >= prev.PlannedS && prev.PlannedS > 0:
 			floorDone = prev.FloorWeeks + 1
+		case prev != nil && !prev.SingleSession && prev.FloorWeeks >= p.FloorWeeksExit:
+			// Once exited the floor stays exited; a week that falls short is
+			// handled by the regular hold and regress states.
+			floorDone = prev.FloorWeeks
 		}
 		s.FloorWeeks = floorDone
 		if floorDone < p.FloorWeeksExit {
@@ -797,12 +813,15 @@ func (g *v4) template(w int, s WeekSummary) []Session {
 	// the next day recovers.
 	userDays, userUsed := []int{}, 0.0
 	for d := 0; d < 7; d++ {
-		if dur, ok := g.userKey[7*w+d]; ok && 7*w+d >= g.today {
+		if dur, ok := g.fixedKey(7*w + d); ok && 7*w+d >= g.today {
 			userDays = append(userDays, d)
 			userUsed += dur
 		}
 	}
-	order = slices.DeleteFunc(order, func(d int) bool { return slices.Contains(userDays, d) })
+	order = slices.DeleteFunc(order, func(d int) bool {
+		_, moved := g.pinned[7*w+d]
+		return moved || slices.Contains(userDays, d)
+	})
 	hasLong := n >= 2 && B*p.LongShare >= p.LongMinS
 	longDay := -1
 	if hasLong && slices.Contains(order, g.longDay) {
@@ -867,7 +886,7 @@ func (g *v4) template(w int, s WeekSummary) []Session {
 		if key[d] {
 			continue
 		}
-		if _, ok := g.userKey[7*w+d-1]; ok {
+		if _, ok := g.fixedKey(7*w + d - 1); ok {
 			recovery = append(recovery, d)
 			continue
 		}
@@ -894,6 +913,38 @@ func (g *v4) template(w int, s WeekSummary) []Session {
 	}
 	if len(easyDays) == 0 && hasLong && rem > 0 {
 		long = floor60(min(long+rem, g.longMax()))
+	}
+	if len(hardDays) < need {
+		g.recs = append(g.recs, "quality_session_not_placed")
+	}
+	// With no easy run left the fixed parts (quality, long run, recovery runs)
+	// can still exceed the budget. Keep the week within the in-week tolerance:
+	// recovery runs rest first (latest first), then the long run shortens to
+	// its minimum, then quality sessions rest (latest first).
+	if len(easyDays) == 0 {
+		limit := B * p.OverBudget
+		total := func() float64 { return used + long + float64(len(recovery))*p.RecoverySessionS }
+		capped := false
+		for len(recovery) > 0 && total() > limit {
+			d := recovery[len(recovery)-1]
+			recovery = recovery[:len(recovery)-1]
+			out[d] = g.rest(7*w+d, "weekly_budget_cap")
+			capped = true
+		}
+		if hasLong && total() > limit && long > p.LongMinS {
+			long = max(p.LongMinS, floor60(long-(total()-limit)))
+			capped = true
+		}
+		for i := len(hardDays) - 1; i >= 0 && total() > limit; i-- {
+			d := hardDays[i]
+			used -= out[d].DurationS
+			out[d] = g.rest(7*w+d, "weekly_budget_cap")
+			hardDays = slices.Delete(hardDays, i, i+1)
+			capped = true
+		}
+		if capped {
+			g.recs = append(g.recs, "weekly_budget_cap")
+		}
 	}
 	if hasLong {
 		focus := "long_aerobic"
@@ -923,9 +974,6 @@ func (g *v4) template(w int, s WeekSummary) []Session {
 			out[d] = g.easy(7*w+d, each, focus, wr)
 		}
 	}
-	if len(hardDays) < need {
-		g.recs = append(g.recs, "quality_session_not_placed")
-	}
 	return out
 }
 
@@ -943,7 +991,7 @@ func (g *v4) raceWeek(w int, s WeekSummary, out []Session) {
 		if pace := math.Round(*c.TargetTimeS / (c.DistanceM / 1000)); pace >= 120 && pace <= 1800 {
 			race.PaceSPerKM = Ptr(pace)
 		}
-	} else if x.status.PredictedTimeS != nil && *x.status.PredictedTimeS <= 21600 {
+	} else if x.status.PredictedTimeS != nil && *x.status.PredictedTimeS <= 86400 {
 		race.DurationS = *x.status.PredictedTimeS
 	}
 	out[rd] = race
@@ -994,9 +1042,45 @@ func (g *v4) collectUserKeySessions() {
 			g.userKey[i] += s.DurationS
 		}
 	}
+	// Generated quality sessions the user moved to another day from today on
+	// are fixed there in the same way.
+	prev := make([]Session, 0, len(g.prevSessions))
+	for _, s := range g.prevSessions {
+		prev = append(prev, s)
+	}
+	SortSessions(prev)
+	moved, e := ResolveEffectiveVersion(Base{Sessions: prev, Recommendations: []string{}}, g.in.Overrides, MergeVersion)
+	if e != nil {
+		return
+	}
+	for _, s := range moved.Sessions {
+		if s.Origin != "generated" || s.Status != "scheduled" || (s.Type != "TEMPO" && s.Type != "INTERVAL") || s.Date == g.date(s.Slot) {
+			continue
+		}
+		orig, ok := g.prevSessions[s.Slot]
+		if i, e := g.idx(s.Date); e == nil && ok && i >= g.today && orig.ID == s.ID {
+			g.movedKey[i] += s.DurationS
+			g.pinned[s.Slot] = orig
+		}
+	}
+}
+
+// fixedKey reports a user-fixed quality day: a user-added session or a
+// generated one the user moved there.
+func (g *v4) fixedKey(i int) (float64, bool) {
+	if d, ok := g.userKey[i]; ok {
+		return d, true
+	}
+	d, ok := g.movedKey[i]
+	return d, ok
 }
 
 func (g *v4) nearUserKey(i int) bool {
+	for k := range g.movedKey {
+		if int(math.Abs(float64(i-k))) < g.p.HardSpacingDays {
+			return true
+		}
+	}
 	for k := range g.userKey {
 		if int(math.Abs(float64(i-k))) < g.p.HardSpacingDays {
 			return true
@@ -1021,10 +1105,10 @@ func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 		if i < g.today {
 			continue
 		}
-		if x.Type == "RACE" {
+		if _, ok := g.pinned[i]; ok || x.Type == "RACE" {
 			continue
 		}
-		if _, ok := g.userKey[i]; ok {
+		if _, ok := g.fixedKey(i); ok {
 			week[d] = g.rest(i, "user_key_session_day")
 		} else if g.nearUserKey(i) && isKey(x.Type) {
 			week[d] = g.easy(i, max(g.p.MinSessionS, min(x.DurationS, g.p.RecoverySessionS)), "recovery", "user_key_session_spacing")
@@ -1054,6 +1138,17 @@ func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 	if excess > 0 {
 		g.recs = append(g.recs, "user_key_session_exceeds_budget")
 	}
+}
+
+// userKeyS sums the scheduled user-added quality sessions of week w.
+func (g *v4) userKeyS(w int) float64 {
+	sum := 0.0
+	for i, dur := range g.userKey {
+		if floorDiv(i, 7) == w {
+			sum += dur
+		}
+	}
+	return sum
 }
 
 func isKey(t string) bool { return t == "LONG" || t == "TEMPO" || t == "INTERVAL" || t == "RACE" }
@@ -1290,6 +1385,16 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 		}
 	}
 	// 4. Session recovery: no quality session before the estimated ready day.
+	g.sessionRecovery(w, week, s)
+	s.Reasons = dedupe(s.Reasons)
+}
+
+// sessionRecovery keeps quality sessions off the days before the estimated
+// ready day of the last session (session_recovery readyAfter). It applies to
+// the current week and to the next week's preview: a ready day known today can
+// lie in next week.
+func (g *v4) sessionRecovery(w int, week []Session, s *WeekSummary) {
+	p := g.p
 	if g.sig.readyAfter != nil {
 		ready := time.UnixMicro(int64(*g.sig.readyAfter)).In(g.loc).Format(layout)
 		ri, e := g.idx(ready)
@@ -1312,7 +1417,6 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 			}
 		}
 	}
-	s.Reasons = dedupe(s.Reasons)
 }
 
 func dedupe(xs []string) []string {
@@ -1378,6 +1482,11 @@ func (g *v4) run() (Base, error) {
 				tmpl[d] = g.rest(i, "pre_race_rest")
 			}
 		}
+		for d := range tmpl {
+			if x, ok := g.pinned[7*w+d]; ok {
+				tmpl[d] = x
+			}
+		}
 		week := append([]Session(nil), tmpl...)
 		for d := 0; d < 7; d++ {
 			i := 7*w + d
@@ -1398,6 +1507,8 @@ func (g *v4) run() (Base, error) {
 			g.adapt(w, week, tmpl, &s)
 		default:
 			s.Detail = "next"
+			g.sessionRecovery(w, week, &s)
+			s.Reasons = dedupe(s.Reasons)
 		}
 		g.reserveUserKeySessions(w, week, &s)
 		for d := range week {
@@ -1412,7 +1523,19 @@ func (g *v4) run() (Base, error) {
 			}
 			x.Outcome = ""
 			if i < g.today || (i == g.today && g.runN[i] > 0) {
+				manual, userDay := g.fixedKey(i)
 				switch {
+				case x.Type == "REST" && userDay && manual > 0:
+					// The day belongs to the user-added quality session; the
+					// effective plan moves this outcome onto that session.
+					switch {
+					case g.runN[i] > 0 && g.runS[i] >= .8*manual:
+						x.Outcome = "done"
+					case g.runN[i] > 0:
+						x.Outcome = "partial"
+					case i < g.today:
+						x.Outcome = "missed"
+					}
 				case x.Type == "REST" && g.runN[i] > 0:
 					x.Outcome = "extra"
 				case x.Type == "REST":
@@ -1429,7 +1552,9 @@ func (g *v4) run() (Base, error) {
 			}
 		}
 		if w >= g.cur || s.PlannedS == 0 {
-			s.PlannedS = g.plannedS(week)
+			// The week's plan is what the user sees: generated sessions plus
+			// the user-added quality sessions that replace their slots.
+			s.PlannedS = g.plannedS(week) + g.userKeyS(w)
 		}
 		if w <= g.cur {
 			s.ActualS = Ptr(g.weekActual(w))

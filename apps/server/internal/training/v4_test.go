@@ -148,7 +148,7 @@ func TestV4ConfigValidation(t *testing.T) {
 		"long off":     func(c *Config) { c.LongRunDay = 1 },
 		"half goal":    func(c *Config) { c.Goal.Date = "2027-01-01" },
 		"goal past":    func(c *Config) { c.Goal = Goal{Type: "running", Date: "2026-11-01", DistanceM: 5000} },
-		"goal far":     func(c *Config) { c.Goal = Goal{Type: "running", Date: "2029-01-01", DistanceM: 5000} },
+		"goal far":     func(c *Config) { c.Goal = Goal{Type: "running", Date: "2127-01-01", DistanceM: 5000} },
 		"meters field": func(c *Config) { c.BaselineWeeklyM = Ptr(30000) },
 		"version":      func(c *Config) { c.Version = "training_config/v9" },
 	}

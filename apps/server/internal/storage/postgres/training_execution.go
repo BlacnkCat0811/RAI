@@ -190,6 +190,6 @@ func (s *Store) ChangeTrainingExecution(ctx context.Context, p syncing.Principal
 func writeTrainingFeedback(ctx context.Context, tx pgx.Tx, dataset string, e training.Execution, w *training.Workout) error {
 	f := training.Compare(e, w)
 	f.ID = syncing.NewID()
-	_, err := tx.Exec(ctx, `INSERT INTO training_feedback(dataset_id,id,execution_id,execution_revision,source_run_id,feedback) VALUES($1,$2,$3,$4,NULLIF($5,'')::uuid,$6) ON CONFLICT DO NOTHING`, dataset, f.ID, e.ID, e.Revision, f.SourceRunID, trainingJSON(f))
+	_, err := tx.Exec(ctx, `INSERT INTO training_feedback(dataset_id,id,execution_id,execution_revision,source_run_id,source_evidence,feedback) VALUES($1,$2,$3,$4,NULLIF($5,'')::uuid,NULLIF($6,''),$7) ON CONFLICT DO NOTHING`, dataset, f.ID, e.ID, e.Revision, f.SourceRunID, f.SourceEvidence, trainingJSON(f))
 	return err
 }

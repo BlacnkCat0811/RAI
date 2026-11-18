@@ -597,6 +597,7 @@ type TrainingFeedback struct {
 	SourceRunID       *string
 	Feedback          []byte
 	CreatedAt         pgtype.Timestamptz
+	SourceEvidence    pgtype.Text
 }
 
 type TrainingGenerationRun struct {
@@ -684,6 +685,16 @@ type WorkoutActivity struct {
 	EventEnd     pgtype.Timestamptz
 	DurationUs   int64
 	Payload      []byte
+}
+
+type WorkoutDistanceBasis struct {
+	DatasetID      string
+	WorkoutUuid    string
+	FactGeneration int64
+	Policy         string
+	Status         string
+	Base           []byte
+	UpdatedAt      pgtype.Timestamptz
 }
 
 type WorkoutEnrichment struct {

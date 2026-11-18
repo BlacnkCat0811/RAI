@@ -99,6 +99,19 @@ func generateV3(in Context) (Base, error) {
 			}
 			continue
 		}
+		// The schema4 adapter resolves the v3 HR reference (as v4 plans read
+		// it); an estimated reference still yields an HR target.
+		if s.Algorithm == "hr_reference" && s.Version == "v3" && adapter == "schema4-v1" {
+			if s.Value != nil && Finite(*s.Value) && *s.Value > 0 && (s.Quality == "complete" || s.Quality == "estimated") {
+				switch s.Name {
+				case "hr_max":
+					hrMax = s.Value
+				case "hr_rest":
+					hrRest = s.Value
+				}
+			}
+			continue
+		}
 		// Only the v2 model stack feeds the plan; legacy signals were retired.
 		if !v2 || s.Value == nil || !Finite(*s.Value) || (s.Version != "v2" && !(s.Name == "readiness" && (s.Version == "v3" || s.Version == "v4"))) {
 			continue

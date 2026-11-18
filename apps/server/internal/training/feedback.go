@@ -12,7 +12,7 @@ func Compare(e Execution, w *Workout) Feedback {
 		f.Reasons = append(f.Reasons, "analysis_pending")
 		return f
 	}
-	f.SourceRunID = w.RunID
+	f.SourceEvidence = w.RunID
 	f.ActualLoad = w.Load
 	compare := func(c *Comparison, actual *float64) int {
 		c.Actual = actual

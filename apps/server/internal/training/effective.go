@@ -3,6 +3,7 @@ package training
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"sort"
 )
 
@@ -212,6 +213,7 @@ func ResolveEffectiveVersion(base Base, events []Override, version string) (Base
 		out.Sessions = append(out.Sessions, s)
 	}
 	SortSessions(out.Sessions)
+	moveUserKeyOutcomes(out.Sessions)
 	for _, s := range out.Sessions {
 		if s.Modified {
 			out.Recommendations = append(out.Recommendations, "user_override_review")
@@ -232,4 +234,30 @@ func cloneSession(s Session) Session {
 		s.PaceSPerKM = Ptr(*s.PaceSPerKM)
 	}
 	return s
+}
+
+// moveUserKeyOutcomes gives a user-fixed quality session (user-added, or a
+// generated one moved by the user) the outcome a v4 base records on the REST
+// slot it replaces that day (reason user_key_session_day). The REST slot
+// itself then has no outcome: a run that day is the user's session, not an
+// unplanned one. Bases without that reason are unaffected.
+func moveUserKeyOutcomes(sessions []Session) {
+	rest := map[string]int{}
+	for i, s := range sessions {
+		if s.Type == "REST" && s.Origin == "generated" && s.Outcome != "" && slices.Contains(s.Reasons, "user_key_session_day") {
+			rest[s.Date] = i
+		}
+	}
+	if len(rest) == 0 {
+		return
+	}
+	for i, s := range sessions {
+		j, ok := rest[s.Date]
+		if !ok || s.Status != "scheduled" || (s.Type != "TEMPO" && s.Type != "INTERVAL") || (s.Origin != "user_added" && !s.Modified) {
+			continue
+		}
+		sessions[i].Outcome = sessions[j].Outcome
+		sessions[j].Outcome = ""
+		delete(rest, s.Date)
+	}
 }

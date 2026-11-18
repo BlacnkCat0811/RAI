@@ -88,7 +88,7 @@ func TestTrainingPlanV4LifecycleOnPostgres(t *testing.T) {
 		}
 	}
 	var generator, params string
-	if err = f.s.Pool.QueryRow(ctx, `SELECT generator,parameter_version FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 AND status='SUCCEEDED' ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, planID).Scan(&generator, &params); err != nil || generator != training.GeneratorV4 || params != training.ParameterVersionV3 {
+	if err = f.s.Pool.QueryRow(ctx, `SELECT generator,parameter_version FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 AND status='SUCCEEDED' ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, planID).Scan(&generator, &params); err != nil || generator != training.GeneratorV4Revision || params != training.ParameterVersionV3 {
 		t.Fatalf("run lineage %s %s %v", generator, params, err)
 	}
 	// Regenerating without a new fact yields the same sessions.
@@ -147,6 +147,12 @@ func TestTrainingPlanV4LifecycleOnPostgres(t *testing.T) {
 	past := cfg
 	past.Goal = training.Goal{Type: "running", Date: now.AddDate(0, 0, -1).Format(time.DateOnly), DistanceM: 10000}
 	_, err = f.s.ChangeTrainingPlan(ctx, f.p, planID, training.ChangeRequest{CommandID: syncing.NewID(), Operation: "update_config", ExpectedConfigRevision: 1, Config: &past})
+	requireSyncCode(t, err, "invalid_training_config")
+	// More than two years after today is refused; the bound is today, not the
+	// plan's start week.
+	far := cfg
+	far.Goal = training.Goal{Type: "running", Date: now.AddDate(2, 0, 7).Format(time.DateOnly), DistanceM: 10000}
+	_, err = f.s.ChangeTrainingPlan(ctx, f.p, planID, training.ChangeRequest{CommandID: syncing.NewID(), Operation: "update_config", ExpectedConfigRevision: 1, Config: &far})
 	requireSyncCode(t, err, "invalid_training_config")
 	race := cfg
 	race.Goal = training.Goal{Type: "running", Date: mondayOf(now).AddDate(0, 0, 7*10+6).Format(time.DateOnly), DistanceM: 21097.5, TargetTimeS: training.Ptr(6600)}
@@ -289,7 +295,7 @@ func TestTrainingPlanV3AndV4CoexistOnPostgres(t *testing.T) {
 		t.Fatalf("v3 not published: %+v %v", v3, err)
 	}
 	var generator, params string
-	if err = f.s.Pool.QueryRow(ctx, `SELECT generator,parameter_version FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 AND status='SUCCEEDED' ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, v3ID).Scan(&generator, &params); err != nil || generator != training.Generator || params != training.ParameterVersion {
+	if err = f.s.Pool.QueryRow(ctx, `SELECT generator,parameter_version FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 AND status='SUCCEEDED' ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, v3ID).Scan(&generator, &params); err != nil || generator != training.GeneratorRevision || params != training.ParameterVersion {
 		t.Fatalf("v3 lineage %s %s %v", generator, params, err)
 	}
 	in, err := f.s.LoadTraining(ctx, analysis.Lease{DatasetID: f.p.DatasetID, ScopeKey: "plan:" + v3ID}, now)
@@ -321,7 +327,7 @@ func TestTrainingPlanV3AndV4CoexistOnPostgres(t *testing.T) {
 	if err != nil || current.ID != v4ID || !current.Active || !current.Config.V2() || current.Effective == nil {
 		t.Fatalf("current plan is not the v4 plan: %+v %v", current, err)
 	}
-	if err = f.s.Pool.QueryRow(ctx, `SELECT generator FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 AND status='SUCCEEDED' ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, v4ID).Scan(&generator); err != nil || generator != training.GeneratorV4 {
+	if err = f.s.Pool.QueryRow(ctx, `SELECT generator FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 AND status='SUCCEEDED' ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, v4ID).Scan(&generator); err != nil || generator != training.GeneratorV4Revision {
 		t.Fatalf("v4 lineage %s %v", generator, err)
 	}
 	old, err := f.s.TrainingPlan(ctx, f.p, v3ID)
@@ -407,7 +413,7 @@ func TestTrainingPlanV4FollowsActiveStackDayRelease(t *testing.T) {
 		t.Fatalf("runs %d, want %d", n, runs+1)
 	}
 	var generator, status string
-	if err = f.s.Pool.QueryRow(ctx, `SELECT generator,status FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, planID).Scan(&generator, &status); err != nil || generator != training.GeneratorV4 || status != "SUCCEEDED" {
+	if err = f.s.Pool.QueryRow(ctx, `SELECT generator,status FROM training_generation_runs WHERE dataset_id=$1 AND plan_id=$2 ORDER BY started_at DESC LIMIT 1`, f.p.DatasetID, planID).Scan(&generator, &status); err != nil || generator != training.GeneratorV4Revision || status != "SUCCEEDED" {
 		t.Fatalf("latest run %s %s %v", generator, status, err)
 	}
 	// Sessions before today are frozen from the previous base.

@@ -818,8 +818,14 @@ final class ProductModel {
     defer { loading = false }
     do {
       if checkEffective && pending == nil {
-        let latest = try await api.get("/v2/training/plans/current")
-        if latest["effective"].string("effectiveVersionID") != command.observedEffectiveID {
+        // The pre-check only spares a round trip; the server's
+        // expectedOverrideRevision is the real guard. When the plan cannot be
+        // read (offline), the command is still staged below so the notice
+        // "保存在手机上" is true and the resend finds it; a stale revision
+        // comes back as a conflict then.
+        if let latest = try? await api.get("/v2/training/plans/current"),
+          latest["effective"].string("effectiveVersionID") != command.observedEffectiveID
+        {
           data.plan = latest
           conflict = true
           error = "训练计划已更新。草稿已保留，请查看最新计划后再次确认。"

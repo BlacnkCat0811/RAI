@@ -194,7 +194,7 @@ func (s *Store) CreateTrainingPlan(ctx context.Context, p syncing.Principal, r t
 			return nil, "", e
 		}
 		r.Config.ModelBinding = &binding
-		if r.Config.Validate(zone) != nil {
+		if r.Config.Validate(zone) != nil || (r.Config.V2() && r.Config.HasGoal() && !trainingGoalWithinHorizon(zone, r.Config.Goal.Date)) {
 			return nil, "", syncing.Fail(422, "invalid_training_config")
 		}
 		var exists bool
@@ -245,7 +245,7 @@ func (s *Store) ChangeTrainingPlan(ctx context.Context, p syncing.Principal, id 
 				return nil, "", syncing.Fail(422, "invalid_training_config")
 			}
 			// A goal set or changed on a rolling plan must not lie in the past.
-			if r.Config.V2() && r.Config.HasGoal() && r.Config.Goal.Date != v.Config.Goal.Date && !trainingGoalAhead(v.Timezone, r.Config.Goal.Date) {
+			if r.Config.V2() && r.Config.HasGoal() && r.Config.Goal.Date != v.Config.Goal.Date && (!trainingGoalAhead(v.Timezone, r.Config.Goal.Date) || !trainingGoalWithinHorizon(v.Timezone, r.Config.Goal.Date)) {
 				return nil, "", syncing.Fail(422, "invalid_training_config")
 			}
 			v.ConfigRevision++
@@ -512,6 +512,15 @@ func trainingPlanID(l Lease) string { return strings.TrimPrefix(l.ScopeKey, "pla
 
 // trainingGoalAhead reports whether a goal date is today or later in the
 // dataset's time zone.
+// trainingGoalWithinHorizon: a goal set or changed lies at most
+// GoalHorizonYears after today (not after the plan's start week).
+func trainingGoalWithinHorizon(zone, date string) bool {
+	loc, e := time.LoadLocation(zone)
+	if e != nil {
+		return false
+	}
+	return date <= time.Now().In(loc).AddDate(training.GoalHorizonYears, 0, 0).Format("2006-01-02")
+}
 func trainingGoalAhead(zone, date string) bool {
 	loc, e := time.LoadLocation(zone)
 	if e != nil {

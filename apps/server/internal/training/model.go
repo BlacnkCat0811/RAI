@@ -74,12 +74,22 @@ func (c Config) HasGoal() bool { return c.Goal.Type != "" }
 // V2 reports whether the config selects the adaptive generator.
 func (c Config) V2() bool { return c.Version == ConfigVersionV2 }
 
+// Generator revisions are recorded on every generation run. A rule change
+// that alters the output for a frozen context takes a new revision; the
+// family names above stay. Runs recorded under the bare family names were
+// produced by earlier code (several rule sets) and are not replayable by
+// this build.
+const (
+	GeneratorRevision   = Generator + ".1"   // schema4 v3 HR reference
+	GeneratorV4Revision = GeneratorV4 + ".1" // budget cap, race-phase start, floor exit, next-week recovery, moved quality days
+)
+
 // GeneratorFor and ParameterVersionFor bind a plan to its generator lineage.
 func GeneratorFor(c Config) string {
 	if c.V2() {
-		return GeneratorV4
+		return GeneratorV4Revision
 	}
-	return Generator
+	return GeneratorRevision
 }
 func ParameterVersionFor(c Config) string {
 	if c.V2() {
@@ -285,18 +295,22 @@ type Comparison struct {
 	Ratio   *float64 `json:"ratio"`
 }
 type Feedback struct {
-	ID                string     `json:"feedbackID,omitempty"`
-	ExecutionID       string     `json:"executionID"`
-	ExecutionRevision int64      `json:"executionRevision"`
-	Version           string     `json:"algorithmVersion"`
-	SourceRunID       string     `json:"sourceRunID,omitempty"`
-	Status            string     `json:"status"`
-	Quality           string     `json:"quality"`
-	Date              string     `json:"date"`
-	Duration          Comparison `json:"duration"`
-	Distance          Comparison `json:"distance"`
-	ActualLoad        *float64   `json:"actualLoad"`
-	Reasons           []string   `json:"reasonCodes"`
+	ID                string `json:"feedbackID,omitempty"`
+	ExecutionID       string `json:"executionID"`
+	ExecutionRevision int64  `json:"executionRevision"`
+	Version           string `json:"algorithmVersion"`
+	SourceRunID       string `json:"sourceRunID,omitempty"`
+	// SourceEvidence is the input hash of the per-Workout model result the
+	// comparison read (model_workout_results feature evidence). It is not an
+	// analysis run, so it is stored beside source_run_id, not in it.
+	SourceEvidence string     `json:"-"`
+	Status         string     `json:"status"`
+	Quality        string     `json:"quality"`
+	Date           string     `json:"date"`
+	Duration       Comparison `json:"duration"`
+	Distance       Comparison `json:"distance"`
+	ActualLoad     *float64   `json:"actualLoad"`
+	Reasons        []string   `json:"reasonCodes"`
 }
 type Audit struct {
 	Effective Effective  `json:"effective"`
@@ -429,7 +443,13 @@ func ValidateSession(s Session) error {
 	default:
 		return ErrInvalid
 	}
-	if !Finite(s.DurationS) || s.DurationS < 0 || s.DurationS > 21600 || !Finite(s.DistanceM) || s.DistanceM < 0 || s.DistanceM > 100000 || s.Effort < 0 || s.Effort > 10 || len(s.Notes) > 2000 {
+	// A race takes as long as its goal allows (a config target time may be up
+	// to 24 hours); every other session is at most 6 hours.
+	maxDuration := 21600.0
+	if s.Type == "RACE" {
+		maxDuration = 86400
+	}
+	if !Finite(s.DurationS) || s.DurationS < 0 || s.DurationS > maxDuration || !Finite(s.DistanceM) || s.DistanceM < 0 || s.DistanceM > 100000 || s.Effort < 0 || s.Effort > 10 || len(s.Notes) > 2000 {
 		return ErrInvalid
 	}
 	if s.Type != "REST" && s.DurationS == 0 && s.DistanceM == 0 {

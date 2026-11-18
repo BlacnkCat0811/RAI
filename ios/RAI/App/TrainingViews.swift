@@ -393,6 +393,7 @@ func reasonText(_ reason: String) -> String {
     "quality_vo2max": "间歇：提升最大摄氧量", "quality_race_pace": "按比赛配速练习",
     "quality_race_wakeup": "赛前短时唤醒", "strides_neuromuscular": "末段加速跑，提升速度感",
     "pre_race_rest": "比赛前一天休息", "plan_not_started": "计划开始前", "quality_session_not_placed": "部分强度课因间隔要求未安排",
+    "weekly_budget_cap": "本周可用时间有限，减少了部分恢复跑或强度课",
     "goal_short_notice": "距比赛时间较短，计划已压缩", "goal_prep_not_started": "距备赛开始还早",
     "goal_prediction_unavailable": "跑力预测不足，无法评估目标成绩", "goal_pace_capped_to_ability": "目标配速快于当前能力，配速课按当前能力安排",
     "goal_completed_auto_fitness": "比赛已结束，回到日常自适应训练", "pace_zone_unavailable_hr_only": "暂无可用配速区间，按心率执行",

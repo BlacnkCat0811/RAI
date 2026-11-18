@@ -1,3 +1,10 @@
+## 2026-11-18 — 训练计划审查修复（OpenAPI 未变，仍为 1.20.0）
+
+- `update_config`／建计划：新设或更改的比赛日上限由“`startDate` 后 2 年”改为“今天后 2 年”；配置本身只要求比赛日不早于 `startDate`。
+- 课次校验：`RACE` 的 `durationS` 上限为 24 小时（与 `targetTimeS` 一致），其他类型仍 ≤6 小时。
+- `TrainingFeedback.sourceRunID` 只在来源确为分析运行时出现；按跑步逐次模型结果比较的反馈不再填写该字段（此前填入的是证据哈希，写入即失败）。
+- v4 有效版本：用户添加或改期的强度课带当天 `outcome`；周摘要 `plannedS` 计入用户添加的强度课；新增原因码 `weekly_budget_cap`。
+
 ## 2026-11-18 — 跑步能力测试 / OpenAPI 1.20.0
 
 - 新增只读 `GET /v2/analysis/running-fitness/test-guide?protocol=rai.tt30/1[&recentDistanceM=&recentSeconds=]`：准备建议、配速建议（当前跑力、用户输入的近期成绩或仅体感）、复测状态与手表引导训练结构 `watchWorkout`。近期成绩只用于本次配速建议，不存储。

@@ -147,6 +147,16 @@ type GoalStatus struct {
 	Reasons        []string `json:"reasonCodes"`
 }
 
+// MaxGoalSlot bounds the goal date structurally: the race and its post-race
+// weeks must fit the generated slot range (migration 60: slot < 36600). How
+// far ahead of today a goal may be set is checked when it is set or changed
+// (GoalHorizonYears), so a long-running rolling plan can still take a goal.
+const MaxGoalSlot = 36500
+
+// GoalHorizonYears limits a newly set or changed goal date to this many
+// years after today.
+const GoalHorizonYears = 2
+
 func (c Config) validateV2(timezone string) error {
 	loc, e := time.LoadLocation(timezone)
 	if e != nil {
@@ -158,7 +168,7 @@ func (c Config) validateV2(timezone string) error {
 	}
 	if c.HasGoal() {
 		goal, e := time.ParseInLocation("2006-01-02", c.Goal.Date, loc)
-		if e != nil || goal.Before(d) || goal.After(d.AddDate(2, 0, 0)) || c.Goal.Type != "running" || !Finite(c.Goal.DistanceM) || c.Goal.DistanceM < 1000 || c.Goal.DistanceM > 42195 {
+		if e != nil || goal.Before(d) || goal.After(d.AddDate(0, 0, MaxGoalSlot)) || c.Goal.Type != "running" || !Finite(c.Goal.DistanceM) || c.Goal.DistanceM < 1000 || c.Goal.DistanceM > 42195 {
 			return ErrInvalid
 		}
 		if c.Goal.TargetTimeS != nil && (!Finite(*c.Goal.TargetTimeS) || *c.Goal.TargetTimeS < 60 || *c.Goal.TargetTimeS > 86400) {

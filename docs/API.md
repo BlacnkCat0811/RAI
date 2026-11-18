@@ -234,12 +234,13 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   `weeks`、`baselineWeeklyM`、`previousLongM`。由 `training_plan/v4` + `coach_parameters/v3` 生成。
   迁移 61 追加 8 个完整周中活跃周的时长中位数参数，历史读取窗口为 63 天；迁移 60 的 `coach_parameters/v2` 与既有发布
   保留用于回放，不自动迁移旧 v3 计划。`/changes` 的 `update_config`
-  可设置／更换／清除目标，版本与 `startDate` 不可改，新比赛日不得早于今天（否则 `422 invalid_training_config`）。
+  可设置／更换／清除目标，版本与 `startDate` 不可改，新设或更改的比赛日须在今天到今天后 2 年之间（建计划时同样；上限按今天而非 `startDate`，
+  否则 `422 invalid_training_config`）。比赛课 `durationS` 最长 24 小时（随目标成绩），其他课次最长 6 小时。
   覆盖日期须在当前窗口内（`422 training_date_out_of_range`），v4 计划的覆盖会排队重算。
 - v4 有效版本新增：`asOf`、`windowStart`、`mode`（`race`／`fitness`）、`weeks[]`（`index/startDate/detail(past|current|next|outline)/
   phase/state/levelS/budgetS/plannedS/actualS/hardFocus/reasonCodes` 等）、`goalStatus`（`category/phase/daysToRace/prepStartDate/
   targetTimeS/predictedTimeS/gapRatio/assessment/racePaceSPerKM/completed/reasonCodes`）；课次新增 `focus`、`purpose`、
-  `changedFrom`（`date/type/focus/durationS/reasonCode`）、`outcome`。生成的跑步课 `durationS ≥ 1800`，`distanceM` 为按区间配速的估计；
+  `changedFrom`（`date/type/focus/durationS/reasonCode`）、`outcome`（用户添加或改期的强度课在有效版本上带当天的 `outcome`，其下的生成休息槽不再标 `extra`）。生成的跑步课 `durationS ≥ 1800`，`distanceM` 为按区间配速的估计；
   轻松跑与长距离也可带 `steps`。字段均为增量，v3 计划的响应不变
 
 本机独立 Debug 验收的 `training` 入口调用上述相同训练接口，`daily` 调用既有 daily-facts/VO2 同步接口；
