@@ -35,12 +35,15 @@ import (
 // Workout is one replayable run: neutral features plus the heart-rate
 // reference and effort label in effect for it.
 type Workout struct {
-	ID         string
-	Day        string // local civil day, YYYY-MM-DD
-	Start, End int64  // microseconds
-	Features   *wf.RunFitnessFeatures
-	Reference  *rf.Reference
-	Effort     *rf.Effort
+	ID                string
+	Day               string // local civil day, YYYY-MM-DD
+	Start, End        int64  // microseconds
+	KnownAt           int64
+	SourceEpoch       string
+	Features          *wf.RunFitnessFeatures
+	Reference         *rf.Reference
+	ReferenceConflict bool
+	Effort            *rf.Effort
 }
 
 // Candidate is one named policy to replay.
@@ -64,6 +67,9 @@ type Residual struct {
 	PredictedHR  float64
 	PredictedHRR float64
 	StateStatus  string
+	// TemperatureC is the Workout's recorded temperature (nil when missing),
+	// for seasonal breakdowns.
+	TemperatureC *float64
 }
 
 func (r Residual) Error() float64 { return r.HR - r.PredictedHR }
@@ -161,7 +167,7 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 			ref := *w.Reference
 			r := rf.RefIntensity * math.Pow(t.speed / *a, 1/c.Policy.Beta)
 			run.Residuals[t.key] = Residual{Key: t.key, Day: w.Day, FlatSpeed: t.speed, HR: t.hr,
-				PredictedHR: ref.RestHR + r*(ref.MaxHR-ref.RestHR), PredictedHRR: r, StateStatus: st.Status}
+				PredictedHR: ref.RestHR + r*(ref.MaxHR-ref.RestHR), PredictedHRR: r, StateStatus: st.Status, TemperatureC: w.Features.TemperatureC}
 		}
 		if race {
 			d, sec := *w.Features.DistanceM, w.Features.Elapsed
@@ -177,13 +183,14 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 }
 
 func input(w Workout) rf.SingleInput {
-	return rf.SingleInput{WorkoutID: w.ID, Day: w.Day, Start: w.Start, End: w.End, SourceEpoch: "backtest", Features: w.Features, Reference: w.Reference, Effort: w.Effort}
+	return rf.SingleInput{WorkoutID: w.ID, Day: w.Day, Start: w.Start, End: w.End, KnownAt: w.KnownAt, SourceEpoch: w.SourceEpoch, Features: w.Features,
+		Reference: w.Reference, ReferenceConflict: w.ReferenceConflict, Effort: w.Effort}
 }
 
 // targets are the steady segments the reference policy uses, with the speed
 // the model itself would read for them (flat speed outdoors when known).
 func targets(reference rf.Policy, w Workout) []target {
-	if w.Features == nil || w.Reference == nil {
+	if w.Features == nil || w.Reference == nil || w.ReferenceConflict {
 		return nil
 	}
 	s := rf.SingleWithPolicy(reference, input(w))
@@ -242,23 +249,26 @@ type Filter func(day string) bool
 
 // Summarize scores a run on the given keys (nil: all of its residuals).
 func Summarize(run Run, keys []SegmentKey, keep Filter) Metrics {
-	var rs []Residual
+	return SummarizeWhere(run, keys, keep, nil)
+}
+
+// SummarizeWhere is Summarize restricted to residuals accepted by where (nil
+// keeps all); races are filtered by day only.
+func SummarizeWhere(run Run, keys []SegmentKey, keep Filter, where func(Residual) bool) Metrics {
 	if keys == nil {
-		for _, r := range run.Residuals {
+		keys = CommonKeys([]Run{run}) // sorted, so sums are reproducible
+	}
+	var rs []Residual
+	for _, k := range keys {
+		if r, ok := run.Residuals[k]; ok {
 			rs = append(rs, r)
-		}
-	} else {
-		for _, k := range keys {
-			if r, ok := run.Residuals[k]; ok {
-				rs = append(rs, r)
-			}
 		}
 	}
 	var m Metrics
 	byWorkout := map[string][]float64{}
 	var sx, sy, sxx, sxy, abs, sq float64
 	for _, r := range rs {
-		if keep != nil && !keep(r.Day) {
+		if keep != nil && !keep(r.Day) || where != nil && !where(r) {
 			continue
 		}
 		e := r.Error()

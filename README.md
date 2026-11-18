@@ -69,6 +69,22 @@ python3 scripts/connect-link.py /绝对路径/凭证文件.json
 连接后，新的跑步在跑完约 1 分钟后自动上传（约 30 分钟后再补传一次晚到的数据）；更早的历史在
 「我的 → 跑步记录同步」点「补传历史记录」。
 
+## 跑力参数回测
+
+离线检查跑力参数是否适合自己的数据，不改生产。导出文件含个人健康衍生特征，只放本机 `.local/`（已 gitignore），不提交、不上传。
+
+```bash
+rai analysis export-run-fitness --dataset <数据集ID> --from 2025-11-01 --through 2026-11-17 --out run-fitness-export.json
+```
+
+```bash
+cd apps/server && go run ./cmd/rai-backtest -in ../../.local/run-fitness-export.json
+```
+
+导出与其他 `rai analysis` 命令一样用 `RAI_DATABASE_URL` 连库，只读一个快照、不写库。回测默认只出现行策略的基线；
+`-sweep beta|tau|window|drift` 或 `-candidates 文件`（`[{"name":"…","policy":{"beta":1.1}}]`）做走前比较，
+`-json` 输出完整报告。只有各切分日都选中同一候选、测试段明显优于现行策略时才考虑改 `DefaultPolicy`（新 ConfigHash、新模型栈）。
+
 ## 部署
 
 发布模板在 `deploy/release/`（compose：postgres + api + worker + model-activate + admin），本机／NAS 自部署见

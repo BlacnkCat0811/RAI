@@ -26,7 +26,10 @@ func AnalysisCommand(ctx context.Context, url string, args []string, out io.Writ
 	if len(args) > 0 && args[0] == "backfill" {
 		return BackfillCommand(ctx, url, args[1:], out)
 	}
+	if len(args) > 0 && args[0] == "export-run-fitness" {
+		return RunFitnessExportCommand(ctx, url, args[1:], out)
+	}
 	// readiness, recovery, vo2max-external, performance, load, features,
 	// recompute and parameters drove the retired legacy pipeline (schema 53).
-	return errors.New("usage: rai analysis model-stack|backfill [explicit flags]")
+	return errors.New("usage: rai analysis model-stack|backfill|export-run-fitness [explicit flags]")
 }

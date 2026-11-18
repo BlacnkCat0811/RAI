@@ -30,6 +30,11 @@ for source in (root / 'internal/runfitness/backtest').glob('*.go'):
     if not source.name.endswith('_test.go') and 'time.Now(' in source.read_text():
         raise SystemExit('FAIL: running-fitness backtest reads the clock: ' + str(source))
 print('PASS: running-fitness backtest is pure and offline')
+raw = subprocess.check_output(['go', 'list', '-deps', '-f', '{{.ImportPath}}', './cmd/rai-backtest'], cwd=root, text=True)
+for path in raw.split():
+    if path in ('rai/server/internal/admin', 'rai/server/internal/httpapi') or path.startswith('rai/server/migrations'):
+        raise SystemExit('FAIL: rai-backtest reaches an online or maintenance package: ' + path)
+print('PASS: rai-backtest stays an offline file reader (no admin, httpapi or migrations)')
 
 algorithms = json.loads(subprocess.check_output(['go', 'list', '-json', './internal/analysis'], cwd=root, text=True))
 for dependency in algorithms.get('Imports', []):

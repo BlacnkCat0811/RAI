@@ -1,0 +1,360 @@
+// Command rai-backtest replays running fitness v1 under candidate policies
+// on a local export written by `rai analysis export-run-fitness`, and reports
+// walk-forward heart-rate and race prediction errors. It never connects to a
+// database or the network and writes nothing but its report to stdout.
+//
+// The export holds one person's health-derived features: keep it on the
+// local machine; never commit, upload or paste it.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	rf "rai/server/internal/runfitness"
+	"rai/server/internal/runfitness/backtest"
+	"rai/server/internal/storage/postgres"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "rai-backtest:", err)
+		os.Exit(1)
+	}
+}
+
+const usage = `usage: rai-backtest -in EXPORT.json [-sweep diagnose|beta|tau|window|drift] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
+
+type options struct {
+	in, sweep, candidates, source, splits string
+	asJSON                                bool
+}
+
+// CandidateSpec is one entry of a -candidates file: a name and the policy
+// fields (JSON names of runfitness.Policy) that differ from the default.
+type CandidateSpec struct {
+	Name   string          `json:"name"`
+	Policy json.RawMessage `json:"policy"`
+}
+
+type output struct {
+	Schema   string            `json:"schemaVersion"`
+	Data     dataSummary       `json:"data"`
+	Baseline baselineReport    `json:"baseline"`
+	Splits   []backtest.Report `json:"splits,omitempty"`
+	// BestBySplit repeats each split's winner; a robust choice wins them all.
+	BestBySplit []string `json:"bestBySplit,omitempty"`
+}
+
+type dataSummary struct {
+	StackID       string         `json:"stackID"`
+	From          string         `json:"from"`
+	Through       string         `json:"through"`
+	Source        string         `json:"source"`
+	Workouts      int            `json:"workouts"`
+	SourceSkipped int            `json:"skippedOtherSources"`
+	Excluded      map[string]int `json:"excludedAtExport"`
+	PolicyMatch   bool           `json:"exportPolicyMatchesBinary"`
+}
+
+type baselineReport struct {
+	Targets     int                         `json:"heartRateTargets"`
+	Predicted   int                         `json:"predicted"`
+	RaceTargets int                         `json:"raceTargets"`
+	Overall     backtest.Metrics            `json:"overall"`
+	ByTemp      map[string]backtest.Metrics `json:"byTemperature"`
+	ByStatus    map[string]backtest.Metrics `json:"byStateStatus"`
+}
+
+func run(args []string, out io.Writer) error {
+	var o options
+	fs := flag.NewFlagSet("rai-backtest", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.in, "in", "", "")
+	fs.StringVar(&o.sweep, "sweep", "diagnose", "")
+	fs.StringVar(&o.candidates, "candidates", "", "")
+	fs.StringVar(&o.source, "source", "latest", "")
+	fs.StringVar(&o.splits, "splits", "", "")
+	fs.BoolVar(&o.asJSON, "json", false, "")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.in == "" {
+		return errors.New(usage)
+	}
+	raw, err := os.ReadFile(o.in)
+	if err != nil {
+		return errors.New("export file unreadable")
+	}
+	var export postgres.RunFitnessExport
+	if err := json.Unmarshal(raw, &export); err != nil || export.Schema != postgres.RunFitnessExportSchema {
+		return errors.New("not a running-fitness backtest export")
+	}
+	workouts, data := select_(export, o.source)
+	if len(workouts) == 0 {
+		return errors.New("no workouts for the selected source")
+	}
+	cands, err := candidates(o)
+	if err != nil {
+		return err
+	}
+	res := output{Schema: "rai.run_fitness_backtest_report/1", Data: data}
+	ref := rf.DefaultPolicy()
+	base, err := backtest.Evaluate(ref, backtest.Candidate{Name: "default", Policy: ref}, workouts)
+	if err != nil {
+		return err
+	}
+	res.Baseline = baseline(base)
+	if len(cands) > 1 {
+		splits, err := splitDays(o.splits, workouts)
+		if err != nil {
+			return err
+		}
+		for _, s := range splits {
+			rep, err := backtest.Compare(ref, cands, workouts, s)
+			if err != nil {
+				return err
+			}
+			res.Splits = append(res.Splits, rep)
+			res.BestBySplit = append(res.BestBySplit, rep.Best)
+		}
+	}
+	if o.asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	return printText(out, res)
+}
+
+// select_ converts the export and keeps one source the way the day stack
+// does: by default the latest usable Workout's source; other devices are not
+// fused without cross-calibration.
+func select_(e postgres.RunFitnessExport, source string) ([]backtest.Workout, dataSummary) {
+	if source == "latest" {
+		source = e.LatestSource
+	}
+	d := dataSummary{StackID: e.StackID, From: e.From, Through: e.Through, Source: source, Excluded: e.Excluded, PolicyMatch: e.PolicyHash == rf.ConfigHash()}
+	var ws []backtest.Workout
+	for _, w := range e.Workouts {
+		if source != "all" && w.SourceEpoch != source {
+			d.SourceSkipped++
+			continue
+		}
+		ws = append(ws, backtest.Workout{ID: w.ID, Day: w.Day, Start: w.Start, End: w.End, KnownAt: w.KnownAt, SourceEpoch: w.SourceEpoch,
+			Features: w.Features, Reference: w.Reference, ReferenceConflict: w.ReferenceConflict, Effort: w.Effort})
+	}
+	d.Workouts = len(ws)
+	return ws, d
+}
+
+// candidates returns the default policy first (the incumbent wins ties)
+// followed by the sweep preset or the -candidates file.
+func candidates(o options) ([]backtest.Candidate, error) {
+	out := []backtest.Candidate{{Name: "default", Policy: rf.DefaultPolicy()}}
+	var specs []CandidateSpec
+	if o.candidates != "" {
+		b, err := os.ReadFile(o.candidates)
+		if err != nil {
+			return nil, errors.New("candidates file unreadable")
+		}
+		if err := json.Unmarshal(b, &specs); err != nil {
+			return nil, errors.New("candidates file must be a JSON array of {name, policy}")
+		}
+	} else {
+		var err error
+		if specs, err = preset(o.sweep); err != nil {
+			return nil, err
+		}
+	}
+	seen := map[string]bool{"default": true}
+	for _, s := range specs {
+		if s.Name == "" || seen[s.Name] {
+			return nil, fmt.Errorf("candidate name %q empty or repeated", s.Name)
+		}
+		seen[s.Name] = true
+		p, err := overlay(s.Policy)
+		if err != nil {
+			return nil, fmt.Errorf("candidate %s: %w", s.Name, err)
+		}
+		if rf.Hash(p) == rf.ConfigHash() {
+			continue // identical to the default
+		}
+		out = append(out, backtest.Candidate{Name: s.Name, Policy: p})
+	}
+	return out, nil
+}
+
+func preset(name string) ([]CandidateSpec, error) {
+	spec := func(field string, values ...float64) []CandidateSpec {
+		var out []CandidateSpec
+		for _, v := range values {
+			out = append(out, CandidateSpec{Name: fmt.Sprintf("%s=%g", field, v), Policy: json.RawMessage(fmt.Sprintf(`{%q:%g}`, field, v))})
+		}
+		return out
+	}
+	switch name {
+	case "diagnose":
+		return nil, nil
+	case "beta":
+		return spec("beta", .90, .95, 1.05, 1.10, 1.15, 1.20), nil
+	case "tau":
+		return spec("dailyTauDays", 7, 10, 14, 28, 35), nil
+	case "window":
+		return spec("dailyWindowDays", 21, 28, 35, 56), nil
+	case "drift":
+		return spec("driftWeight", .25, .75, 1), nil
+	}
+	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|drift)")
+}
+
+// overlay applies JSON policy fields to the default; unknown fields and
+// windows or decays that the state calculation cannot use are rejected.
+func overlay(raw json.RawMessage) (rf.Policy, error) {
+	p := rf.DefaultPolicy()
+	if len(raw) == 0 {
+		return p, errors.New("policy overrides required")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		return p, fmt.Errorf("policy overrides: %v", err)
+	}
+	switch {
+	case !(p.Beta > 0 && p.DailyTau > 0 && p.DriftWeight >= 0 && p.DriftWeight <= 1):
+		return p, errors.New("beta and dailyTauDays must be positive, driftWeight within [0,1]")
+	case p.DailyWindow <= p.DailyTaper || p.DailyTaper <= 0:
+		return p, errors.New("dailyWindowDays must exceed a positive dailyTaperDays")
+	case p.RaceWindow <= p.RaceTaper || p.RaceTaper <= 0 || !(p.RaceTau > 0):
+		return p, errors.New("raceWindowDays must exceed a positive raceTaperDays and raceTauDays must be positive")
+	}
+	return p, nil
+}
+
+func baseline(run backtest.Run) baselineReport {
+	b := baselineReport{Targets: run.Targets, Predicted: len(run.Residuals), RaceTargets: run.RaceTargets, Overall: backtest.Summarize(run, nil, nil),
+		ByTemp: map[string]backtest.Metrics{}, ByStatus: map[string]backtest.Metrics{}}
+	for _, bucket := range []string{"missing", "<5C", "5-15C", "15-25C", ">25C"} {
+		m := backtest.SummarizeWhere(run, nil, nil, func(r backtest.Residual) bool { return tempBucket(r.TemperatureC) == bucket })
+		m.Races, m.RaceMAPE, m.RaceBias = 0, 0, 0
+		if m.Segments > 0 {
+			b.ByTemp[bucket] = m
+		}
+	}
+	statuses := map[string]bool{}
+	for _, r := range run.Residuals {
+		statuses[r.StateStatus] = true
+	}
+	for s := range statuses {
+		m := backtest.SummarizeWhere(run, nil, nil, func(r backtest.Residual) bool { return r.StateStatus == s })
+		m.Races, m.RaceMAPE, m.RaceBias = 0, 0, 0
+		b.ByStatus[s] = m
+	}
+	return b
+}
+
+func tempBucket(t *float64) string {
+	switch {
+	case t == nil:
+		return "missing"
+	case *t < 5:
+		return "<5C"
+	case *t < 15:
+		return "5-15C"
+	case *t <= 25:
+		return "15-25C"
+	}
+	return ">25C"
+}
+
+// splitDays parses -splits or picks the days at 50%, 67% and 80% of the
+// history, so a choice must hold on more than one later period.
+func splitDays(flagValue string, ws []backtest.Workout) ([]string, error) {
+	if flagValue != "" {
+		var out []string
+		for _, s := range strings.Split(flagValue, ",") {
+			s = strings.TrimSpace(s)
+			if _, err := time.Parse(time.DateOnly, s); err != nil {
+				return nil, fmt.Errorf("invalid split day %q", s)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	}
+	days := make([]string, 0, len(ws))
+	for _, w := range ws {
+		days = append(days, w.Day)
+	}
+	sort.Strings(days)
+	first, _ := time.Parse(time.DateOnly, days[0])
+	last, _ := time.Parse(time.DateOnly, days[len(days)-1])
+	span := last.Sub(first).Hours() / 24
+	var out []string
+	for _, f := range []float64{.5, .67, .8} {
+		d := first.AddDate(0, 0, int(math.Round(span*f))).Format(time.DateOnly)
+		if len(out) == 0 || out[len(out)-1] != d {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+func printText(out io.Writer, r output) error {
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	d := r.Data
+	fmt.Fprintf(w, "export %s..%s  source %q  workouts %d (other sources skipped %d)  excluded at export %v\n", d.From, d.Through, d.Source, d.Workouts, d.SourceSkipped, d.Excluded)
+	if !d.PolicyMatch {
+		fmt.Fprintln(w, "note: the export was written by a binary with a different running-fitness policy; features are reused as exported")
+	}
+	b := r.Baseline
+	fmt.Fprintf(w, "\nbaseline (current policy): %d of %d heart-rate targets predicted, %d races\n", b.Predicted, b.Targets, b.RaceTargets)
+	fmt.Fprintln(w, "group\tworkouts\tsegments\tworkout MAE\tsegment MAE\tbias\tslope/0.1HRR\t")
+	row := func(name string, m backtest.Metrics) {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%.2f\t%.2f\t%+.2f\t%+.2f\t\n", name, m.Workouts, m.Segments, m.WorkoutMAE, m.SegmentMAE, m.Bias, m.SlopePer10HRR)
+	}
+	row("all", b.Overall)
+	for _, k := range []string{"missing", "<5C", "5-15C", "15-25C", ">25C"} {
+		if m, ok := b.ByTemp[k]; ok {
+			row("temp "+k, m)
+		}
+	}
+	statuses := make([]string, 0, len(b.ByStatus))
+	for s := range b.ByStatus {
+		statuses = append(statuses, s)
+	}
+	sort.Strings(statuses)
+	for _, s := range statuses {
+		row("state "+s, b.ByStatus[s])
+	}
+	if b.Overall.Races > 0 {
+		fmt.Fprintf(w, "races predicted %d: mean |error| %.1f%%, bias %+.1f%% (positive = predicted slower)\n", b.Overall.Races, b.Overall.RaceMAPE, b.Overall.RaceBias)
+	}
+	for _, rep := range r.Splits {
+		fmt.Fprintf(w, "\nsplit %s (chosen on train only; %d common targets) best: %s\n", rep.Split, rep.CommonKeys, rep.Best)
+		fmt.Fprintln(w, "candidate\tcoverage\ttrain WMAE\ttest WMAE\ttest vs default\ttest bias\ttest slope\ttest races\ttest race err%\t")
+		def := rep.Candidates[0].Test.WorkoutMAE
+		for _, c := range rep.Candidates {
+			rel := 0.0
+			if def > 0 {
+				rel = (c.Test.WorkoutMAE/def - 1) * 100
+			}
+			mark := ""
+			if c.Name == rep.Best {
+				mark = " *"
+			}
+			fmt.Fprintf(w, "%s%s\t%.0f%%\t%.2f\t%.2f\t%+.1f%%\t%+.2f\t%+.2f\t%d\t%.1f\t\n", c.Name, mark, c.Coverage*100, c.Train.WorkoutMAE, c.Test.WorkoutMAE, rel,
+				c.Test.Bias, c.Test.SlopePer10HRR, c.Test.Races, c.Test.RaceMAPE)
+		}
+	}
+	if len(r.BestBySplit) > 0 {
+		fmt.Fprintf(w, "\nbest by split: %s\n", strings.Join(r.BestBySplit, ", "))
+	}
+	return w.Flush()
+}
