@@ -12,21 +12,21 @@ struct FitnessScoreGauge: View {
         let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height - 12)
         let progress = max(0, min(1, (score ?? 0) / 100))
         ZStack(alignment: .bottom) {
-          FitnessScoreArc(progress: 1).stroke(RAITheme.primary.opacity(0.08), style: StrokeStyle(lineWidth: 12, lineCap: .round))
+          FitnessScoreArc(progress: 1).stroke(RAIChartStyle.track, style: StrokeStyle(lineWidth: 12, lineCap: .round))
           if let score, score.isFinite {
             FitnessScoreArc(progress: progress)
-              .stroke(RAITheme.orange.gradient, style: StrokeStyle(lineWidth: 12, lineCap: .round))
-            Circle().fill(RAITheme.surface).frame(width: 10, height: 10)
-              .overlay { Circle().stroke(RAITheme.orange, lineWidth: 3) }
+              .stroke(RAIChartStyle.arcGradient, style: StrokeStyle(lineWidth: 12, lineCap: .round))
+            RAIGaugeMarker(size: 12, strokeWidth: 2.5)
               .position(x: center.x + radius * cos(.pi * (1 + progress)),
                         y: center.y + radius * sin(.pi * (1 + progress)))
           }
           VStack(spacing: 0) {
             Text(ProductFormat.decimal(score, digits: 1))
               .font(.system(size: 58, weight: .bold, design: .rounded)).monospacedDigit()
+              .foregroundStyle(RAIColors.primary)
               .contentTransition(.numericText())
               .accessibilityIdentifier("runningFitness.score")
-            Text("当前跑力").font(.caption).foregroundStyle(RAITheme.secondary)
+            Text("当前跑力").font(.caption).foregroundStyle(RAIColors.secondary)
           }.padding(.bottom, 4)
         }
       }.frame(height: 166)
@@ -34,7 +34,7 @@ struct FitnessScoreGauge: View {
         Text("0")
         Spacer()
         Text("100")
-      }.font(.caption2.monospacedDigit()).foregroundStyle(RAITheme.secondary).padding(.horizontal, 8)
+      }.font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary).padding(.horizontal, 8)
         .accessibilityHidden(true)
     }.frame(maxWidth: 320).frame(maxWidth: .infinity)
       .accessibilityElement(children: .ignore)
@@ -64,27 +64,30 @@ struct TrainingEffectGauge: View {
   var body: some View {
     let value = score?.value.flatMap { $0.isFinite ? $0 : nil }
     let over = score.map(TrainingEffectText.isOverreaching) ?? false
-    let tint = over ? RAITheme.amber : RAITheme.orange
     VStack(spacing: 4) {
       ZStack(alignment: .bottom) {
-        FitnessScoreArc(progress: 1).stroke(RAITheme.primary.opacity(0.08), style: StrokeStyle(lineWidth: 9, lineCap: .round))
+        FitnessScoreArc(progress: 1).stroke(RAIChartStyle.track, style: StrokeStyle(lineWidth: 9, lineCap: .round))
         if let value {
           FitnessScoreArc(progress: max(0, min(1, value / 5)))
-            .stroke(tint.gradient, style: StrokeStyle(lineWidth: 9, lineCap: .round))
+            .stroke(
+              over ? AnyShapeStyle(RAIColors.primary) : AnyShapeStyle(RAIChartStyle.arcGradient),
+              style: StrokeStyle(lineWidth: 9, lineCap: .round)
+            )
         }
         Text(value.map { ProductFormat.decimal($0, digits: 1) } ?? "—")
           .font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit()
+          .foregroundStyle(RAIColors.primary)
           .padding(.bottom, 4)
       }.frame(height: 86)
       HStack(spacing: 4) {
-        Text(title).font(.subheadline.weight(.semibold))
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
         if score?.isEstimated == true {
-          Text("估算").font(.caption2).padding(.horizontal, 5).padding(.vertical, 1)
-            .background(RAITheme.primary.opacity(0.08), in: Capsule())
+          RAITag(text: "估算", tone: .neutral)
         }
       }
       Text(value == nil ? "暂无" : score.map(TrainingEffectText.label) ?? "暂无")
-        .font(.caption.weight(.medium)).foregroundStyle(value == nil ? RAITheme.secondary : tint)
+        .font(.caption.weight(over ? .bold : .medium))
+        .foregroundStyle(value == nil ? RAIColors.secondary : (over ? RAIColors.primary : RAIColors.graphite))
     }.frame(maxWidth: .infinity)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(title + "训练效果")
@@ -104,36 +107,37 @@ struct FitnessAbilityRow: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(alignment: .firstTextBaseline) {
         Text(RunningFitnessText.dimensionName(key)).font(.subheadline.weight(.semibold))
+          .foregroundStyle(RAIColors.primary)
         Spacer(minLength: 8)
         Text(d.hasRating ? ProductFormat.decimal(d.rating, digits: 1) : "待补充")
           .font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
-          .foregroundStyle(d.hasRating ? RAITheme.primary : RAITheme.secondary)
+          .foregroundStyle(d.hasRating ? RAIColors.primary : RAIColors.secondary)
       }
       Text(pace ?? "配速区间待补充").font(.subheadline.monospacedDigit())
-        .foregroundStyle(pace == nil ? RAITheme.secondary : RAITheme.orange)
+        .foregroundStyle(pace == nil ? RAIColors.secondary : RAIColors.graphite)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityIdentifier("runningFitness.pace." + key)
       FitnessAbilityBar(rating: d.hasRating ? d.rating : nil).accessibilityHidden(true)
       if let zone, pace != nil {
         Text(zone.name + " · " + RunningFitnessText.zoneSupport(zone))
-          .font(.caption2).foregroundStyle(RAITheme.secondary)
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       } else {
-        Text(RunningFitnessText.evidenceHint(key)).font(.caption2).foregroundStyle(RAITheme.secondary)
+        Text(RunningFitnessText.evidenceHint(key)).font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
       if d.hasRating, let anchor = d.paceSecondsPerKm {
         Text(RunningFitnessText.dimensionAnchor(key) + " " + RunningFitnessText.pace(anchor) + " /km")
-          .font(.caption2).foregroundStyle(RAITheme.secondary)
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       } else if let lower = d.lowerBoundMPS {
         Text("日常跑已展示 " + RunningFitnessText.pace(lower.isFinite && lower > 0 ? 1000 / lower : nil) + " /km，尚非冲刺测试")
-          .font(.caption2).foregroundStyle(RAITheme.secondary)
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
       if key == "endurance", let retention = d.retention {
         Text("长跑效率保持 \(ProductFormat.decimal(retention * 100, digits: 1))%")
-          .font(.caption2).foregroundStyle(RAITheme.secondary)
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
       }
     }.accessibilityElement(children: .combine)
       .accessibilityIdentifier("runningFitness.dimension." + key)
@@ -146,15 +150,15 @@ private struct FitnessAbilityBar: View {
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .leading) {
-        Capsule().fill(RAITheme.primary.opacity(0.08))
+        Capsule().fill(RAIChartStyle.track)
         if let rating, rating.isFinite {
-          Capsule().fill(RAITheme.orange.gradient)
+          Capsule().fill(RAIChartStyle.barGradient)
             .frame(width: geometry.size.width * max(0, min(1, rating / 100)))
         }
         HStack(spacing: 0) {
           ForEach(0..<5) { _ in
             Spacer(minLength: 0)
-            Rectangle().fill(RAITheme.surface).frame(width: 3)
+            Rectangle().fill(RAIColors.surface).frame(width: 3)
           }
         }.padding(.trailing, geometry.size.width / 6)
       }
@@ -172,7 +176,7 @@ struct FitnessBasicMetricsCard: View {
       if dynamicTypeSize.isAccessibilitySize {
         ForEach(metrics) { metric in
           metricView(metric)
-          if metric.id != metrics.last?.id { Divider() }
+          if metric.id != metrics.last?.id { Divider().overlay(RAIColors.divider) }
         }
       } else {
         HStack(alignment: .top, spacing: 12) {
@@ -181,17 +185,19 @@ struct FitnessBasicMetricsCard: View {
           }
         }
       }
-    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(RAISpacing.cardPaddingLarge).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("runningFitness.basics")
   }
 
   private func metricView(_ metric: FitnessBasicMetric) -> some View {
     VStack(alignment: .leading, spacing: 5) {
       Text(metric.text).font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
+        .foregroundStyle(RAIColors.primary)
         .lineLimit(1).minimumScaleFactor(0.75)
-      Text(metric.unit).font(.caption2).foregroundStyle(RAITheme.secondary)
-      Text(metric.title).font(.caption.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-      Text(metric.note).font(.caption2).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(metric.unit).font(.caption2).foregroundStyle(RAIColors.secondary)
+      Text(metric.title).font(.caption.weight(.medium)).foregroundStyle(RAIColors.primary)
+        .fixedSize(horizontal: false, vertical: true)
+      Text(metric.note).font(.caption2).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
     }.accessibilityElement(children: .combine)
       .accessibilityIdentifier("runningFitness.basic." + metric.id)
   }

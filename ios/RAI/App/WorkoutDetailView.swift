@@ -64,13 +64,13 @@ struct WorkoutDetail: View {
                   WorkoutPaceAnalysisCard(analysis: analysis)
                 } else if model.paceAnalysisLoadingID == workout.id {
                   HStack(spacing: 8) { ProgressView(); Text("正在计算个人配速区间…") }
-                    .font(.caption).foregroundStyle(RAITheme.secondary)
+                    .font(.caption).foregroundStyle(RAIColors.secondary)
                     .accessibilityIdentifier("workout.zones.pace.loading")
                 } else if let zones = detail.zoneSummary {
                   WorkoutPaceZoneCard(zones: zones)
                 } else {
                   Text("配速区间暂不可用，请刷新详情后重试")
-                    .font(.caption).foregroundStyle(RAITheme.secondary)
+                    .font(.caption).foregroundStyle(RAIColors.secondary)
                     .accessibilityIdentifier("workout.zones.pace")
                 }
               }
@@ -83,14 +83,14 @@ struct WorkoutDetail: View {
           runFitnessPanel(detail.runFitness)
           effortPanel(detail.runFitness?.single.effortKind)
           if let override = detail.override { overridePanel(override) }
-        }.padding(.horizontal, 18).padding(.vertical, 14).padding(.bottom, 24)
+        }.padding(.horizontal, RAISpacing.pageHorizontal).padding(.vertical, 14).padding(.bottom, 24)
       } else if let error = model.workoutDetailError {
         VStack(spacing: 14) {
           EmptyCard(title: "跑步详情暂不可用", detail: error)
-          OrangeButton(title: "重新加载", icon: "arrow.clockwise") {
+          RAIPrimaryButton(title: "重新加载", icon: "arrow.clockwise") {
             Task { await model.loadWorkoutDetail(workout.id) }
           }
-        }.padding(18)
+        }.padding(RAISpacing.pageHorizontal)
       } else {
         ProgressView("正在读取").padding(.top, 80)
       }
@@ -119,14 +119,14 @@ struct WorkoutDetail: View {
         if let hr = single.hrNormalized {
           HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(num(hr.score, digits: 1)).font(.title2.weight(.bold)).monospacedDigit()
+              .foregroundStyle(RAIColors.primary)
               .accessibilityIdentifier("workout.runFitness.score")
-            Text("分").foregroundStyle(RAITheme.secondary)
-            Text(RunningFitnessText.singleStatus(single.status)).font(.caption)
-              .padding(.horizontal, 6).padding(.vertical, 2)
-              .background(RAITheme.primary.opacity(0.10), in: Capsule())
+            Text("分").foregroundStyle(RAIColors.secondary)
+            RAITag(text: RunningFitnessText.singleStatus(single.status), tone: .neutral)
             Spacer()
             if let delta = fitness.deltaToReference {
               Text((delta >= 0 ? "+" : "") + num(delta, digits: 1) + " 较训练前基准").font(.caption).monospacedDigit()
+                .foregroundStyle(RAIColors.secondary)
             }
           }
           DisclosureGroup("计算依据") {
@@ -138,27 +138,28 @@ struct WorkoutDetail: View {
               }
               if hr.conditionWeight < 1 { Text("天气条件不同，这次跑步在长期跑力里降权") }
             }.font(.caption.monospacedDigit()).padding(.top, 4)
-          }.font(.caption).tint(RAITheme.blue)
+          }.font(.caption).tint(RAIColors.graphite)
         }
         if let race = single.raceEquivalent {
           Text("\(RunningFitnessText.effortName(race.kind))成绩折算 \(num(race.score, digits: 1)) 分 · \(RunningFitnessText.raceTime(race.elapsedSeconds))")
-            .font(.subheadline)
+            .font(.subheadline).foregroundStyle(RAIColors.primary)
         }
         if single.hrNormalized == nil && single.raceEquivalent == nil {
           Text("这次跑步没有单次跑力：" + RunningFitnessText.singleReason(single.reasonCodes))
-            .font(.caption).foregroundStyle(RAITheme.secondary)
+            .font(.caption).foregroundStyle(RAIColors.secondary)
         }
         if let retention = single.retention {
-          Text("长跑后段效率保持 \(num(retention.retention * 100, digits: 1))%").font(.caption2).foregroundStyle(RAITheme.secondary)
+          Text("长跑后段效率保持 \(num(retention.retention * 100, digits: 1))%").font(.caption2).foregroundStyle(RAIColors.secondary)
         }
         if let suggestion = single.hrMaxSuggestion {
           Text("这次跑步持续 15 秒以上心率达到 \(Int(suggestion)) bpm，高于当前最大心率设置；可在「我的 → 静息与最大心率」确认是否更新。")
-            .font(.caption2).foregroundStyle(RAITheme.amber)
+            .font(.caption2).foregroundStyle(RAIColors.graphite)
           NavigationLink("查看心率建议") { HeartRateSettingsView(model: model) }
-            .font(.caption).accessibilityIdentifier("workout.hr-suggestions")
+            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+            .accessibilityIdentifier("workout.hr-suggestions")
         }
       } else {
-        Text("这次跑步没有跑力结果。").font(.caption).foregroundStyle(RAITheme.secondary)
+        Text("这次跑步没有跑力结果。").font(.caption).foregroundStyle(RAIColors.secondary)
       }
     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("workout.runFitness")
@@ -170,12 +171,13 @@ struct WorkoutDetail: View {
     VStack(alignment: .leading, spacing: 8) {
       CardHeading(title: "这是比赛或测试吗？", icon: "flame")
       Text("比赛和全力测试会校准速度、阈值和长距离能力；日常训练不用标记。")
-        .font(.caption).foregroundStyle(RAITheme.secondary)
+        .font(.caption).foregroundStyle(RAIColors.secondary)
       if let current {
         Text("当前标注：" + RunningFitnessText.effortName(current)).font(.caption)
+          .foregroundStyle(RAIColors.primary)
       }
       if let effortMessage {
-        Text(effortMessage).font(.caption).foregroundStyle(RAITheme.secondary)
+        Text(effortMessage).font(.caption).foregroundStyle(RAIColors.secondary)
           .accessibilityIdentifier("workout.effort.message")
       }
       Button(effortBusy ? "正在提交…" : "标记为比赛或测试") { confirmEffort = true }
@@ -188,9 +190,9 @@ struct WorkoutDetail: View {
           segmentKind = "controlled_threshold"
         }.buttonStyle(RAISecondaryButtonStyle()).disabled(effortBusy)
         Text("受控稳定跑不当作全力成绩，不校准能力参数。")
-          .font(.caption).foregroundStyle(RAITheme.secondary)
-      }.font(.subheadline).accessibilityIdentifier("workout.effort.other")
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+          .font(.caption).foregroundStyle(RAIColors.secondary)
+      }.font(.subheadline).tint(RAIColors.graphite).accessibilityIdentifier("workout.effort.other")
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
       .confirmationDialog("这次跑步是？", isPresented: $confirmEffort, titleVisibility: .visible) {
         Button(RunningFitnessText.effortName("race")) { submitEffort("race") }
         // Tests count only through their main segment, so warm-up and
@@ -212,7 +214,7 @@ struct WorkoutDetail: View {
         Button(RunningFitnessText.effortName("sprint_test")) { submitEffort("sprint_test") }
       }
       .sheet(item: Binding(get: { segmentKind.map(EffortSegmentChoice.init) }, set: { segmentKind = $0?.kind })) { choice in
-        segmentSheet(choice.kind)
+        segmentSheet(choice.kind).raiSheet()
       }
   }
 
@@ -266,16 +268,19 @@ struct WorkoutDetail: View {
               ? "热身后全力、均匀地跑 6 分钟。以主段内最快的连续 6 分钟计速度能力（v6、Z5）。"
               : "热身后按体感（吃力但可持续）均匀跑 25 分钟，不追配速。它只提供稳定心率，不当作全力成绩。")
             .font(.callout)
-        }
+        }.raiFormRow()
         Section("主段") {
           if fits {
             Stepper("从第 \(segmentStartMinute) 分钟开始", value: $segmentStartMinute, in: 0...maxSegmentStart(kind))
-            Text("主段：第 \(segmentStartMinute)–\(segmentStartMinute + minutes) 分钟").foregroundStyle(RAITheme.secondary)
+            Text("主段：第 \(segmentStartMinute)–\(segmentStartMinute + minutes) 分钟").foregroundStyle(RAIColors.secondary)
           } else {
-            Text("这次记录不足 \(minutes) 分钟，无法标记为\(RunningFitnessText.effortName(kind))。").foregroundStyle(RAITheme.secondary)
+            Text("这次记录不足 \(minutes) 分钟，无法标记为\(RunningFitnessText.effortName(kind))。").foregroundStyle(RAIColors.secondary)
           }
-        }
+        }.raiFormRow()
       }
+      .scrollContentBackground(.hidden)
+      .listRowSeparatorTint(RAIColors.divider)
+      .raiScreen()
       .navigationTitle(kind == "speed_test" ? "6 分钟速度测试" : RunningFitnessText.effortName(kind))
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("取消") { segmentKind = nil } }
@@ -326,13 +331,15 @@ struct WorkoutDetail: View {
 
   private func bannerCard(_ banner: DetailFreshnessBanner.Banner) -> some View {
     HStack(alignment: .top, spacing: 10) {
-      Image(systemName: banner.icon).font(.subheadline.weight(.semibold)).foregroundStyle(banner.color).accessibilityHidden(true)
+      Image(systemName: banner.icon).font(.subheadline.weight(.semibold))
+        .foregroundStyle(banner.emphasized ? RAIColors.primary : RAIColors.graphite)
+        .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
-        Text(banner.title).font(.subheadline.weight(.semibold))
-        Text(banner.detail).font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(banner.title).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
+        Text(banner.detail).font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
       .accessibilityIdentifier("workout.freshnessStatus")
   }
 
@@ -344,8 +351,8 @@ struct WorkoutDetail: View {
       }
     } else {
       Label(detail.workout.indoor == true ? "室内跑步，没有路线" : "这次跑步没有路线", systemImage: "map")
-        .font(.footnote).foregroundStyle(RAITheme.secondary)
-        .frame(maxWidth: .infinity, minHeight: 72).raiGlass()
+        .font(.footnote).foregroundStyle(RAIColors.secondary)
+        .frame(maxWidth: .infinity, minHeight: 72).raiGlass(.light)
         .accessibilityIdentifier("workout.route.empty")
     }
   }
@@ -354,32 +361,34 @@ struct WorkoutDetail: View {
     let w = detail.workout
     return VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
-        Text("概览").font(.headline)
+        Text("概览").font(.headline).foregroundStyle(RAIColors.primary)
         Spacer(minLength: 8)
-        Text(sessionName(w.sessionType)).font(.caption).foregroundStyle(RAITheme.secondary)
+        Text(sessionName(w.sessionType)).font(.caption).foregroundStyle(RAIColors.secondary)
         if w.indoor == true { badge("室内") }
         Image(systemName: summaryExpanded ? "chevron.up" : "chevron.down")
-          .font(.caption.weight(.semibold)).foregroundStyle(RAITheme.amber).accessibilityHidden(true)
+          .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.graphite).accessibilityHidden(true)
       }
       Text(w.startDate.formatted(date: .abbreviated, time: .shortened))
-        .font(.caption.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+        .font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       HStack(spacing: 22) {
         VStack(alignment: .leading, spacing: 5) {
           Text(ProductFormat.decimal(w.distanceKM, digits: 2))
             .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
-          Text("距离（公里）").font(.caption).foregroundStyle(RAITheme.secondary)
+            .foregroundStyle(RAIColors.primary)
+          Text("距离（公里）").font(.caption).foregroundStyle(RAIColors.secondary)
         }
         VStack(alignment: .leading, spacing: 5) {
           Text(ProductFormat.duration(w.durationS))
             .font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
-          Text("运动时间").font(.caption).foregroundStyle(RAITheme.secondary)
+            .foregroundStyle(RAIColors.primary)
+          Text("运动时间").font(.caption).foregroundStyle(RAIColors.secondary)
         }
         Spacer(minLength: 0)
       }
       environmentRow(detail.environment)
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), alignment: .leading)], alignment: .leading, spacing: 14) {
         summaryMetric("平均配速", paceValue(detail.summary.averagePaceSPerKm))
-        summaryMetric("坡度修正配速", paceValue(detail.summary.gradeAdjustedPaceSPerKm), accent: RAITheme.blue)
+        summaryMetric("坡度修正配速", paceValue(detail.summary.gradeAdjustedPaceSPerKm))
         summaryMetric("平均心率", value(w.averageHeartRateBpm, digits: 0, unit: "bpm"))
         summaryMetric("累计上升", value(detail.summary.elevationGainM, digits: 0, unit: "m"))
         summaryMetric("能量消耗", value(w.activeEnergyKcal, digits: 0, unit: "kcal"))
@@ -389,14 +398,14 @@ struct WorkoutDetail: View {
         Text(detail.summary.coveredSplits > 0
              ? "坡度修正配速仅覆盖 \(detail.summary.coveredSplits)/\(detail.summary.totalSplits) 段"
              : "没有坡度数据，无法计算坡度修正配速")
-          .font(.caption2).foregroundStyle(RAITheme.secondary)
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
       }
       if let total = detail.environment?.correction?.total, detail.environment?.status == "applied" {
-        Text("已按天气修正 \(num(total * 100, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+        Text("已按天气修正 \(num(total * 100, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       }
       if summaryExpanded {
-        Divider().overlay(RAITheme.primary.opacity(0.12))
-        Text("更多指标").font(.subheadline.weight(.medium))
+        Divider().overlay(RAIColors.divider)
+        Text("更多指标").font(.subheadline.weight(.medium)).foregroundStyle(RAIColors.primary)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), alignment: .leading)], alignment: .leading, spacing: 14) {
           summaryMetric("经过时间", ProductFormat.duration(w.elapsedS))
           summaryMetric("平均步频", value(w.averageCadenceSpm, digits: 0, unit: "spm"))
@@ -410,18 +419,18 @@ struct WorkoutDetail: View {
         }
         if let load = detail.trainingLoad {
           summaryMetric("训练负荷", num(load.intensity, digits: 1))
-          Text("主要刺激：\(stimulusName(load.stimulusType))").font(.caption).foregroundStyle(RAITheme.secondary)
+          Text("主要刺激：\(stimulusName(load.stimulusType))").font(.caption).foregroundStyle(RAIColors.secondary)
         }
         DisclosureGroup("计算依据") {
         VStack(alignment: .leading, spacing: 6) {
         summaryMetric("数据质量", num(w.qualityScore, digits: 2))
         if let load = detail.trainingLoad {
-          Text("负荷可信度 \(percent(load.confidence)) · \(loadSourceName(load.source))").font(.caption2).foregroundStyle(RAITheme.secondary)
+          Text("负荷可信度 \(percent(load.confidence)) · \(loadSourceName(load.source))").font(.caption2).foregroundStyle(RAIColors.secondary)
         }
         if let env = detail.environment, env.status != "pending" { environmentSummary(env) }
         if let focus = detail.loadFocus {
           Text("负荷构成：低强度有氧 \(num(focus.buckets.lowAerobicAU, digits: 0)) · 高强度有氧 \(num(focus.buckets.highAerobicAU, digits: 0)) · 无氧 \(num(focus.buckets.anaerobicProxyAU, digits: 0)) · 未分类 \(num(focus.buckets.unclassifiedAU, digits: 0))")
-            .font(.caption2).foregroundStyle(RAITheme.secondary)
+            .font(.caption2).foregroundStyle(RAIColors.secondary)
         }
         if !detail.zoneCoverageSummaries.isEmpty {
           VStack(alignment: .leading, spacing: 2) {
@@ -429,19 +438,19 @@ struct WorkoutDetail: View {
             ForEach(detail.zoneCoverageSummaries, id: \.label) { row in
               Text("\(row.label)：\(row.coverage.map { percent($0) } ?? "暂不可用")")
             }
-          }.font(.caption).foregroundStyle(RAITheme.secondary)
+          }.font(.caption).foregroundStyle(RAIColors.secondary)
             .accessibilityIdentifier("workout.summary.zoneCoverage")
         }
         if let q = detail.modelQualification {
           VStack(alignment: .leading, spacing: 2) {
             Text(WorkoutQualificationText.trainingLoad(q.trainingLoad))
-          }.font(.caption2).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+          }.font(.caption2).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("workout.summary.modelQualification")
         }
         }.padding(.top, 4)
-        }.font(.caption).tint(RAITheme.blue)
+        }.font(.caption).tint(RAIColors.graphite)
       }
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent, radius: RAIRadius.tile)
       .contentShape(Rectangle()).onTapGesture { withAnimation(reducedMotion ? nil : .easeInOut(duration: 0.2)) { summaryExpanded.toggle() } }
       .accessibilityElement(children: .contain)
       .accessibilityAddTraits(.isButton)
@@ -460,24 +469,24 @@ struct WorkoutDetail: View {
       Label("天气 \(weatherName(env?.weatherCondition))", systemImage: "cloud.sun")
       Label("温度 \(value(env?.temperatureC, digits: 1, unit: "°C"))", systemImage: "thermometer.medium")
       Label("湿度 \(value(env?.humidityPercent, digits: 0, unit: "%"))", systemImage: "humidity")
-    }.font(.caption.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+    }.font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       .accessibilityIdentifier("workout.summary.weather")
   }
 
   @ViewBuilder private func environmentSummary(_ env: WorkoutEnvironment) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack {
-        Text("环境修正").font(.caption).foregroundStyle(RAITheme.secondary)
+        Text("环境修正").font(.caption).foregroundStyle(RAIColors.secondary)
         Spacer(minLength: 8)
         Text(environmentStatus(env.status)).font(.caption.weight(.medium))
-          .foregroundStyle(env.status == "applied" ? RAITheme.green : RAITheme.secondary)
+          .foregroundStyle(env.status == "applied" ? RAIColors.primary : RAIColors.secondary)
       }
       if let total = env.correction?.total {
-        Text("修正量 \(num(total * 100, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+        Text("修正量 \(num(total * 100, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       }
       if !env.reasonCodes.isEmpty {
         Text(env.reasonCodes.map(environmentReason).joined(separator: " · "))
-          .font(.caption2).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+          .font(.caption2).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       }
     }
     .accessibilityIdentifier("workout.summary.environment")
@@ -490,11 +499,12 @@ struct WorkoutDetail: View {
         CardHeading(title: "本次心率参考", icon: "heart")
         ForEach([("最大心率", reference.maxHR), ("静息心率", reference.restingHR)], id: \.0) { title, component in
           HStack {
-            Text(title).font(.subheadline)
+            Text(title).font(.subheadline).foregroundStyle(RAIColors.primary)
             Spacer()
             Text(component.value.map { "\(Int($0.rounded())) bpm" } ?? "—").font(.subheadline.monospacedDigit())
+              .foregroundStyle(RAIColors.primary)
             Text(HeartRateReferenceText.source(component.source) + (component.status == "estimated" ? " · 估计" : ""))
-              .font(.caption).foregroundStyle(RAITheme.secondary)
+              .font(.caption).foregroundStyle(RAIColors.secondary)
           }
         }
         DisclosureGroup("依据") {
@@ -505,13 +515,14 @@ struct WorkoutDetail: View {
               if let n = component.sampleDays, n > 0 { Text(title + "有效观测 \(n) 天") }
               ForEach(Array(Set((component.reasonCodes ?? []).compactMap(HeartRateReferenceText.reason))).sorted(), id: \.self) { Text($0) }
             }
-          }.font(.caption).foregroundStyle(RAITheme.secondary).padding(.top, 4)
-        }.font(.caption).tint(RAITheme.blue)
+          }.font(.caption).foregroundStyle(RAIColors.secondary).padding(.top, 4)
+        }.font(.caption).tint(RAIColors.graphite)
         if reference.maxHR.status == "unavailable" || reference.restingHR.status == "unavailable" {
-          Text("分析完成，缺少可用心率参考。").font(.footnote)
+          Text("分析完成，缺少可用心率参考。").font(.footnote).foregroundStyle(RAIColors.secondary)
           NavigationLink("检查心率设置") { HeartRateSettingsView(model: model) }
+            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
         }
-      }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.heartRateReference")
+      }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.heartRateReference")
     }
   }
 
@@ -527,18 +538,18 @@ struct WorkoutDetail: View {
         }
         if [effect.aerobic, effect.anaerobic].contains(where: { $0.map(TrainingEffectText.isOverreaching) ?? false }) {
           Label("刺激过量，注意恢复", systemImage: "exclamationmark.triangle")
-            .font(.caption.weight(.medium)).foregroundStyle(RAITheme.amber)
+            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
         }
         let notes = trainingEffectNotes(effect)
         ForEach(notes, id: \.self) { note in
-          Text(note).font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+          Text(note).font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if ([effect.aerobic, effect.anaerobic].compactMap { $0?.reasonCodes }.joined()).contains("hr_reference_missing") {
           NavigationLink {
             HeartRateSettingsView(model: model)
           } label: {
             Label("填写最大心率", systemImage: "heart")
-          }.font(.caption.weight(.medium)).tint(RAITheme.blue)
+          }.font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
             .accessibilityIdentifier("workout.trainingEffect.hrSettings")
         }
         DisclosureGroup("计算依据") {
@@ -547,12 +558,12 @@ struct WorkoutDetail: View {
             LabeledContent("训练等级", value: num(effect.trainingLevel, digits: 1) + " · " + TrainingEffectText.levelStatus(effect.trainingLevelStatus))
             LabeledContent("高强度段", value: "\(effect.bouts ?? 0) 段 · " + ProductFormat.duration(effect.highIntensitySeconds))
           }.font(.caption.monospacedDigit()).padding(.top, 4)
-        }.font(.caption).tint(RAITheme.blue)
+        }.font(.caption).tint(RAIColors.graphite)
       } else {
         Text("分析完成后显示训练效果。")
-          .font(.footnote).foregroundStyle(RAITheme.secondary)
+          .font(.footnote).foregroundStyle(RAIColors.secondary)
       }
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("workout.trainingEffect")
   }
@@ -566,16 +577,16 @@ struct WorkoutDetail: View {
     if let series, !series.segments.isEmpty {
       VStack(alignment: .leading, spacing: 12) {
         HStack {
-          Text(segmentHeading(series)).font(.headline)
-          Spacer(); Text("\(series.segments.count) 段").font(.caption).foregroundStyle(RAITheme.secondary)
+          Text(segmentHeading(series)).font(.headline).foregroundStyle(RAIColors.primary)
+          Spacer(); Text("\(series.segments.count) 段").font(.caption).foregroundStyle(RAIColors.secondary)
         }
         ForEach(series.segments) { segment in
           VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
               Text(String(format: "%02d", segment.index)).font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(segmentTint(segment.purpose))
-              Text(segment.label).font(.headline)
+              Text(segment.label).font(.headline).foregroundStyle(RAIColors.primary)
               Spacer(minLength: 0)
-              Text(ProductFormat.duration(segment.durationSeconds)).font(.caption.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+              Text(ProductFormat.duration(segment.durationSeconds)).font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
             }
             if let alert = segmentAlert(segment) { Text(alert).font(.caption).foregroundStyle(segmentTint(segment.purpose)) }
             LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 8) {
@@ -585,18 +596,18 @@ struct WorkoutDetail: View {
               segmentMetric("平均步频", value(segment.averageCadenceSpm, digits: 0, unit: "spm"))
             }
           }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(RAITheme.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+            .raiInnerSurface(radius: RAIRadius.inner)
         }
         if let plan = series.segmentPlan {
           DisclosureGroup("分段来源") {
             Text("按 \(plan.localDate) 的训练计划（\(sessionName(plan.kind))）分段 · 匹配度 \(percent(plan.explainedFraction))")
-              .font(.caption).foregroundStyle(RAITheme.secondary)
-            if !series.segmentNote.isEmpty { Text(series.segmentNote).font(.caption).foregroundStyle(RAITheme.secondary) }
-          }.font(.caption).tint(RAITheme.blue)
+              .font(.caption).foregroundStyle(RAIColors.secondary)
+            if !series.segmentNote.isEmpty { Text(series.segmentNote).font(.caption).foregroundStyle(RAIColors.secondary) }
+          }.font(.caption).tint(RAIColors.graphite)
         } else if !series.segmentNote.isEmpty {
-          Text(series.segmentNote).font(.caption).foregroundStyle(RAITheme.secondary)
+          Text(series.segmentNote).font(.caption).foregroundStyle(RAIColors.secondary)
         }
-      }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.segments")
+      }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.segments")
     } else {
       splitPanel(series)
     }
@@ -612,70 +623,73 @@ struct WorkoutDetail: View {
     let maxPace = max(splits.map(\.averagePaceSPerKm).max() ?? 1, 1)
     return VStack(alignment: .leading, spacing: 4) {
       HStack {
-        Text("每公里").font(.headline)
-        Spacer(); Text("\(splits.count) 段").font(.caption).foregroundStyle(RAITheme.secondary)
+        Text("每公里").font(.headline).foregroundStyle(RAIColors.primary)
+        Spacer(); Text("\(splits.count) 段").font(.caption).foregroundStyle(RAIColors.secondary)
       }
       if let note = series?.segmentNote, !note.isEmpty {
-        Text(note).font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(note).font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       }
       if splits.isEmpty {
         Text("暂无分段：需要完整的配速和距离数据。")
-          .font(.footnote).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+          .font(.footnote).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       } else {
         ForEach(splits) { split in
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-              Text(split.distanceM < 999.5 ? "尾段" : "\(split.index) km").font(.subheadline.weight(.semibold)).frame(width: 52, alignment: .leading)
+              Text(split.distanceM < 999.5 ? "尾段" : "\(split.index) km").font(.subheadline.weight(.semibold))
+                .foregroundStyle(RAIColors.primary).frame(width: 52, alignment: .leading)
               GeometryReader { g in
-                Capsule().fill(RAITheme.primary.opacity(0.10)).frame(height: 6).overlay(alignment: .leading) {
-                  Capsule().fill(RAITheme.orange).frame(width: max(4, g.size.width * min(1, split.averagePaceSPerKm / maxPace)), height: 6)
+                Capsule().fill(RAIChartStyle.track).frame(height: 6).overlay(alignment: .leading) {
+                  Capsule().fill(RAIChartStyle.seriesGraphite).frame(width: max(4, g.size.width * min(1, split.averagePaceSPerKm / maxPace)), height: 6)
                 }
               }.frame(height: 6)
               Text(paceValue(split.averagePaceSPerKm)).font(.caption.weight(.bold).monospacedDigit())
-              Text(value(split.averageHeartRateBpm, digits: 0, unit: "bpm")).font(.caption.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+                .foregroundStyle(RAIColors.primary)
+              Text(value(split.averageHeartRateBpm, digits: 0, unit: "bpm")).font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
             }
             if let grade = split.grade?.gradePercent {
-              Text("坡度 \(num(grade, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+              Text("坡度 \(num(grade, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
             }
-          }.padding(.vertical, 7).overlay(alignment: .bottom) { Rectangle().fill(RAITheme.primary.opacity(0.08)).frame(height: 1) }
+          }.padding(.vertical, 7).overlay(alignment: .bottom) { Rectangle().fill(RAIColors.divider).frame(height: 1) }
         }
       }
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.splits")
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.splits")
   }
 
   private func dynamicsPanel(_ dynamics: RunningDynamics) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text("跑姿").font(.headline)
+        Text("跑姿").font(.headline).foregroundStyle(RAIColors.primary)
         Spacer()
       }
       Text("对比前后半程在相同配速下的跑姿变化，数据来自手表估计。")
-        .font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+        .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       if !dynamics.analysable {
         Text(dynamics.note.isEmpty ? "这次跑步没有跑姿数据" : dynamics.note)
-          .font(.footnote).foregroundStyle(RAITheme.secondary)
+          .font(.footnote).foregroundStyle(RAIColors.secondary)
       } else {
         LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
           ForEach(dynamics.metrics) { metric in
             VStack(alignment: .leading, spacing: 2) {
-              Text(metric.label).font(.caption).foregroundStyle(RAITheme.secondary)
+              Text(metric.label).font(.caption).foregroundStyle(RAIColors.secondary)
               Text(dynamicsAverage(metric)).font(.subheadline.weight(.semibold)).monospacedDigit()
-              Text(dynamicsDrift(metric)).font(.caption2).foregroundStyle(RAITheme.secondary)
-              Text("覆盖 \(percent(metric.coverage))").font(.caption2).foregroundStyle(RAITheme.secondary)
+                .foregroundStyle(RAIColors.primary)
+              Text(dynamicsDrift(metric)).font(.caption2).foregroundStyle(RAIColors.secondary)
+              Text("覆盖 \(percent(metric.coverage))").font(.caption2).foregroundStyle(RAIColors.secondary)
               if !metric.reasonCodes.isEmpty {
                 Text(metric.reasonCodes.map(dynamicsReason).joined(separator: "；"))
-                  .font(.caption2).foregroundStyle(RAITheme.amber).fixedSize(horizontal: false, vertical: true)
+                  .font(.caption2).foregroundStyle(RAIColors.graphite).fixedSize(horizontal: false, vertical: true)
               }
             }
           }
         }
         ForEach(dynamics.flags) { flag in
           Text(flag.detail)
-            .font(.caption).foregroundStyle(RAITheme.amber).fixedSize(horizontal: false, vertical: true)
+            .font(.caption).foregroundStyle(RAIColors.primary).fixedSize(horizontal: false, vertical: true)
         }
-        if !dynamics.note.isEmpty { Text(dynamics.note).font(.caption2).foregroundStyle(RAITheme.secondary) }
+        if !dynamics.note.isEmpty { Text(dynamics.note).font(.caption2).foregroundStyle(RAIColors.secondary) }
       }
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.dynamics")
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.dynamics")
   }
 
   private func dynamicsAverage(_ metric: RunningDynamicsMetric) -> String {
@@ -693,15 +707,15 @@ struct WorkoutDetail: View {
     let failed = detail.workout.analysisStatus == "failed"
     return VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text("数据质量").font(.headline)
+        Text("数据质量").font(.headline).foregroundStyle(RAIColors.primary)
         Spacer()
-        if failed { RAITag(text: "分析失败", color: RAITheme.amber) }
-        else if pending { RAITag(text: "分析中", color: RAITheme.blue) }
-        else if developerOptions { Text(detail.workout.modelVersion).font(.caption2).foregroundStyle(RAITheme.secondary) }
+        if failed { RAITag(text: "分析失败", tone: .attention, icon: "exclamationmark.triangle") }
+        else if pending { RAITag(text: "分析中", tone: .neutral) }
+        else if developerOptions { Text(detail.workout.modelVersion).font(.caption2).foregroundStyle(RAIColors.secondary) }
       }
       if pending {
         Text(failed ? "本次分析未能完成，跑步记录已保存。" : "分析完成后显示。")
-          .font(.footnote).foregroundStyle(RAITheme.secondary)
+          .font(.footnote).foregroundStyle(RAIColors.secondary)
       } else {
         HStack(spacing: 8) {
           qualityTile("心率覆盖", percent(detail.workout.heartRateCoverage))
@@ -715,20 +729,20 @@ struct WorkoutDetail: View {
         }
         if !detail.workout.missingReasons.isEmpty {
           Text("部分数据缺失，以上结果的可信度会降低。")
-            .font(.footnote).foregroundStyle(RAITheme.amber)
+            .font(.footnote).foregroundStyle(RAIColors.graphite)
         }
         if developerOptions {
           Text((detail.workout.missingReasons + detail.workout.explanationCodes).joined(separator: " · "))
-            .font(.caption2).foregroundStyle(RAITheme.secondary)
+            .font(.caption2).foregroundStyle(RAIColors.secondary)
         }
       }
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.quality")
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.quality")
   }
 
   private func overridePanel(_ override: WorkoutOverride) -> some View {
     VStack(alignment: .leading, spacing: 7) {
       HStack {
-        Text("手动标注").font(.headline)
+        Text("手动标注").font(.headline).foregroundStyle(RAIColors.primary)
         Spacer()
       }
       if let value = override.eligibilityOverride { Text("纳入状态：\(value)") }
@@ -738,44 +752,43 @@ struct WorkoutDetail: View {
       if let rpe = override.rpe { Text("训练感受：自感用力 \(Int(rpe))") }
       if !override.conditionTags.isEmpty { Text("状态标签：\(override.conditionTags.joined(separator: "、"))") }
       if let note = override.note, !note.isEmpty { Text(note) }
-    }.font(.footnote).foregroundStyle(RAITheme.secondary)
-      .padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.override")
+    }.font(.footnote).foregroundStyle(RAIColors.secondary)
+      .padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.override")
   }
 
-  private func summaryMetric(_ title: String, _ value: String, accent: Color = RAITheme.primary) -> some View {
+  private func summaryMetric(_ title: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(accent).fixedSize(horizontal: false, vertical: true)
-      Text(title).font(.caption2).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(RAIColors.primary).fixedSize(horizontal: false, vertical: true)
+      Text(title).font(.caption2).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
   private func qualityTile(_ title: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(value).font(.subheadline.weight(.semibold).monospacedDigit())
-      Text(title).font(.caption2).foregroundStyle(RAITheme.secondary)
+      Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(RAIColors.primary)
+      Text(title).font(.caption2).foregroundStyle(RAIColors.secondary)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
   private func captionMetric(_ title: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(title).font(.caption2).foregroundStyle(RAITheme.secondary)
-      Text(value).font(.caption.weight(.semibold).monospacedDigit())
+      Text(title).font(.caption2).foregroundStyle(RAIColors.secondary)
+      Text(value).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(RAIColors.primary)
     }
   }
   private func segmentMetric(_ title: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text(title).font(.caption2).foregroundStyle(RAITheme.secondary)
-      Text(value).font(.subheadline.weight(.semibold).monospacedDigit())
+      Text(title).font(.caption2).foregroundStyle(RAIColors.secondary)
+      Text(value).font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(RAIColors.primary)
     }
   }
   private func badge(_ text: String) -> some View {
-    Text(text).font(.caption2.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 3)
-      .background(RAITheme.primary.opacity(0.10), in: Capsule())
+    RAITag(text: text, tone: .neutral)
   }
   private func segmentTint(_ purpose: String) -> Color {
     switch purpose {
-    case "warmup": RAITheme.amber
-    case "work": RAITheme.blue
-    case "recovery", "cooldown": RAITheme.green
-    default: RAITheme.secondary
+    case "work": RAIColors.primary
+    case "warmup": RAIColors.graphite
+    case "recovery", "cooldown": RAIColors.secondary
+    default: RAIColors.secondary
     }
   }
   private func segmentAlert(_ segment: WorkoutSegment) -> String? {
@@ -854,18 +867,18 @@ func loadSourceName(_ source: String) -> String {
 
 enum DetailFreshnessBanner {
   struct Banner {
-    let title: String, detail: String, icon: String, color: Color
+    let title: String, detail: String, icon: String, emphasized: Bool
   }
   static func make(detail: WorkoutDetailResponse, freshness: WorkoutFreshness?) -> Banner? {
     if freshness?.analysisState == "failed" || detail.workout.analysisStatus == "failed" {
-      return Banner(title: "分析失败", detail: "跑步记录已保存，本次分析未能完成。刷新可查看最新状态。", icon: "exclamationmark.circle", color: RAITheme.amber)
+      return Banner(title: "分析失败", detail: "跑步记录已保存，本次分析未能完成。刷新可查看最新状态。", icon: "exclamationmark.circle", emphasized: true)
     }
     if detail.workout.analysisStatus != "published" {
-      return Banner(title: "分析中", detail: "记录已保存，分析完成后会自动补全评分和配速分析，通常需要 1–2 分钟。", icon: "hourglass", color: RAITheme.blue)
+      return Banner(title: "分析中", detail: "记录已保存，分析完成后会自动补全评分和配速分析，通常需要 1–2 分钟。", icon: "hourglass", emphasized: false)
     }
     let missing = (freshness?.series ?? []).filter { $0.state == "not_seen_yet" }.map(\.metric)
     if !missing.isEmpty {
-      return Banner(title: "数据仍在补齐", detail: "这些数据还没从手表传过来：\(missing.map(metricName).joined(separator: "、"))。稍后会自动补上。", icon: "clock.arrow.circlepath", color: RAITheme.blue)
+      return Banner(title: "数据仍在补齐", detail: "这些数据还没从手表传过来：\(missing.map(metricName).joined(separator: "、"))。稍后会自动补上。", icon: "clock.arrow.circlepath", emphasized: false)
     }
     return nil
   }
@@ -899,25 +912,29 @@ struct WorkoutRouteMap: View {
     ZStack(alignment: .bottomTrailing) {
       Map(initialPosition: .region(region), interactionModes: interactive ? .all : []) {
         MapPolyline(coordinates: coordinates)
-          .stroke(RAITheme.orange, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+          .stroke(RAIColors.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         if let first = coordinates.first {
           Annotation("起点", coordinate: first) {
-            Circle().fill(RAITheme.green).frame(width: 12, height: 12).overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 2))
+            Circle().fill(RAIColors.surface).frame(width: 12, height: 12)
+              .overlay(Circle().stroke(RAIColors.primary, lineWidth: 2.5))
           }
         }
         if let last = coordinates.last {
           Annotation("终点", coordinate: last) {
-            Circle().fill(RAITheme.orange).frame(width: 12, height: 12).overlay(Circle().stroke(.black.opacity(0.5), lineWidth: 2))
+            Circle().fill(RAIColors.primary).frame(width: 12, height: 12)
+              .overlay(Circle().stroke(RAIColors.onDark, lineWidth: 2))
           }
         }
         ForEach(route.kilometerMarkers) { marker in
           Annotation("\(marker.kilometer) 公里", coordinate: CLLocationCoordinate2D(latitude: marker.latitude, longitude: marker.longitude)) {
-            Text("\(marker.kilometer)").font(.system(size: 9, weight: .bold)).foregroundStyle(.black)
-              .frame(width: 17, height: 17).background(RAITheme.lemon, in: Circle())
+            Text("\(marker.kilometer)").font(.system(size: 9, weight: .bold)).foregroundStyle(RAIColors.primary)
+              .frame(width: 17, height: 17)
+              .background(RAIColors.surface, in: Circle())
+              .overlay(Circle().stroke(RAIColors.glassInteractiveEdge, lineWidth: 1))
           }
         }
       }
-      .mapStyle(.standard(elevation: .flat))
+      .mapStyle(.standard(elevation: .flat, emphasis: .muted))
       .mapControlVisibility(.hidden)
       .allowsHitTesting(interactive)
       if !interactive {
@@ -928,13 +945,14 @@ struct WorkoutRouteMap: View {
       if interactive {
         Button { interactive = false } label: {
           Label("锁定", systemImage: "lock.fill").font(.caption.weight(.semibold))
-            .padding(.horizontal, 10).padding(.vertical, 7).foregroundStyle(RAITheme.primary).background(RAITheme.surface, in: Capsule())
+            .padding(.horizontal, 10).padding(.vertical, 7).foregroundStyle(RAIColors.primary)
+            .raiInteractiveGlass(in: Capsule())
         }.padding(8).accessibilityLabel("锁定地图，恢复上下滑动翻页")
       }
     }
     .frame(height: 230)
-    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(RAITheme.primary.opacity(0.18), lineWidth: 1))
+    .clipShape(RoundedRectangle(cornerRadius: RAIRadius.tile, style: .continuous))
+    .overlay(RoundedRectangle(cornerRadius: RAIRadius.tile, style: .continuous).stroke(RAIColors.glassInteractiveEdge, lineWidth: 0.75))
     .accessibilityValue("公里标记：\(route.kilometerMarkers.map { "\($0.kilometer) 公里" }.joined(separator: "、"))")
   }
 }
@@ -951,13 +969,7 @@ struct WorkoutSeriesChart: View {
   @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 180
 
   private var accent: Color {
-    switch metric {
-    case .pace: RAITheme.blue
-    case .heartRate: RAITheme.orange
-    case .power: RAITheme.amber
-    case .elevation: RAITheme.green
-    default: RAITheme.blue
-    }
+    RAIChartStyle.seriesGraphite
   }
   private var selectedPoint: WorkoutMetricPoint? {
     guard let selected else { return nil }
@@ -969,20 +981,20 @@ struct WorkoutSeriesChart: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack {
-        Text(metric.title).font(.headline)
+        Text(metric.title).font(.headline).foregroundStyle(RAIColors.primary)
         Spacer()
-        Text(metric == .elevation ? metric.unit : "平均 \(display(average))").font(.caption).foregroundStyle(accent)
+        Text(metric == .elevation ? metric.unit : "平均 \(display(average))").font(.caption).foregroundStyle(RAIColors.graphite)
       }
       if !series.points.isEmpty {
         HStack {
           Text("\(metric == .pace ? "最快" : "最低") \(display(minimum))")
           Spacer(minLength: 8)
           Text("\(metric == .pace ? "最慢" : "最高") \(display(maximum))")
-        }.font(.caption.monospacedDigit()).foregroundStyle(RAITheme.secondary)
+        }.font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       }
       if series.points.isEmpty {
         Text(average == nil ? emptyNote : "只有平均值，没有变化曲线。")
-          .font(.footnote).foregroundStyle(RAITheme.secondary)
+          .font(.footnote).foregroundStyle(RAIColors.secondary)
           .frame(maxWidth: .infinity, minHeight: 64).fixedSize(horizontal: false, vertical: true)
       } else {
         Chart {
@@ -994,16 +1006,16 @@ struct WorkoutSeriesChart: View {
             }
           }
           if let selectedPoint {
-            RuleMark(x: .value("分钟", selectedPoint.minutes)).foregroundStyle(RAITheme.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
-            PointMark(x: .value("分钟", selectedPoint.minutes), y: .value(metric.title, selectedPoint.value)).foregroundStyle(RAITheme.primary).symbolSize(38)
+            RuleMark(x: .value("分钟", selectedPoint.minutes)).foregroundStyle(RAIChartStyle.seriesSecondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
+            PointMark(x: .value("分钟", selectedPoint.minutes), y: .value(metric.title, selectedPoint.value)).foregroundStyle(RAIColors.primary).symbolSize(38)
           }
         }
         .chartXScale(domain: 0...max(1.0 / 60, durationSeconds.isFinite ? durationSeconds / 60 : 0, series.points.last?.minutes ?? 0))
         .chartYScale(domain: .automatic(includesZero: false, reversed: metric == .pace))
-        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisValueLabel().foregroundStyle(RAITheme.secondary); AxisGridLine().foregroundStyle(RAITheme.primary.opacity(0.08)) } }
+        .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { AxisValueLabel().foregroundStyle(RAIColors.secondary); AxisGridLine().foregroundStyle(RAIChartStyle.gridLine) } }
         .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { axis in
-          AxisValueLabel { if let v = axis.as(Double.self) { Text(display(v)).foregroundStyle(RAITheme.secondary) } }
-          AxisGridLine().foregroundStyle(RAITheme.primary.opacity(0.08))
+          AxisValueLabel { if let v = axis.as(Double.self) { Text(display(v)).foregroundStyle(RAIColors.secondary) } }
+          AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
         } }
         .chartXAxisLabel("min").chartYAxisLabel(metric == .pace ? "min/km" : metric.unit)
         .frame(height: height)
@@ -1023,10 +1035,14 @@ struct WorkoutSeriesChart: View {
         .accessibilityAdjustableAction { direction in adjust(direction) }
       }
       if let selectedPoint {
-        Text("\(num(selectedPoint.minutes, digits: 1)) min · \(display(selectedPoint.value))")
-          .font(.subheadline.monospacedDigit())
+        Label("\(num(selectedPoint.minutes, digits: 1)) min · \(display(selectedPoint.value))", systemImage: "scope")
+          .font(.subheadline.monospacedDigit().weight(.medium))
+          .foregroundStyle(RAIColors.primary)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
+          .raiGlass(.floating, radius: RAIRadius.control)
       }
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
       .accessibilityIdentifier("workout.series.\(metric.rawValue)")
   }
 
@@ -1052,7 +1068,7 @@ struct WorkoutZoneCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
-        Text("\(title) · 有效覆盖 \(percent(coverage))").font(.caption).foregroundStyle(RAITheme.secondary)
+        Text("\(title) · 有效覆盖 \(percent(coverage))").font(.caption).foregroundStyle(RAIColors.secondary)
         Spacer()
       }
       ForEach(exposure) { zone in
@@ -1076,12 +1092,12 @@ struct WorkoutPaceZoneCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(zones.paceZoneStatus == "available" ? "配速区间 · 有效覆盖 \(percent(zones.paceCoverage))" : "配速区间")
-        .font(.caption).foregroundStyle(RAITheme.secondary)
+        .font(.caption).foregroundStyle(RAIColors.secondary)
       if zones.paceZoneStatus == "available" {
         ForEach(zones.paceExposure) { zone in
           let band = zones.paceBand(zone.zone)
           VStack(alignment: .leading, spacing: 4) {
-            Text(label(zone.zone)).font(.caption).foregroundStyle(RAITheme.secondary)
+            Text(label(zone.zone)).font(.caption).foregroundStyle(RAIColors.secondary)
               .fixedSize(horizontal: false, vertical: true)
             WorkoutStatLine(label: band?.isEstimated == true ? "估计" : "",
                             value: band?.canClassify == false ? "—" : "\(ProductFormat.duration(zone.durationSeconds)) · \(percent(zone.fraction))",
@@ -1090,11 +1106,11 @@ struct WorkoutPaceZoneCard: View {
         }
         if let unknown = zones.paceUnknownSeconds, unknown > 0 {
           Text("另有 \(ProductFormat.duration(unknown)) 未分类")
-            .font(.caption2).foregroundStyle(RAITheme.secondary)
+            .font(.caption2).foregroundStyle(RAIColors.secondary)
         }
-        Text(footnote).font(.caption2).foregroundStyle(RAITheme.secondary)
+        Text(footnote).font(.caption2).foregroundStyle(RAIColors.secondary)
       } else {
-        Text(unavailableText).font(.caption2).foregroundStyle(RAITheme.secondary)
+        Text(unavailableText).font(.caption2).foregroundStyle(RAIColors.secondary)
       }
     }.padding(.horizontal, 4).accessibilityIdentifier("workout.zones.pace")
   }
@@ -1149,18 +1165,18 @@ struct WorkoutStatLine: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack {
-        Text(label).font(.caption).foregroundStyle(RAITheme.secondary)
+        Text(label).font(.caption).foregroundStyle(RAIColors.secondary)
         Spacer()
-        Text(value).font(.caption.monospacedDigit())
+        Text(value).font(.caption.monospacedDigit()).foregroundStyle(RAIColors.primary)
       }
       if let fraction {
         GeometryReader { g in
-          Capsule().fill(RAITheme.primary.opacity(0.10)).frame(height: 4).overlay(alignment: .leading) {
-            Capsule().fill(RAITheme.blue).frame(width: g.size.width * min(1, max(0, fraction)), height: 4)
+          Capsule().fill(RAIChartStyle.track).frame(height: 4).overlay(alignment: .leading) {
+            Capsule().fill(RAIChartStyle.seriesGraphite).frame(width: g.size.width * min(1, max(0, fraction)), height: 4)
           }
         }.frame(height: 4)
       }
-      if let note { Text(note).font(.caption2).foregroundStyle(RAITheme.secondary) }
+      if let note { Text(note).font(.caption2).foregroundStyle(RAIColors.secondary) }
     }.padding(.vertical, 2)
   }
 }

@@ -28,51 +28,62 @@ struct HeartRateSettingsView: View {
         heartRateField("静息心率", placeholder: "可留空", value: $resting, id: "hr-settings.resting")
       } header: { Text("心率设置") } footer: {
         Text("填写后固定使用，直到你再次修改。静息心率留空时，自动参考健康数据。保存后从今天起用于计算。")
-      }
+      }.raiFormRow()
       if loading {
-        Section { ProgressView("正在读取设置…") }
+        Section { ProgressView("正在读取设置…") }.raiFormRow()
       } else if loadFailed {
         Section {
           Text("暂时无法读取心率设置，请重试。")
-          Button("重新读取") { Task { await load() } }
-        }
+          Button("重新读取") { Task { await load() } }.buttonStyle(RAIFormButtonStyle())
+        }.raiFormRow()
       }
       if maximumSuggestion != nil || restingSuggestion != nil {
         Section {
           if let value = maximumSuggestion {
             VStack(alignment: .leading, spacing: 8) {
-              Text("最大心率建议 · \(Int(value)) bpm").font(.headline)
+              Text("最大心率建议 · \(Int(value)) bpm").font(.headline).foregroundStyle(RAIColors.primary)
               Text("跑步中观测到更高的连续 30 秒心率中位数，可作为最大心率参考。")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(RAIColors.secondary)
               Button("采用为最大心率") { maximum = String(Int(value)); adoptedMax = value }
+                .buttonStyle(RAIFormButtonStyle())
                 .accessibilityIdentifier("hr-settings.use-observed")
             }
           }
           if let value = restingSuggestion {
             VStack(alignment: .leading, spacing: 8) {
-              Text("静息心率建议 · \(Int(value)) bpm").font(.headline)
+              Text("静息心率建议 · \(Int(value)) bpm").font(.headline).foregroundStyle(RAIColors.primary)
               Text("近期健康数据中有 \(observedRest?["sampleDays"].integer ?? 0) 天静息心率观测，数值较稳定。")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(RAIColors.secondary)
               Button("采用为静息心率") { resting = String(Int(value)); adoptedRest = value }
+                .buttonStyle(RAIFormButtonStyle())
                 .accessibilityIdentifier("hr-settings.use-resting-observed")
             }
           }
         } header: { Text("心率建议") } footer: {
           Text("采用建议只会填入数值，点保存后生效。")
-        }
+        }.raiFormRow()
       }
       Section {
         if !loading && !loadFailed && !supported { Text("服务器暂不支持心率设置，请更新服务器后再保存。") }
-        if let validationMessage { Text(validationMessage).font(.footnote).foregroundStyle(.red) }
-        if let message { Text(message).font(.footnote) }
+        if let validationMessage {
+          Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(RAIColors.primary)
+        }
+        if let message { Text(message).font(.footnote).foregroundStyle(RAIColors.graphite) }
         Button(busy ? "保存中…" : "保存") { save() }
+          .buttonStyle(RAIFormButtonStyle())
           .disabled(!valid || busy || loading || !supported || loadFailed)
           .accessibilityIdentifier("hr-settings.save")
         if model.pendingModelInput != nil {
-          Text("上一次修改正在提交，联网后会自动完成。").font(.footnote).foregroundStyle(.secondary)
+          Text("上一次修改正在提交，联网后会自动完成。").font(.footnote).foregroundStyle(RAIColors.secondary)
         }
-      }
-    }.navigationTitle("静息与最大心率").raiScreen().accessibilityIdentifier("screen.hr-settings")
+      }.raiFormRow()
+    }
+    .scrollContentBackground(.hidden)
+    .listRowSeparatorTint(RAIColors.divider)
+    .tint(RAIColors.graphite)
+    .navigationTitle("静息与最大心率").raiScreen().accessibilityIdentifier("screen.hr-settings")
       .disabled(busy)
       .task { await load() }
   }
@@ -82,7 +93,7 @@ struct HeartRateSettingsView: View {
       HStack {
         TextField(placeholder, text: value).keyboardType(.numberPad).multilineTextAlignment(.trailing)
           .accessibilityLabel(title).accessibilityIdentifier(id)
-        Text("bpm").foregroundStyle(.secondary)
+        Text("bpm").foregroundStyle(RAIColors.secondary)
       }
     }.disabled(loading || loadFailed)
   }

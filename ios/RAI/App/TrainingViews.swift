@@ -20,8 +20,9 @@ struct TrainingView: View {
         if model.data.plan == .null {
           EmptyCard(
             title: "创建你的训练计划",
-            detail: "选择每周可训练的日子即可开始。有比赛时按比赛日期倒排各阶段；没有比赛时根据你的训练情况每周自动安排，每次跑步不少于 30 分钟。")
-          OrangeButton(title: "开始自适应训练", icon: "plus") { create = true }.accessibilityIdentifier(
+            detail: "选择每周可训练的日子即可开始。有比赛时按比赛日期倒排各阶段；没有比赛时根据你的训练情况每周自动安排，每次跑步不少于 30 分钟。",
+            icon: "calendar.badge.plus")
+          RAIPrimaryButton(title: "开始自适应训练", icon: "plus") { create = true }.accessibilityIdentifier(
             "training.create")
         } else if AdaptivePlan(plan: model.data.plan).isAdaptive {
           AdaptivePlanCard(model: model, onEditGoal: { editGoal = true })
@@ -32,39 +33,65 @@ struct TrainingView: View {
               value: ProductFormat.distance(model.data.plan["config"]["goal"].number("distanceM")),
               unit: "公里目标")
             Text("目标日 \(DateOnly.display(model.data.plan["config"]["goal"].string("date"), pattern: "yyyy年M月d日"))").font(.subheadline)
-              .foregroundStyle(RAITheme.secondary)
+              .foregroundStyle(RAIColors.secondary)
             Text("共 \(Int(model.data.plan["config"].number("weeks") ?? 0)) 周").font(.caption)
-              .foregroundStyle(RAITheme.secondary)
+              .foregroundStyle(RAIColors.secondary)
             if model.data.plan.string("generationState") != "succeeded" {
               Label("计划更新中，暂时沿用当前安排", systemImage: "arrow.triangle.2.circlepath").font(.caption)
-                .foregroundStyle(RAITheme.amber)
+                .foregroundStyle(RAIColors.graphite)
             }
             if let code = model.data.generationFailure {
-              Text("计划没有更新成功：\(UserFacingText.generationFailure(code))").font(.caption).foregroundStyle(RAITheme.amber)
+              Text("计划没有更新成功：\(UserFacingText.generationFailure(code))").font(.caption).foregroundStyle(RAIColors.primary)
             }
             Button("改用自适应计划", systemImage: "wand.and.stars") { create = true }
-              .font(.subheadline).accessibilityIdentifier("training.upgrade")
-          }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass()
+              .buttonStyle(RAISecondaryButtonStyle())
+              .accessibilityIdentifier("training.upgrade")
+          }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass(.prominent)
         }
         if model.data.plan != .null {
           ScrollViewReader { proxy in
           ScrollView(.horizontal) {
             HStack(spacing: 8) {
               ForEach(dates, id: \.self) { day in
+                let isSelected = day == selected
+                let isToday = day == model.data.today
                 Button {
                   date = day
                   UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
                   VStack(spacing: 4) {
                     Text(DateOnly.display(day, pattern: "EEE")).font(.caption2)
-                      .foregroundStyle(RAITheme.secondary)
+                      .foregroundStyle(isSelected ? Color.white.opacity(0.75) : RAIColors.secondary)
                     Text(DateOnly.display(day, pattern: "d")).font(.headline).monospacedDigit()
-                    Text(day == model.data.today ? "今天" : DateOnly.display(day, pattern: "M月"))
-                      .font(.caption2)
-                      .foregroundStyle(day == model.data.today ? RAITheme.orange : RAITheme.secondary)
-                  }.frame(minWidth: 44).padding(.vertical, 10).padding(.horizontal, 6).background(
-                    day == selected ? RAITheme.orange.opacity(0.18) : RAITheme.primary.opacity(0.04),
-                    in: RoundedRectangle(cornerRadius: 18))
+                      .foregroundStyle(isSelected ? RAIColors.onDark : RAIColors.primary)
+                    Text(isToday ? "今天" : DateOnly.display(day, pattern: "M月"))
+                      .font(.caption2.weight(isToday ? .semibold : .regular))
+                      .foregroundStyle(isSelected ? RAIColors.onDark : (isToday ? RAIColors.primary : RAIColors.secondary))
+                  }
+                  .frame(minWidth: 44).padding(.vertical, 10).padding(.horizontal, 6)
+                  .background {
+                    let cellShape = RoundedRectangle(cornerRadius: RAIRadius.inner, style: .continuous)
+                    if isSelected {
+                      RAIDarkGlassSurface(shape: cellShape)
+                    } else if isToday {
+                      cellShape
+                        .fill(RAIColors.glassLevel2Top)
+                        .overlay {
+                          cellShape.strokeBorder(
+                            LinearGradient(
+                              colors: [RAIColors.glassHighlightTop, RAIColors.glassEdgeBottom],
+                              startPoint: .topLeading,
+                              endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.8
+                          )
+                        }
+                    } else {
+                      cellShape
+                        .fill(RAIColors.innerFill)
+                        .overlay { cellShape.strokeBorder(RAIColors.divider, lineWidth: 0.5) }
+                    }
+                  }
                 }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("training.date." + day)
                   .id(day)
               }
@@ -82,15 +109,17 @@ struct TrainingView: View {
               .accessibilityIdentifier("session." + String(s.raw.number("slot") ?? -1))
           }
           if model.data.sessions.filter({ $0.date == selected }).isEmpty {
-            Text("这一天没有训练安排").font(.subheadline).foregroundStyle(RAITheme.secondary)
+            Text("这一天没有训练安排").font(.subheadline).foregroundStyle(RAIColors.secondary)
               .frame(maxWidth: .infinity).padding(.vertical, 12)
           }
           HStack {
-            Button("添加训练", systemImage: "plus") { add = true }.accessibilityIdentifier(
-              "training.add")
-            Spacer()
-            Button("重新生成", systemImage: "arrow.clockwise") { Task { await model.recalculate() } }
-              .disabled(model.loading).accessibilityIdentifier("training.recalculate")
+            RAIGlassGroup(spacing: 12) {
+              Button("添加训练", systemImage: "plus") { add = true }.accessibilityIdentifier(
+                "training.add")
+              Spacer()
+              Button("重新生成", systemImage: "arrow.clockwise") { Task { await model.recalculate() } }
+                .disabled(model.loading).accessibilityIdentifier("training.recalculate")
+            }
           }.buttonStyle(RAISecondaryButtonStyle())
           if !model.execution.string("executionID").isEmpty {
             NavigationLink {
@@ -106,11 +135,11 @@ struct TrainingView: View {
               ForEach(notes, id: \.self) { note in
                 Label(note, systemImage: "circle.fill").labelStyle(BulletLabelStyle())
               }
-            }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+            }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
           }
         }
         if let error = model.error { RAINotice(text: error) }
-      }.padding(18)
+      }.padding(RAISpacing.pageHorizontal)
     }.navigationTitle("训练").raiScreen().refreshable { await model.refresh() }
       // Plans are generated by the Worker after a create, a goal change, an
       // override or a new day. Poll briefly so the new version replaces the
@@ -127,10 +156,10 @@ struct TrainingView: View {
           await model.refresh()
         }
       }
-      .sheet(isPresented: $create) { CreatePlanView(model: model) }
-      .sheet(isPresented: $editGoal) { CreatePlanView(model: model, editing: true) }
+      .sheet(isPresented: $create) { CreatePlanView(model: model).raiSheet() }
+      .sheet(isPresented: $editGoal) { CreatePlanView(model: model, editing: true).raiSheet() }
       .sheet(isPresented: $add) {
-        SessionEditor(model: model, session: nil, operation: "add", effective: model.data.effective)
+        SessionEditor(model: model, session: nil, operation: "add", effective: model.data.effective).raiSheet()
       }.navigationDestination(item: $selectedSession) { session in
         SessionDetail(model: model, session: session, effective: model.data.effective).modifier(
           RAIDetailTransition(id: session.id, namespace: transition))
@@ -151,48 +180,52 @@ struct AdaptivePlanCard: View {
         Text(
           "比赛日 \(DateOnly.display(goal.date, pattern: "yyyy年M月d日")) · "
             + (goal.daysToRace > 0 ? "还有 \(goal.daysToRace) 天" : goal.daysToRace == 0 ? "就是今天" : "已结束")
-        ).font(.subheadline).foregroundStyle(RAITheme.secondary)
+        ).font(.subheadline).foregroundStyle(RAIColors.secondary)
         Text("当前阶段：" + AdaptivePlanText.phase(goal.phase)).font(.subheadline.weight(.semibold))
+          .foregroundStyle(RAIColors.primary)
           .accessibilityIdentifier("training.phase")
         if let target = goal.targetTimeS {
           Text(
             "目标 \(AdaptivePlanText.clock(target))"
               + (goal.predictedTimeS.map { " · 当前预测 " + AdaptivePlanText.clock($0) } ?? "")
-          ).font(.subheadline).monospacedDigit()
+          ).font(.subheadline).monospacedDigit().foregroundStyle(RAIColors.primary)
         } else if let predicted = goal.predictedTimeS {
           Text("当前预测 " + AdaptivePlanText.clock(predicted)).font(.subheadline).monospacedDigit()
+            .foregroundStyle(RAIColors.primary)
         }
         let assessment = AdaptivePlanText.assessment(goal.assessment)
         if !assessment.isEmpty {
-          Text(assessment).font(.caption).foregroundStyle(goal.assessment == "out_of_reach" ? RAITheme.amber : RAITheme.secondary)
+          Text(assessment).font(.caption)
+            .foregroundStyle(goal.assessment == "out_of_reach" ? RAIColors.primary : RAIColors.secondary)
+            .fontWeight(goal.assessment == "out_of_reach" ? .medium : .regular)
         }
         if let pace = goal.racePace {
-          Text("比赛配速课 \(ProductFormat.duration(pace))/公里").font(.caption).foregroundStyle(RAITheme.secondary)
+          Text("比赛配速课 \(ProductFormat.duration(pace))/公里").font(.caption).foregroundStyle(RAIColors.secondary)
         }
       } else {
         CardHeading(title: "自适应训练", icon: "figure.run")
         Text("没有设置比赛目标，根据你最近的训练情况每周自动安排。").font(.subheadline)
-          .foregroundStyle(RAITheme.secondary)
+          .foregroundStyle(RAIColors.secondary)
         if let goal = plan.goal, goal.completed {
-          Text("目标比赛已结束，已回到日常训练。").font(.caption).foregroundStyle(RAITheme.secondary)
+          Text("目标比赛已结束，已回到日常训练。").font(.caption).foregroundStyle(RAIColors.secondary)
         }
       }
       if let week = plan.current {
-        Divider()
+        Divider().overlay(RAIColors.divider)
         HStack {
-          Text("本周 · " + AdaptivePlanText.state(week.state)).font(.headline)
+          Text("本周 · " + AdaptivePlanText.state(week.state)).font(.headline).foregroundStyle(RAIColors.primary)
             .accessibilityIdentifier("training.week")
           Spacer()
           Text("\(week.actualMinutes ?? 0) / \(week.plannedMinutes) 分钟").font(.subheadline).monospacedDigit()
-            .foregroundStyle(RAITheme.secondary)
+            .foregroundStyle(RAIColors.secondary)
         }
-        ProgressView(value: week.progress).tint(RAITheme.orange)
+        ProgressView(value: week.progress).tint(RAIColors.graphite)
         let detail = AdaptivePlanText.stateDetail(week.state)
-        if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(RAITheme.secondary) }
+        if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(RAIColors.secondary) }
       }
       if let next = plan.next {
         Text("下周预览：\(AdaptivePlanText.state(next.state)) · 约 \(next.plannedMinutes) 分钟")
-          .font(.caption).foregroundStyle(RAITheme.secondary)
+          .font(.caption).foregroundStyle(RAIColors.secondary)
       }
       if plan.isRace {
         let phases = phaseRuns
@@ -200,10 +233,10 @@ struct AdaptivePlanCard: View {
           ScrollView(.horizontal) {
             HStack(spacing: 6) {
               ForEach(Array(phases.enumerated()), id: \.offset) { i, run in
-                Text("\(AdaptivePlanText.phase(run.phase)) \(run.weeks)周")
-                  .font(.caption2.weight(i == 0 ? .semibold : .regular))
-                  .padding(.horizontal, 8).padding(.vertical, 4)
-                  .background(i == 0 ? RAITheme.orange.opacity(0.18) : RAITheme.primary.opacity(0.06), in: Capsule())
+                RAITag(
+                  text: "\(AdaptivePlanText.phase(run.phase)) \(run.weeks)周",
+                  tone: i == 0 ? .emphasis : .neutral
+                )
               }
             }
           }.scrollIndicators(.hidden)
@@ -211,15 +244,15 @@ struct AdaptivePlanCard: View {
       }
       if model.data.plan.string("generationState") != "succeeded" {
         Label("计划更新中，暂时沿用当前安排", systemImage: "arrow.triangle.2.circlepath").font(.caption)
-          .foregroundStyle(RAITheme.amber)
+          .foregroundStyle(RAIColors.graphite)
       }
       if let code = model.data.generationFailure {
-        Text("计划没有更新成功：\(UserFacingText.generationFailure(code))").font(.caption).foregroundStyle(RAITheme.amber)
+        Text("计划没有更新成功：\(UserFacingText.generationFailure(code))").font(.caption).foregroundStyle(RAIColors.primary)
       }
       Button(plan.hasConfiguredGoal ? "修改目标与训练日" : "设置比赛目标", systemImage: "slider.horizontal.3") {
         onEditGoal()
-      }.font(.subheadline).accessibilityIdentifier("training.editGoal")
-    }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass()
+      }.buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("training.editGoal")
+    }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass(.prominent)
   }
   /// Consecutive weeks of the same phase from this week on.
   var phaseRuns: [(phase: String, weeks: Int)] {
@@ -237,8 +270,8 @@ struct AdaptivePlanCard: View {
 struct BulletLabelStyle: LabelStyle {
   func makeBody(configuration: Configuration) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
-      configuration.icon.font(.system(size: 5)).foregroundStyle(RAITheme.secondary)
-      configuration.title.font(.footnote).foregroundStyle(RAITheme.secondary)
+      configuration.icon.font(.system(size: 5)).foregroundStyle(RAIColors.secondary)
+      configuration.title.font(.footnote).foregroundStyle(RAIColors.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -259,35 +292,51 @@ struct SessionCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text(DateOnly.display(session.date)).font(.caption).foregroundStyle(RAITheme.secondary)
+        Text(DateOnly.display(session.date)).font(.caption).foregroundStyle(RAIColors.secondary)
         Spacer()
         if let outcome = AdaptivePlanText.outcome(session.outcome) {
-          Text(outcome).font(.caption2.weight(.semibold))
-            .foregroundStyle(session.outcome == "missed" ? RAITheme.amber : RAITheme.secondary)
+          RAITag(text: outcome, tone: session.outcome == "missed" ? .emphasis : .neutral)
         }
         if session.modified {
-          Text("已调整").font(.caption2.weight(.semibold)).foregroundStyle(RAITheme.amber)
+          RAITag(text: "已调整", tone: .emphasis)
         } else if session.adapted {
-          Text("自动调整").font(.caption2.weight(.semibold)).foregroundStyle(RAITheme.amber)
+          RAITag(text: "自动调整", tone: .neutral)
         }
       }
-      Text(session.title).font(.title2.bold())
-      Text(prescription(session)).font(.subheadline).monospacedDigit()
+      HStack(spacing: 8) {
+        Image(systemName: sessionTypeIcon(session.type))
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(RAIColors.graphite)
+        Text(session.title).font(.title2.bold()).foregroundStyle(RAIColors.primary)
+      }
+      Text(prescription(session)).font(.subheadline).monospacedDigit().foregroundStyle(RAIColors.primary)
       let purpose = AdaptivePlanText.purpose(session.purpose)
       if !purpose.isEmpty {
-        Text("目的：" + purpose).font(.caption).foregroundStyle(RAITheme.secondary)
+        Text("目的：" + purpose).font(.caption).foregroundStyle(RAIColors.secondary)
       }
       HStack {
         Text("自感用力 \(Int(session.raw.number("effort") ?? 0))")
         Spacer()
         Text(statusText(session.raw.string("status")))
-      }.font(.caption).foregroundStyle(RAITheme.secondary)
-    }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass().foregroundStyle(RAITheme.primary)
+      }.font(.caption).foregroundStyle(RAIColors.secondary)
+    }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass().foregroundStyle(RAIColors.primary)
   }
 }
 func statusText(_ status: String) -> String {
   ["scheduled": "已安排", "planned": "已计划", "started": "进行中", "completed": "已完成", "skipped": "已跳过", "cancelled": "已取消"][
     status] ?? "状态未知"
+}
+func sessionTypeIcon(_ type: String) -> String {
+  switch type {
+  case "REST": return "bed.double.fill"
+  case "RECOVERY": return "figure.walk"
+  case "EASY": return "figure.run"
+  case "LONG": return "figure.run.circle"
+  case "TEMPO": return "speedometer"
+  case "INTERVAL": return "bolt.horizontal.fill"
+  case "RACE": return "flag.checkered"
+  default: return "figure.run"
+  }
 }
 func reasonText(_ reason: String) -> String {
   if reason.hasSuffix("_override_incompatible_with_session_structure/v1") {
@@ -377,69 +426,75 @@ struct SessionDetail: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
         VStack(alignment: .leading, spacing: 12) {
-          Text(DateOnly.display(current.date)).font(.subheadline)
+          Text(DateOnly.display(current.date)).font(.subheadline).foregroundStyle(RAIColors.secondary)
           Text(current.title).font(.system(.largeTitle, design: .rounded, weight: .bold))
-          Text(prescription(current)).font(.title2).monospacedDigit()
+            .foregroundStyle(RAIColors.primary)
+          Text(prescription(current)).font(.title2).monospacedDigit().foregroundStyle(RAIColors.primary)
           Text("自感用力 \(Int(current.raw.number("effort") ?? 0))").font(.subheadline)
+            .foregroundStyle(RAIColors.graphite)
           let purpose = AdaptivePlanText.purpose(current.purpose)
-          if !purpose.isEmpty { Text("目的：" + purpose).font(.subheadline) }
+          if !purpose.isEmpty { Text("目的：" + purpose).font(.subheadline).foregroundStyle(RAIColors.secondary) }
           if current.modified {
-            Text("已手动调整").font(.caption).foregroundStyle(RAITheme.amber)
+            RAITag(text: "已手动调整", tone: .emphasis)
           }
           if let note = adaptationText(current) {
-            Text(note).font(.caption).foregroundStyle(RAITheme.amber).accessibilityIdentifier("session.adapted")
+            Text(note).font(.caption).foregroundStyle(RAIColors.graphite).accessibilityIdentifier("session.adapted")
           }
-        }.padding(24).frame(maxWidth: .infinity, minHeight: 215, alignment: .leading).background {
-          HeroScene().clipShape(RoundedRectangle(cornerRadius: 28))
-        }.raiGlass()
+        }.padding(24).frame(maxWidth: .infinity, minHeight: 215, alignment: .leading)
+          .raiGlass(.prominent, radius: RAIRadius.sheetHero)
         if current.runnable {
-          OrangeButton(title: "开始训练", icon: "play.fill") {
+          RAIPrimaryButton(title: "开始训练", icon: "play.fill") {
             Task {
               if await model.start(current, effective: model.data.effective) { execution = true }
             }
           }.disabled(model.loading).accessibilityIdentifier("session.start")
         }
-        if typeSize.isAccessibilitySize {
-          VStack(spacing: 10) { actions }
-        } else {
-          HStack(spacing: 10) { actions }
+        RAIGlassGroup(spacing: 10) {
+          if typeSize.isAccessibilitySize {
+            VStack(spacing: 10) { actions }
+          } else {
+            HStack(spacing: 10) { actions }
+          }
         }
         VStack(alignment: .leading, spacing: 12) {
           CardHeading(title: "训练内容", icon: "list.bullet")
           if let hr = current.raw.number("targetHR") {
-            Text("目标心率 \(ProductFormat.decimal(hr)) 次/分")
+            Text("目标心率 \(ProductFormat.decimal(hr)) 次/分").foregroundStyle(RAIColors.primary)
           }
           if let pace = current.raw.number("paceSPerKM") {
-            Text("目标配速 \(ProductFormat.duration(pace))/公里")
+            Text("目标配速 \(ProductFormat.duration(pace))/公里").foregroundStyle(RAIColors.primary)
           }
           ForEach(Array(current.raw["steps"].list.enumerated()), id: \.offset) { _, step in
             HStack(alignment: .firstTextBaseline) {
               Text(stepTitle(step.string("kind"))).font(.subheadline.weight(.semibold))
+                .foregroundStyle(RAIColors.primary)
               Spacer(minLength: 8)
               Text("\(ProductFormat.duration(step.number("durationS"))) · 自感用力 \(Int(step.number("effort") ?? 0))")
-                .font(.subheadline).monospacedDigit().foregroundStyle(RAITheme.secondary)
+                .font(.subheadline).monospacedDigit().foregroundStyle(RAIColors.secondary)
             }
             if let repeats = step.number("repeats"), repeats > 0 {
               Text(
                 "重复 \(Int(repeats)) 次 · 每次恢复 \(ProductFormat.duration(step.number("recoveryS")))"
-              ).font(.caption).foregroundStyle(RAITheme.secondary)
+              ).font(.caption).foregroundStyle(RAIColors.secondary)
             }
           }
           if current.raw["steps"].list.isEmpty {
             Text("按上面的距离或时长，以对应的自感用力完成即可。").font(.subheadline).foregroundStyle(
-              RAITheme.secondary)
+              RAIColors.secondary)
           }
-          if !current.raw.string("notes").isEmpty { Text(current.raw.string("notes")) }
+          if !current.raw.string("notes").isEmpty {
+            Text(current.raw.string("notes")).foregroundStyle(RAIColors.primary)
+          }
           let reasons = current.raw["reasonCodes"].list.compactMap(\.text).map(reasonText).filter { !$0.isEmpty }
           if !reasons.isEmpty {
-            Divider()
-            Text("为什么这样安排").font(.caption.weight(.semibold)).foregroundStyle(RAITheme.secondary)
+            Divider().overlay(RAIColors.divider)
+            Text("为什么这样安排").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.secondary)
             ForEach(reasons, id: \.self) {
               Label($0, systemImage: "circle.fill").labelStyle(BulletLabelStyle())
             }
           }
           ForEach(current.raw["conflicts"].list.compactMap(\.text).map(reasonText).filter { !$0.isEmpty }, id: \.self) {
-            Text($0).font(.footnote).foregroundStyle(RAITheme.amber)
+            Text($0).font(.footnote).foregroundStyle(RAIColors.primary)
           }
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
         if !activeOverrides.isEmpty {
@@ -452,7 +507,7 @@ struct SessionDetail: View {
                 HStack {
                   Text(
                     fieldTitle(o.string("path").isEmpty ? o.string("operation") : o.string("path"))
-                  ).font(.subheadline)
+                  ).font(.subheadline).foregroundStyle(RAIColors.primary)
                   Spacer()
                   Button("撤销") {
                     Task {
@@ -461,11 +516,12 @@ struct SessionDetail: View {
                         observed: model.data.effective.string("effectiveVersionID"))
                       await model.loadAudit()
                     }
-                  }.accessibilityIdentifier("session.revoke")
+                  }.font(.subheadline.weight(.medium)).foregroundStyle(RAIColors.primary)
+                    .accessibilityIdentifier("session.revoke")
                 }
               }
             }
-          }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+          }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
         }
         if model.auditLoading { ProgressView().frame(maxWidth: .infinity) }
         if let error = model.auditError { RAINotice(text: error) }
@@ -476,7 +532,7 @@ struct SessionDetail: View {
             "session.auditMore")
         }
         if let error = model.error { RAINotice(text: error) }
-      }.padding(18)
+      }.padding(RAISpacing.pageHorizontal)
     }.navigationTitle("训练详情").navigationBarTitleDisplayMode(.inline).toolbar(
       .visible, for: .navigationBar
     ).raiScreen()
@@ -484,7 +540,8 @@ struct SessionDetail: View {
         item: Binding(get: { editor.map { EditorOperation(id: $0) } }, set: { editor = $0?.id })
       ) { op in
         SessionEditor(
-          model: model, session: current, operation: op.id, effective: model.data.effective)
+          model: model, session: current, operation: op.id, effective: model.data.effective
+        ).raiSheet()
       }
       .navigationDestination(isPresented: $execution) { ExecutionView(model: model) }
       .task(id: model.data.effective.string("effectiveVersionID")) { await model.loadAudit() }
@@ -505,10 +562,12 @@ struct SessionDetail: View {
     Button {
       editor = operation
     } label: {
-      Label(title, systemImage: icon).font(.subheadline)
+      Label(title, systemImage: icon).font(.subheadline.weight(.medium))
+        .foregroundStyle(RAIColors.primary)
         .frame(maxWidth: .infinity, minHeight: 44)
-        .background(RAITheme.primary.opacity(0.08), in: Capsule()).contentShape(Capsule())
-    }.buttonStyle(.plain).accessibilityIdentifier("session." + operation)
+        .raiInteractiveGlass(in: Capsule())
+        .contentShape(Capsule())
+    }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("session." + operation)
   }
 }
 struct EditorOperation: Identifiable { let id: String }
@@ -529,14 +588,15 @@ struct PendingCommandNotice: View {
           Text("这次修改和最新计划冲突，没有保存。查看最新计划后可以重新修改。")
             .font(.footnote).accessibilityIdentifier("pending.message")
           Button("查看最新计划") { Task { await model.reviewConflict() } }
+            .buttonStyle(RAIFormButtonStyle())
             .disabled(model.loading).accessibilityIdentifier("pending.review")
-        }
+        }.raiFormRow()
       } else {
         // The write is resent by itself (idempotent); nothing to do here.
         Section {
           Label("修改正在提交，联网后会自动完成", systemImage: "arrow.triangle.2.circlepath")
-            .font(.footnote).foregroundStyle(RAITheme.secondary).accessibilityIdentifier("pending.message")
-        }
+            .font(.footnote).foregroundStyle(RAIColors.secondary).accessibilityIdentifier("pending.message")
+        }.raiFormRow()
       }
     }
   }
@@ -637,7 +697,7 @@ struct SessionEditor: View {
         Group {
           Section {
             Text(operation == "add" ? "新增的训练会加入当前计划。" : "只改你选的这一项，其余内容仍随计划自动调整。").font(.footnote)
-          }
+          }.raiFormRow()
           if operation == "edit" {
             Section {
               Picker("修改项", selection: $field) {
@@ -654,15 +714,15 @@ struct SessionEditor: View {
                     .accessibilityIdentifier("edit.value")
                 }
                 if !SessionFieldFormat.hint(field).isEmpty {
-                  Text("单位：" + SessionFieldFormat.hint(field)).font(.caption).foregroundStyle(RAITheme.secondary)
+                  Text("单位：" + SessionFieldFormat.hint(field)).font(.caption).foregroundStyle(RAIColors.secondary)
                 }
               }
-              if ["targetHR", "paceSPerKM"].contains(field) { Text("留空表示不设这项目标").font(.caption).foregroundStyle(RAITheme.secondary) }
+              if ["targetHR", "paceSPerKM"].contains(field) { Text("留空表示不设这项目标").font(.caption).foregroundStyle(RAIColors.secondary) }
               if field == "durationS", let s = SessionFieldFormat.stored(field, value), s > 0, s < 1800 {
                 Text("自动安排的跑步课不少于 30 分钟；你仍可以保存更短的时长。").font(.caption)
-                  .foregroundStyle(RAITheme.amber).accessibilityIdentifier("edit.shortWarning")
+                  .foregroundStyle(RAIColors.graphite).accessibilityIdentifier("edit.shortWarning")
               }
-            }
+            }.raiFormRow()
           }
           if operation == "move" || operation == "add" {
             Section {
@@ -679,10 +739,10 @@ struct SessionEditor: View {
                   }.accessibilityIdentifier("edit.nextDay")
                 }.buttonStyle(.borderless)
               }
-            }
+            }.raiFormRow()
           }
           if operation == "skip" {
-            Section { Text("这次训练会保留在计划里，并标记为已跳过。").foregroundStyle(RAITheme.amber) }
+            Section { Text("这次训练会保留在计划里，并标记为已跳过。").foregroundStyle(RAIColors.primary) }.raiFormRow()
           }
           if operation == "add" {
             Section {
@@ -700,13 +760,16 @@ struct SessionEditor: View {
               Text("训练内容")
             } footer: {
               Text("距离和时长至少填一项。")
-            }
+            }.raiFormRow()
           }
         }.disabled(model.loading || model.pending != nil)
         if let error = validation ?? model.error {
           Section {
-            Text(error).foregroundStyle(RAITheme.amber).accessibilityIdentifier("edit.error")
-          }
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(RAIColors.primary)
+              .accessibilityIdentifier("edit.error")
+          }.raiFormRow()
         }
         if model.conflict {
           Section("训练计划已更新") {
@@ -717,8 +780,8 @@ struct SessionEditor: View {
                 observed = model.data.effective.string("effectiveVersionID")
                 reviewed = true
               }
-            }.accessibilityIdentifier("edit.review")
-          }
+            }.buttonStyle(RAIFormButtonStyle()).accessibilityIdentifier("edit.review")
+          }.raiFormRow()
         }
         if reviewed {
           Section("最新计划") {
@@ -726,9 +789,12 @@ struct SessionEditor: View {
               Text(current.title + " · " + prescription(current))
             }
             Text("你填写的内容还在，点「确认」即可提交到最新计划。").font(.footnote)
-          }
+          }.raiFormRow()
         }
-      }.navigationTitle(
+      }.scrollContentBackground(.hidden)
+      .listRowSeparatorTint(RAIColors.divider)
+      .raiScreen()
+      .navigationTitle(
         operation == "add"
           ? "添加训练" : operation == "move" ? "调整日期" : operation == "skip" ? "跳过训练" : "编辑训练"
       )
@@ -740,7 +806,7 @@ struct SessionEditor: View {
             .accessibilityIdentifier("edit.save")
         }
       }
-    }.tint(RAITheme.orange).preferredColorScheme(.light).onAppear {
+    }.tint(RAIColors.graphite).preferredColorScheme(.light).onAppear {
       restorePendingDraft()
     }.onChange(of: field) { _, _ in if model.pending == nil { fillValue() } }
       .onChange(of: model.pending) { old, current in
@@ -924,7 +990,7 @@ struct CreatePlanView: View {
               hasGoal
                 ? "按比赛日期倒排基础、提升、巅峰、减量各阶段；目标成绩会与跑力预测比较，配速课不会超出当前能力。"
                 : "没有比赛时，根据你最近的训练完成情况、负荷和恢复每周自动安排。")
-          }
+          }.raiFormRow()
           Section {
             ForEach(1...7, id: \.self) { day in
               Toggle(
@@ -940,7 +1006,7 @@ struct CreatePlanView: View {
             Text("每周可训练日（至少 2 天）")
           } footer: {
             Text("每次跑步课程不少于 30 分钟。训练量少时会减少次数，而不是缩短单次时长。")
-          }
+          }.raiFormRow()
           Section {
             LabeledContent("每周跑步时长") {
               TextField("可选，分钟", text: $baseline).multilineTextAlignment(.trailing).keyboardType(.numberPad)
@@ -950,10 +1016,12 @@ struct CreatePlanView: View {
             Text("当前基础")
           } footer: {
             Text("不填时按已同步的跑步记录估算；没有记录时从每周 2 次、每次 30 分钟开始。")
-          }
+          }.raiFormRow()
         }.disabled(model.loading || model.pending != nil)
-        if let e = error ?? model.error { RAINotice(text: e) }
-      }.navigationTitle(editing ? "修改训练设置" : "自适应训练").navigationBarTitleDisplayMode(.inline).toolbar {
+        if let e = error ?? model.error { RAINotice(text: e).raiFormRow() }
+      }.scrollContentBackground(.hidden).listRowSeparatorTint(RAIColors.divider)
+      .raiScreen().tint(RAIColors.graphite)
+      .navigationTitle(editing ? "修改训练设置" : "自适应训练").navigationBarTitleDisplayMode(.inline).toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
           Button(editing ? "保存" : "创建") { Task { await save() } }.disabled(model.loading || model.pending != nil)

@@ -10,14 +10,14 @@ struct RootContent: View {
         if ProcessInfo.processInfo.environment["RAI_LOCAL_DEVICE_ACCEPTANCE"] == "1" {
             if let product = model.localAcceptanceProduct {
                 NavigationStack { TrainingView(model: product) }
-                    .tint(RAITheme.orange).preferredColorScheme(.light)
+                    .tint(RAIColors.primary).preferredColorScheme(.light)
                     .safeAreaInset(edge: .top) { Text("本机独立验收").font(.caption).padding(6) }
                     .onChange(of: product.data.plan) { _, _ in model.writeLocalTrainingReport() }
             } else {
                 VStack(spacing: 16) { Text("RAI 本机独立验收").font(.headline); Text(model.status) }
             }
         } else if DailyDeviceDiagnostics.enabled {
-            NavigationStack { SyncView(model: model) }.tint(RAITheme.orange).preferredColorScheme(.light)
+            NavigationStack { SyncView(model: model) }.tint(RAIColors.primary).preferredColorScheme(.light)
         } else {
             ProductTabs(sync: model)
         }

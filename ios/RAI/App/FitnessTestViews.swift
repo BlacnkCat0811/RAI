@@ -41,7 +41,7 @@ struct FieldTestHomeCards: View {
       }
     }
     .sheet(item: $confirming) { ref in
-      NavigationStack { FieldTestConfirmView(model: model, workoutID: ref.id, protocolID: ref.protocolID) }
+      NavigationStack { FieldTestConfirmView(model: model, workoutID: ref.id, protocolID: ref.protocolID) }.raiSheet()
     }
   }
 }
@@ -98,7 +98,7 @@ struct FieldTestCenterView: View {
     }.navigationTitle("能力测试").raiScreen()
       .refreshable { await model.loadFieldTests(protocol: protocolID) }
       .task(id: protocolID) { await model.loadFieldTests(protocol: protocolID) }
-      .sheet(isPresented: $scheduling) { scheduleSheet }
+      .sheet(isPresented: $scheduling) { scheduleSheet.raiSheet() }
       .watchWorkoutPreview($preview)
       .accessibilityIdentifier("screen.fieldTest")
   }
@@ -107,22 +107,22 @@ struct FieldTestCenterView: View {
     VStack(alignment: .leading, spacing: 8) {
       CardHeading(title: FieldTestProtocol.name(protocolID), icon: "stopwatch")
       Text(FieldTestText.intro(protocolID))
-        .font(.subheadline).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
-    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+        .font(.subheadline).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
+    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
   }
 
   private func status(_ g: FieldTestGuide) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       let due = FieldTestText.due(g.due, days: g.daysSinceLast, protocol: protocolID)
-      if !due.isEmpty { Text(due).font(.subheadline.weight(.semibold)) }
+      if !due.isEmpty { Text(due).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary) }
       if g.checks.isEmpty {
-        Label("今天的准备检查没有发现问题", systemImage: "checkmark.circle").font(.caption).foregroundStyle(RAITheme.green)
+        Label("今天的准备检查没有发现问题", systemImage: "checkmark.circle").font(.caption).foregroundStyle(RAIColors.graphite)
       }
       ForEach(g.checks) { c in
-        Label(FieldTestText.check(c.code), systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(RAITheme.amber)
+        Label(FieldTestText.check(c.code), systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(RAIColors.primary)
           .fixedSize(horizontal: false, vertical: true)
       }
-      Text("场地：室外平路、少红绿灯；气温 5–25℃；跑步机记录不计成绩。").font(.caption).foregroundStyle(RAITheme.secondary)
+      Text("场地：室外平路、少红绿灯；气温 5–25℃；跑步机记录不计成绩。").font(.caption).foregroundStyle(RAIColors.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
   }
@@ -130,38 +130,48 @@ struct FieldTestCenterView: View {
   private func pacing(_ g: FieldTestGuide) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       CardHeading(title: "配速建议", icon: "speedometer")
-      Text(FieldTestText.pacingBasis(g.pacing.basis)).font(.caption).foregroundStyle(RAITheme.secondary)
+      Text(FieldTestText.pacingBasis(g.pacing.basis)).font(.caption).foregroundStyle(RAIColors.secondary)
       if g.pacing.targetSpeedMPS != nil {
         if protocolID == FieldTestProtocol.speed6 {
           row("6 分钟目标", FieldTestText.paceRange(g.pacing.targetSpeedRange) + " /km")
           Text("从一开始就按目标配速均匀跑，最后 1 分钟有余力再加速。这是配速带，不是成绩保证。")
-            .font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+            .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
           row("前 5 分钟", FieldTestText.pace(speed: g.pacing.startSpeedMPS) + " /km")
           row("30 分钟目标", FieldTestText.paceRange(g.pacing.targetSpeedRange) + " /km")
           Text("第 5–20 分钟按目标配速，最后 10 分钟有余力再加速。宁可前慢后快，不要前快后崩。这是配速带，不是成绩保证。")
-            .font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+            .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
         }
       } else {
         Text("按“能坚持 \(FieldTestText.minutes(g.protocol.mainSegmentSeconds))的最大均匀努力”完成：吃力但可控。输入一次近期成绩可以得到配速建议。")
-          .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+          .font(.subheadline).foregroundStyle(RAIColors.primary).fixedSize(horizontal: false, vertical: true)
       }
-    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)
   }
 
   private var recentInput: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text("8 周内的一次成绩（只用于这次配速建议，不会保存）").font(.caption).foregroundStyle(RAITheme.secondary)
+      Text("8 周内的一次成绩（只用于这次配速建议，不会保存）").font(.caption).foregroundStyle(RAIColors.secondary)
       Picker("距离", selection: $distance) {
         Text("5K").tag(5_000.0)
         Text("10K").tag(10_000.0)
         Text("半马").tag(21_097.5)
       }.pickerStyle(.segmented)
       HStack {
-        TextField("分", text: $minutes).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
-        Text("分")
-        TextField("秒", text: $seconds).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
-        Text("秒")
+        TextField("分", text: $minutes)
+          .keyboardType(.numberPad)
+          .textFieldStyle(.plain)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 8)
+          .raiInnerSurface(radius: RAIRadius.control)
+        Text("分").foregroundStyle(RAIColors.secondary)
+        TextField("秒", text: $seconds)
+          .keyboardType(.numberPad)
+          .textFieldStyle(.plain)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 8)
+          .raiInnerSurface(radius: RAIRadius.control)
+        Text("秒").foregroundStyle(RAIColors.secondary)
       }
       Button("用这个成绩估计配速") {
         guard let m = Double(minutes), m > 0 else { return }
@@ -169,9 +179,9 @@ struct FieldTestCenterView: View {
         Task { await model.loadFieldTests(protocol: protocolID, recent: (distance, total)) }
       }.buttonStyle(RAISecondaryButtonStyle()).disabled(Double(minutes) == nil)
       if let error = model.fieldTestError, guide != nil {
-        Text(error).font(.caption).foregroundStyle(RAITheme.amber)
+        Label(error, systemImage: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
       }
-    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
   }
 
   private func steps(_ g: FieldTestGuide) -> some View {
@@ -180,8 +190,8 @@ struct FieldTestCenterView: View {
       row("热身", FieldTestText.minutes(g.protocol.warmupSeconds) + "，最后做 3–4 次 20 秒加速")
       row("主段", FieldTestText.minutes(g.protocol.mainSegmentSeconds) + "全力，中间不停、不走")
       row("放松", FieldTestText.minutes(g.protocol.cooldownSeconds) + "慢跑")
-      Text("全部记在同一次跑步里。前一天不要做高强度训练。").font(.caption).foregroundStyle(RAITheme.secondary)
-    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+      Text("全部记在同一次跑步里。前一天不要做高强度训练。").font(.caption).foregroundStyle(RAIColors.secondary)
+    }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
   }
 
   private var actions: some View {
@@ -205,7 +215,7 @@ struct FieldTestCenterView: View {
           }
         }.buttonStyle(RAISecondaryButtonStyle()).disabled(cancelling)
       } else {
-        OrangeButton(title: "发送到 Apple Watch", icon: "applewatch") {
+        RAIPrimaryButton(title: "发送到 Apple Watch", icon: "applewatch") {
           switch model.prepareFieldTestForWatch(protocol: protocolID) {
           case .success(let request):
             message = nil
@@ -223,7 +233,7 @@ struct FieldTestCenterView: View {
           scheduling = true
         }.buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("fieldTest.schedule")
       }
-      if let message { Text(message).font(.caption).foregroundStyle(RAITheme.amber).fixedSize(horizontal: false, vertical: true) }
+      if let message { Text(message).font(.caption).foregroundStyle(RAIColors.primary).fixedSize(horizontal: false, vertical: true) }
     }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
   }
 
@@ -235,10 +245,14 @@ struct FieldTestCenterView: View {
             .environment(\.calendar, model.fieldTestCalendar)
             .environment(\.timeZone, model.fieldTestCalendar.timeZone)
             .disabled(schedulingBusy)
-          Text("作为一节高强度课加入训练计划：计划会避开前后一天的其他高强度课，并把这节课计入当周训练量。").font(.caption).foregroundStyle(RAITheme.secondary)
-        }
-        if let message { Section { Text(message).foregroundStyle(RAITheme.amber) } }
+          Text("作为一节高强度课加入训练计划：计划会避开前后一天的其他高强度课，并把这节课计入当周训练量。").font(.caption).foregroundStyle(RAIColors.secondary)
+        }.raiFormRow()
+        if let message { Section { Label(message, systemImage: "exclamationmark.triangle.fill").font(.footnote.weight(.semibold)).foregroundStyle(RAIColors.primary) }.raiFormRow() }
       }
+      .scrollContentBackground(.hidden)
+      .listRowSeparatorTint(RAIColors.divider)
+      .raiScreen()
+      .tint(RAIColors.graphite)
       .navigationTitle("安排" + FieldTestProtocol.name(protocolID))
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("取消") { scheduling = false }.disabled(schedulingBusy) }
@@ -267,22 +281,24 @@ struct FieldTestCenterView: View {
             FieldTestResultView(model: model, initialEntry: e)
           } label: {
             HStack {
-              Text(e.day + " · " + FieldTestProtocol.name(e.protocol)).font(.subheadline.monospacedDigit())
+              Text(e.day + " · " + FieldTestProtocol.name(e.protocol)).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
               Spacer()
-              Text(FieldTestText.status(e.status, updating: e.updating)).font(.caption).foregroundStyle(e.status == "not_counted" ? RAITheme.amber : RAITheme.secondary)
-              Image(systemName: "chevron.right").font(.caption).foregroundStyle(RAITheme.secondary)
+              Text(FieldTestText.status(e.status, updating: e.updating))
+                .font(.caption.weight(e.status == "not_counted" ? .semibold : .regular))
+                .foregroundStyle(e.status == "not_counted" ? RAIColors.primary : RAIColors.secondary)
+              Image(systemName: "chevron.right").font(.caption).foregroundStyle(RAIColors.secondary)
             }.contentShape(Rectangle())
           }.buttonStyle(.plain)
         }
-      }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+      }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
     }
   }
 
   private func row(_ title: String, _ value: String) -> some View {
     HStack(alignment: .firstTextBaseline) {
-      Text(title).font(.subheadline).foregroundStyle(RAITheme.secondary)
+      Text(title).font(.subheadline).foregroundStyle(RAIColors.secondary)
       Spacer(minLength: 12)
-      Text(value).font(.subheadline.monospacedDigit()).multilineTextAlignment(.trailing)
+      Text(value).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary).multilineTextAlignment(.trailing)
     }
   }
 }
@@ -307,22 +323,22 @@ struct FieldTestConfirmView: View {
       if let s = suggestion {
         Section("主段") {
           Stepper("从第 \(startMinute) 分钟开始", value: $startMinute, in: 0...600)
-          Text("第 \(startMinute)–\(startMinute + Int(FieldTestProtocol.mainSeconds(protocolID) / 60)) 分钟").foregroundStyle(RAITheme.secondary)
+          Text("第 \(startMinute)–\(startMinute + Int(FieldTestProtocol.mainSeconds(protocolID) / 60)) 分钟").foregroundStyle(RAIColors.secondary)
           Text(FieldTestText.expected(s.segment.expectedStatus, protocol: protocolID)).font(.subheadline.weight(.semibold))
-            .foregroundStyle(s.segment.invalid ? RAITheme.amber : RAITheme.green)
+            .foregroundStyle(s.segment.invalid ? RAIColors.primary : RAIColors.graphite)
           if let v = s.segment.meanSpeedMPS {
-            Text("主段平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption)
+            Text("主段平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption).foregroundStyle(RAIColors.secondary)
           }
-        }
+        }.raiFormRow()
         if !s.segment.checks.isEmpty {
           Section("检查") {
             ForEach(s.segment.checks) { c in
               VStack(alignment: .leading, spacing: 2) {
-                Text(FieldTestText.check(c.code, protocol: protocolID)).font(.subheadline)
-                Text(FieldTestText.level(c.level)).font(.caption2).foregroundStyle(RAITheme.secondary)
+                Text(FieldTestText.check(c.code, protocol: protocolID)).font(.subheadline).foregroundStyle(RAIColors.primary)
+                Text(FieldTestText.level(c.level)).font(.caption2).foregroundStyle(RAIColors.secondary)
               }
             }
-          }
+          }.raiFormRow()
         }
         Section {
           Button(busy ? "正在提交…" : "确认为" + FieldTestProtocol.name(protocolID)) {
@@ -342,12 +358,17 @@ struct FieldTestConfirmView: View {
             model.dismissFieldTestCandidate()
             dismiss()
           }.buttonStyle(RAIFormButtonStyle())
-        }
+        }.raiFormRow()
       } else if error == nil {
-        ProgressView()
+        Section { ProgressView() }.raiFormRow()
       }
-      if let error { Text(error).foregroundStyle(RAITheme.amber) }
-    }.navigationTitle("确认" + FieldTestProtocol.name(protocolID))
+      if let error { Section { Label(error, systemImage: "exclamationmark.triangle.fill").font(.footnote.weight(.semibold)).foregroundStyle(RAIColors.primary) }.raiFormRow() }
+    }
+    .scrollContentBackground(.hidden)
+    .listRowSeparatorTint(RAIColors.divider)
+    .raiScreen()
+    .tint(RAIColors.graphite)
+    .navigationTitle("确认" + FieldTestProtocol.name(protocolID))
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
       .task(id: selectedStart) { await load(selectedStart) }
       .onChange(of: startMinute) { old, new in
@@ -385,23 +406,23 @@ struct FieldTestResultView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
         VStack(alignment: .leading, spacing: 8) {
-          Text(entry.day).font(.headline)
+          Text(entry.day).font(.headline).foregroundStyle(RAIColors.primary)
           Text(FieldTestText.status(entry.status, updating: entry.updating)).font(.subheadline.weight(.semibold))
-            .foregroundStyle(entry.status == "not_counted" && !entry.updating ? RAITheme.amber : RAITheme.green)
-          if entry.updating { Text("服务器正在按这次测试重算，结果会自动更新，也可以下拉刷新。").font(.caption).foregroundStyle(RAITheme.secondary) }
+            .foregroundStyle(entry.status == "not_counted" && !entry.updating ? RAIColors.primary : RAIColors.graphite)
+          if entry.updating { Text("服务器正在按这次测试重算，结果会自动更新，也可以下拉刷新。").font(.caption).foregroundStyle(RAIColors.secondary) }
           let seg = entry.segment
-          Text("主段：第 \(Int(seg.startOffsetSeconds / 60))–\(Int((seg.startOffsetSeconds + seg.durationSeconds) / 60)) 分钟").font(.caption)
-          if let v = seg.meanSpeedMPS { Text("平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption) }
-          if let d = seg.distanceM { Text(String(format: "主段距离 %.2f 公里", d / 1000)).font(.caption) }
-          if let r = seg.halfSplitRatio { Text(String(format: "后半程 / 前半程速度 %.0f%%", r * 100)).font(.caption) }
-          Text(FieldTestProtocol.name(entry.protocol)).font(.caption).foregroundStyle(RAITheme.secondary)
+          Text("主段：第 \(Int(seg.startOffsetSeconds / 60))–\(Int((seg.startOffsetSeconds + seg.durationSeconds) / 60)) 分钟").font(.caption).foregroundStyle(RAIColors.primary)
+          if let v = seg.meanSpeedMPS { Text("平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption).foregroundStyle(RAIColors.primary) }
+          if let d = seg.distanceM { Text(String(format: "主段距离 %.2f 公里", d / 1000)).font(.caption).foregroundStyle(RAIColors.primary) }
+          if let r = seg.halfSplitRatio { Text(String(format: "后半程 / 前半程速度 %.0f%%", r * 100)).font(.caption).foregroundStyle(RAIColors.primary) }
+          Text(FieldTestProtocol.name(entry.protocol)).font(.caption).foregroundStyle(RAIColors.secondary)
           ForEach(seg.checks) { c in
             Label(FieldTestText.check(c.code, protocol: entry.protocol), systemImage: c.level == "invalid" ? "xmark.octagon" : "exclamationmark.triangle")
-              .font(.caption).foregroundStyle(RAITheme.amber).fixedSize(horizontal: false, vertical: true)
+              .font(.caption).foregroundStyle(RAIColors.graphite).fixedSize(horizontal: false, vertical: true)
           }
-        }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+        }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)
         compare
-        if let refreshError { Text(refreshError).font(.caption).foregroundStyle(RAITheme.amber) }
+        if let refreshError { Label(refreshError, systemImage: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary) }
       }.padding(18)
     }.navigationTitle("测试结果").raiScreen()
       .accessibilityIdentifier("screen.fieldTestResult")
@@ -432,15 +453,15 @@ struct FieldTestResultView: View {
         line("Z4 区间", entry.before.map { RunningFitnessText.zonePace($0.z4) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z4) ?? "--" })
       }
       Text("测前取开跑前一天结束时的状态，测后取完跑当天的状态。" + (entry.before?.replayed == true ? "开跑前一天没有已发布结果，测前按当时的数据重新计算，不含阈值心率。" : ""))
-        .font(.caption).foregroundStyle(RAITheme.secondary).fixedSize(horizontal: false, vertical: true)
+        .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
   }
 
   private func line(_ title: String, _ before: String?, _ after: String?) -> some View {
     HStack {
-      Text(title).font(.subheadline).foregroundStyle(RAITheme.secondary)
+      Text(title).font(.subheadline).foregroundStyle(RAIColors.secondary)
       Spacer()
-      Text((before ?? "--") + " → " + (after ?? (entry.updating ? "更新中" : "--"))).font(.subheadline.monospacedDigit())
+      Text((before ?? "--") + " → " + (after ?? (entry.updating ? "更新中" : "--"))).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
     }
   }
 }

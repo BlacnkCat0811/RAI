@@ -11,30 +11,30 @@ struct ExecutionView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
         VStack(alignment: .leading, spacing: 14) {
-          Text(statusText(model.execution.string("status"))).font(.subheadline).foregroundStyle(
-            RAITheme.amber)
+          RAITag(text: statusText(model.execution.string("status")), tone: .emphasis)
           Text(session.title).font(.system(.largeTitle, design: .rounded, weight: .bold))
-          Text(prescription(session)).font(.title2).monospacedDigit()
-          Text("本次训练内容").font(.caption).foregroundStyle(RAITheme.secondary)
+            .foregroundStyle(RAIColors.primary)
+          Text(prescription(session)).font(.title2).monospacedDigit().foregroundStyle(RAIColors.primary)
+          Text("本次训练内容").font(.caption).foregroundStyle(RAIColors.secondary)
           if model.execution.string("status") == "started" {
             TimelineView(.periodic(from: .now, by: 1)) { context in
               Text(elapsed(at: context.date)).font(
                 .system(.largeTitle, design: .rounded, weight: .bold)
-              ).monospacedDigit()
+              ).monospacedDigit().foregroundStyle(RAIColors.primary)
             }
-            Text("计时仅供参考，实际数据以手表记录为准。").font(.caption).foregroundStyle(RAITheme.secondary)
+            Text("计时仅供参考，实际数据以手表记录为准。").font(.caption).foregroundStyle(RAIColors.secondary)
           }
-        }.padding(24).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+        }.padding(24).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent, radius: RAIRadius.sheetHero)
         let steps = session.raw["steps"].list
         if !steps.isEmpty && model.execution.string("status") == "started" {
           let index = min(currentStep, steps.count - 1)
           let step = steps[index]
           VStack(alignment: .leading, spacing: 12) {
-            Text("当前步骤").font(.subheadline).foregroundStyle(RAITheme.secondary)
-            Text(stepTitle(step.string("kind"))).font(.title.bold())
+            Text("当前步骤").font(.subheadline).foregroundStyle(RAIColors.secondary)
+            Text(stepTitle(step.string("kind"))).font(.title.bold()).foregroundStyle(RAIColors.primary)
             Text(
               "目标 \(ProductFormat.duration(step.number("durationS"))) · 自感用力 \(Int(step.number("effort") ?? 0))"
-            ).monospacedDigit()
+            ).monospacedDigit().foregroundStyle(RAIColors.primary)
             if index + 1 < steps.count {
               Button("下一步：" + stepTitle(steps[index + 1].string("kind"))) {
                 currentStep += 1
@@ -50,22 +50,22 @@ struct ExecutionView: View {
             ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
               Text(
                 "\(index+1). \(stepTitle(step.string("kind"))) · \(ProductFormat.duration(step.number("durationS"))) · 自感用力 \(Int(step.number("effort") ?? 0))"
-              )
+              ).foregroundStyle(RAIColors.primary)
               if let count = step.number("repeats"), count > 0 {
                 Text("\(Int(count)) 次，每次恢复 \(ProductFormat.duration(step.number("recoveryS")))")
-                  .font(.caption)
+                  .font(.caption).foregroundStyle(RAIColors.secondary)
               }
             }
-          }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+          }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
         }
         if model.execution.string("status") == "started" {
-          OrangeButton(title: "完成训练", icon: "checkmark") {
+          RAIPrimaryButton(title: "完成训练", icon: "checkmark") {
             Task { await model.changeExecution("complete") }
           }.disabled(model.loading).accessibilityIdentifier("execution.complete")
         }
         if model.execution.string("status") == "completed" {
           if model.execution.string("workoutID").isEmpty {
-            EmptyCard(title: "关联跑步记录", detail: "跑步同步后，选择这次训练对应的记录，就能看到完成情况。")
+            EmptyCard(title: "关联跑步记录", detail: "跑步同步后，选择这次训练对应的记录，就能看到完成情况。", icon: "link")
             Button("选择跑步记录") { candidates = true }.buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("execution.associate")
           }
           FeedbackCard(feedback: model.execution["feedback"].list.last ?? .null)
@@ -84,7 +84,7 @@ struct ExecutionView: View {
       NavigationStack {
         ScrollView {
           VStack(spacing: 12) {
-            Text("选择这次训练对应的跑步").font(.footnote).foregroundStyle(RAITheme.secondary)
+            Text("选择这次训练对应的跑步").font(.footnote).foregroundStyle(RAIColors.secondary)
             ForEach(model.data.workouts) { w in
               Button {
                 Task {
@@ -94,15 +94,15 @@ struct ExecutionView: View {
               } label: {
                 VStack(alignment: .leading, spacing: 8) {
                   ActivityRow(workout: w)
-                  Text("选择这条").font(.caption.weight(.semibold)).foregroundStyle(RAITheme.orange)
-                }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
-              }.accessibilityIdentifier("associate.candidate")
+                  Text("选择这条").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+                }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+              }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("associate.candidate")
             }
             if !model.data.next.isEmpty { Button("加载更多") { Task { await model.loadMore() } }.buttonStyle(RAISecondaryButtonStyle()) }
-            if model.data.workouts.isEmpty { Text("还没有已同步的跑步记录。").foregroundStyle(RAITheme.secondary) }
-          }.padding(18)
+            if model.data.workouts.isEmpty { Text("还没有已同步的跑步记录。").foregroundStyle(RAIColors.secondary) }
+          }.padding(RAISpacing.pageHorizontal)
         }.raiScreen().navigationTitle("关联跑步").navigationBarTitleDisplayMode(.inline).toolbar { Button("关闭") { candidates = false } }
-      }
+      }.raiSheet()
     }.accessibilityIdentifier("screen.execution")
   }
   func elapsed(at date: Date) -> String {
@@ -121,7 +121,7 @@ struct FeedbackCard: View {
     VStack(alignment: .leading, spacing: 14) {
       CardHeading(title: "训练反馈", icon: "checkmark.circle")
       Text(feedbackStatus(feedback.string("status"))).font(.subheadline)
-        .foregroundStyle(RAITheme.secondary)
+        .foregroundStyle(RAIColors.secondary)
       LazyVGrid(
         columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 280 : 120))],
         alignment: .leading, spacing: 18
@@ -135,14 +135,14 @@ struct FeedbackCard: View {
         item("计划时长", ProductFormat.duration(feedback["duration"].number("planned")))
         item("实际时长", ProductFormat.duration(feedback["duration"].number("actual")))
       }
-      Text("缺少的数值会在跑步分析完成后补上。").font(.caption).foregroundStyle(RAITheme.secondary)
+      Text("缺少的数值会在跑步分析完成后补上。").font(.caption).foregroundStyle(RAIColors.secondary)
     }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("feedback.card")
   }
   func item(_ title: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 5) {
-      Text(title).font(.caption).foregroundStyle(RAITheme.secondary)
+      Text(title).font(.caption).foregroundStyle(RAIColors.secondary)
         .fixedSize(horizontal: false, vertical: true)
-      Text(value).font(.title3.bold()).monospacedDigit()
+      Text(value).font(.title3.bold()).monospacedDigit().foregroundStyle(RAIColors.primary)
         .fixedSize(horizontal: false, vertical: true)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
