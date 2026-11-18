@@ -9,6 +9,7 @@ type Workout struct {
 	ActivityType   int64             `json:"activityType"`
 	DurationS      float64           `json:"durationS"`
 	DistanceM      *float64          `json:"distanceM"`
+	Indoor         *bool             `json:"indoor,omitempty"`
 	AnalysisStatus string            `json:"analysisStatus"`
 	Metrics        []analysis.Metric `json:"metrics"`
 	RouteStatus    string            `json:"routeStatus"`

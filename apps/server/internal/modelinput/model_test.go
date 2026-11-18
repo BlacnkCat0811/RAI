@@ -2,6 +2,7 @@ package modelinput
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -178,6 +179,7 @@ func TestEffortMainSegment(t *testing.T) {
 		effort("controlled_threshold", seg(600, 1500, ProtocolControlled25)),
 		effort("race", seg(0, 2400, ProtocolUserDefined)),
 		effort("threshold_test", seg(600, 1200, ProtocolUserDefined)),
+		effort("speed_test", seg(900, 360, ProtocolSpeed6)),
 	} {
 		if _, err := Validate(ok, now); err != nil {
 			t.Fatalf("%v rejected: %v", ok.Payload, err)
@@ -193,9 +195,40 @@ func TestEffortMainSegment(t *testing.T) {
 		effort("maximal_time_trial", seg(900, 1800, "custom")),
 		effort("race", map[string]any{"startOffsetSeconds": 0.0, "durationSeconds": 60.0}),
 		effort("race", "segment"),
+		effort("speed_test", seg(900, 600, ProtocolSpeed6)),
+		effort("maximal_time_trial", seg(900, 360, ProtocolSpeed6)),
 	} {
 		if _, err := Validate(bad, now); err == nil {
 			t.Fatalf("%v accepted", bad.Payload)
+		}
+	}
+}
+
+// Over HTTP the request is decoded by the strict decoder, which keeps numbers
+// as json.Number. A main segment must validate in that form too (the store
+// tests above pass Go floats and missed this).
+func TestEffortMainSegmentFromWireJSON(t *testing.T) {
+	now := time.Now().UTC()
+	wire := func(start, duration string) Request {
+		body := `{"id":"6f9619ff-8b86-4d01-b42d-00cf4fc964ff","kind":"workout_effort","subjectKey":"athlete","effectiveFrom":"` +
+			now.Add(-time.Hour).Format(time.RFC3339) + `","provenance":"ios_user_entered","payload":{"workoutID":"6f9619ff-8b86-4d01-b42d-00cf4fc964ff",` +
+			`"mode":"maximal_time_trial","userConfirmed":true,"segment":{"startOffsetSeconds":` + start + `,"durationSeconds":` + duration + `,"protocol":"rai.tt30/1"}}}`
+		d := json.NewDecoder(strings.NewReader(body))
+		d.UseNumber()
+		var r Request
+		if err := d.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, ok := range [][2]string{{"900", "1800"}, {"900.0", "1800.0"}} {
+		if _, err := Validate(wire(ok[0], ok[1]), now); err != nil {
+			t.Fatalf("wire segment %v rejected: %v", ok, err)
+		}
+	}
+	for _, bad := range [][2]string{{"900.5", "1800"}, {"-60", "1800"}, {"900", "1200"}} {
+		if _, err := Validate(wire(bad[0], bad[1]), now); err == nil {
+			t.Fatalf("wire segment %v accepted", bad)
 		}
 	}
 }

@@ -24,8 +24,11 @@ import (
 // App configuration to $RAI_PERFSIM_DIR/config.json and reacts to control
 // files in that directory:
 //
-//	sync  – invalidate today as a sync does and hold the recompute 90 s
-//	stop  – end the session
+//	sync      – invalidate today as a sync does and hold the recompute 90 s
+//	fieldtest – ingest a synthetic 55-minute field test (15 easy, 30 hard,
+//	            10 easy) ending about now; the Worker recomputes today
+//	speedtest – the same with a six-minute effort (15 easy, 6 hard, 10 easy)
+//	stop      – end the session
 //
 // Synthetic data only; nothing is logged except paths and the server URL.
 func TestPerfSimulatorAcceptance(t *testing.T) {
@@ -84,6 +87,28 @@ func TestPerfSimulatorAcceptance(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "stop")); err == nil {
 			os.Remove(filepath.Join(dir, "stop"))
 			return
+		}
+		if _, err := os.Stat(filepath.Join(dir, "fieldtest")); err == nil {
+			os.Remove(filepath.Join(dir, "fieldtest"))
+			start := time.Now().In(loc).Add(-58 * time.Minute)
+			if start.Day() != time.Now().In(loc).Day() {
+				t.Logf("PERFSIM_FIELDTEST skipped: would cross midnight")
+				continue
+			}
+			acceptIngest(t, f, f.p, fieldTestPayload(t, f, syncing.NewID(), start))
+			processIngest(t, f.s)
+			t.Logf("PERFSIM_FIELDTEST start=%s", start.Format(time.TimeOnly))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "speedtest")); err == nil {
+			os.Remove(filepath.Join(dir, "speedtest"))
+			start := time.Now().In(loc).Add(-33 * time.Minute)
+			if start.Day() != time.Now().In(loc).Day() {
+				t.Logf("PERFSIM_SPEEDTEST skipped: would cross midnight")
+				continue
+			}
+			acceptIngest(t, f, f.p, fieldTestPayloadWith(t, f, syncing.NewID(), start, 360, 4.6, 178))
+			processIngest(t, f.s)
+			t.Logf("PERFSIM_SPEEDTEST start=%s", start.Format(time.TimeOnly))
 		}
 		if _, err := os.Stat(filepath.Join(dir, "sync")); err == nil {
 			os.Remove(filepath.Join(dir, "sync"))

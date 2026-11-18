@@ -74,16 +74,36 @@ python3 scripts/connect-link.py /绝对路径/凭证文件.json
 离线检查跑力参数是否适合自己的数据，不改生产。导出文件含个人健康衍生特征，只放本机 `.local/`（已 gitignore），不提交、不上传。
 
 ```bash
-rai analysis export-run-fitness --dataset <数据集ID> --from 2025-11-01 --through 2026-11-17 --out run-fitness-export.json
+rai analysis export-run-fitness --dataset <数据集ID> --from 2025-11-01 --through 2026-11-17 --out run-fitness-export.json   # 在能连库的地方运行，再把文件拷到本机 .local/backtest/
 ```
 
 ```bash
-cd apps/server && go run ./cmd/rai-backtest -in ../../.local/run-fitness-export.json
+cd apps/server && go run ./cmd/rai-backtest -in ../../.local/backtest/run-fitness-export.json
 ```
 
 导出与其他 `rai analysis` 命令一样用 `RAI_DATABASE_URL` 连库，只读一个快照、不写库。回测默认只出现行策略的基线；
 `-sweep beta|tau|window|drift` 或 `-candidates 文件`（`[{"name":"…","policy":{"beta":1.1}}]`）做走前比较，
-`-json` 输出完整报告。只有各切分日都选中同一候选、测试段明显优于现行策略时才考虑改 `DefaultPolicy`（新 ConfigHash、新模型栈）。
+`-json` 输出完整报告。
+
+**当前结论（2026-11-18）**：同一来源只有约 15 次可用于心率回测的跑步，覆盖约一个月；β 扫描各切分日选出的值不一致，
+误差随强度的斜率不随 β 或静息心率偏移消失，说明它不是单个参数能修的。现阶段不改生产参数。2025-11 之前的跑步没有心率，
+只能提供轨迹速度下界。
+
+**积累可用数据**
+
+1. 固定用一块手表跑。日栈只用最新来源，换表或混戴会把样本拆散。
+2. 每次跑步留一段平稳跑：平路、10–20 分钟以上配速稳定不停顿，心率不明显漂移（≤2 bpm/分钟）、坡度 ≤5%。
+   没有合格稳态片段的跑步不产生心率回测目标。
+3. 每 6–8 周在 App“跑力 → 跑步能力测试”做一次 30 分钟全力计时跑：可发送到 Apple Watch 按步骤引导，配速建议由服务端给出；
+   同步后 App 可按手表计划识别，或在预定日的新户外跑里找候选，随后预填主段供确认。室外平路、中间不停、5–25℃。它校准阈值配速 vT 与乳酸阈值心率。
+   “25 分钟阈值稳定跑”标注不当作全力成绩，目前只作普通稳态证据，不校准任何参数。
+   长距离形状 bL（半马／全马预测）只能由超过 40 分钟的确认比赛校准，例如半马比赛。
+4. 出现“建议复核最大心率”时更新最大心率；设定错误是跑力最大的单一误差源。
+5. 每月导出一次并跑 `-sweep beta`，观察结论是否稳定。
+
+**何时考虑改 `DefaultPolicy`**（新 ConfigHash、新模型栈，部署后回填修订历史）：同一来源 ≥40 次带稳态片段的跑步、
+各切分日都选中同一候选、测试段按次心率 MAE 比现行策略低 10% 以上，三条同时满足。若届时斜率仍不随 β 消失，
+问题在模型结构而非参数，应先在回测里把误差拆成同次跑步内与跑步之间两部分，再决定如何改模型。
 
 ## 部署
 

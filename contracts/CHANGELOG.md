@@ -1,3 +1,14 @@
+## 2026-11-18 — 跑步能力测试 / OpenAPI 1.20.0
+
+- 新增只读 `GET /v2/analysis/running-fitness/test-guide?protocol=rai.tt30/1[&recentDistanceM=&recentSeconds=]`：准备建议、配速建议（当前跑力、用户输入的近期成绩或仅体感）、复测状态与手表引导训练结构 `watchWorkout`。近期成绩只用于本次配速建议，不存储。
+- 新增只读 `GET /v2/analysis/running-fitness/tests?limit=`：已确认的能力测试、模型判定（counted／limited／not_counted）、开跑前一日与完跑日的已发布状态对比；完跑日等待发布时 `updating=true`。
+- 新增只读 `GET /v2/workouts/{id}/test-suggestion?protocol=rai.tt30/1`：按跑步中性特征建议主段起点（整分钟）与有效性检查；可选 `startOffsetSeconds` 评估给定起点；无特征时 409 `features_not_ready`。
+- 确认测试仍用既有 `POST /v2/model-inputs/workout-efforts`（`maximal_time_trial` + `rai.tt30/1` 主段），写接口与其他响应不变。
+- 准备检查补齐 `hr_reference_missing`／`hr_reference_estimated`；测试历史保留实际确认时长，并从同输入的阈值产物附加 `hr_not_settled` 建议。
+- `protocol` 新增 `rai.speed6/1`（6 分钟速度测试）：`workout-efforts` 接受 `speed_test` + `rai.speed6/1` 主段（330–390 秒）；`tests` 同时列出两类测试，测前/测后新增 `speedMPS`、`speedPaceSecondsPerKm`、`speedStatus`、`z5`；`test-guide` 的复测状态按协议分别计算。
+- 修复：经 HTTP 提交的带主段标注（`segment` 数字为 JSON 数字）此前一律被判 `invalid_model_input`，现按数值校验。
+- Workout 摘要在室内属性已知时返回 `indoor`。自适应训练覆盖在目标比赛日引入手动强度课冲突时返回 422 `training_quality_on_goal_day`。
+
 ## 2026-11-17 — 统计页按窗口读取运动列表 / OpenAPI 1.19.0
 
 - `GET /v2/workouts` 新增可选 `fromUs`、`toUs`（必须同时给出，不能与 `before`、`limit` 混用）：一次返回开始时间在 `[fromUs,toUs)` 的全部运动，新到旧排列，`next` 为空。窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。旧服务端对该参数返回 422 `invalid_product_query`，App 据此回退到游标翻页。

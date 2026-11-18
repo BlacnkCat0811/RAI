@@ -4,6 +4,32 @@ import XCTest
 @testable import RAI
 
 final class RunningFitnessLayoutTests: XCTestCase {
+  @MainActor func testFieldTestIntentStaysWithinItsBoundSession() async {
+    let normal = UUID().uuidString, acceptance = UUID().uuidString
+    defer {
+      FieldTestIntentStore.save(nil, namespace: normal)
+      FieldTestIntentStore.save(nil, namespace: acceptance)
+    }
+    let model = ProductModel()
+    XCTAssertNil(model.fieldTestIntent)
+    model.bindFieldTest(namespace: normal)
+    model.startFieldTestManually(protocol: FieldTestProtocol.tt30)
+    let normalIntent = model.fieldTestIntent
+    XCTAssertNotNil(normalIntent)
+    model.fieldTestCandidateID = UUID().uuidString
+
+    model.bindFieldTest(namespace: acceptance)
+    XCTAssertNil(model.fieldTestIntent)
+    XCTAssertNil(model.fieldTestCandidateID)
+    model.startFieldTestManually(protocol: FieldTestProtocol.speed6)
+    let failure = await model.cancelFieldTest()
+    XCTAssertNil(failure)
+    XCTAssertNil(FieldTestIntentStore.load(namespace: acceptance))
+
+    model.bindFieldTest(namespace: normal)
+    XCTAssertEqual(model.fieldTestIntent, normalIntent)
+  }
+
   @MainActor func testSyntheticAbilityCardsAtNormalAndAccessibilitySizes() throws {
     guard let raw = ProcessInfo.processInfo.environment["RAI_FITNESS_SYNTHETIC_SNAPSHOT"] else {
       throw XCTSkip("Supply the synthetic RunningFitnessV4 fixture to render the cards")

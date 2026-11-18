@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"reflect"
 	"regexp"
@@ -731,5 +732,125 @@ func TestV4AcceptsHRReferenceV3FromSchema4(t *testing.T) {
 	}
 	if n := hr("schema3-v1", "estimated"); n != 0 {
 		t.Fatalf("schema3 adapter accepted v3 reference: %d", n)
+	}
+}
+
+// A user-added quality session (e.g. a field test) is a fixed key day: the
+// generated slot that day rests, no generated quality session sits within the
+// hard spacing and the week places one fewer quality session (the next
+// calendar day, when available, is a recovery run as after any key day).
+func TestV4UserAddedQualitySessionIsAFixedKeyDay(t *testing.T) {
+	in := v4Context("2026-11-16")
+	base, e := Generate(in)
+	if e != nil {
+		t.Fatal(e)
+	}
+	test := Session{ID: "11111111-2222-4333-8444-555555555555", Date: "2026-11-19", Type: "TEMPO", DurationS: 3300, Effort: 9, Origin: "user_added", Status: "scheduled",
+		Modified: true, Slot: -1, Reasons: []string{"user_added"}, Notes: "RAI 30 分钟计时测试"}
+	in.Overrides = []Override{{ID: "o1", SessionID: test.ID, Operation: "add", Anchor: &test, Revision: 1, Status: "active"}}
+	b, e := Generate(in)
+	if e != nil {
+		t.Fatal(e)
+	}
+	checkV4(t, b)
+	if s := byDate(b, "2026-11-19"); s.Type != "REST" || !slices.Contains(s.Reasons, "user_key_session_day") {
+		t.Fatalf("generated slot on the test day %+v", s)
+	}
+	hard := func(x Base) (n int, days []string) {
+		for _, s := range x.Sessions[:7] {
+			if s.Type == "TEMPO" || s.Type == "INTERVAL" {
+				n++
+				days = append(days, s.Date)
+			}
+		}
+		return
+	}
+	nBase, _ := hard(base)
+	n, days := hard(b)
+	if n != nBase-1 {
+		t.Fatalf("quality sessions %d (was %d) on %v", n, nBase, days)
+	}
+	for _, d := range days {
+		if d == "2026-11-18" || d == "2026-11-20" {
+			t.Fatalf("generated quality next to the test on %s", d)
+		}
+	}
+	// The effective plan shows the test itself on its day.
+	eff, e := ResolveEffectiveVersion(b, in.Overrides, MergeVersion)
+	if e != nil {
+		t.Fatal(e)
+	}
+	found := false
+	for _, s := range eff.Sessions {
+		if s.ID == test.ID && s.Date == "2026-11-19" && s.Status == "scheduled" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("user-added test missing from the effective plan")
+	}
+	// Cancelling the test gives the slot back to the generator.
+	in.Overrides = append(in.Overrides, Override{ID: "o2", SessionID: test.ID, Operation: "delete", Revision: 2, Status: "active", Anchor: &test})
+	again, e := Generate(in)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if n, _ := hard(again); n != nBase {
+		t.Fatalf("cancelled test still blocks quality: %d", n)
+	}
+}
+
+func TestV4UserAddedQualityDoesNotReplaceGoalRace(t *testing.T) {
+	const raceDay = "2026-11-29"
+	in := raceContext("2026-11-17", raceDay, 10)
+	test := Session{ID: "11111111-2222-4333-8444-555555555555", Date: raceDay, Type: "TEMPO", DurationS: 3300,
+		Effort: 9, Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1}
+	// This can already exist when a user changes their goal date.
+	in.Overrides = []Override{{ID: "o1", SessionID: test.ID, Operation: "add", Anchor: &test, Revision: 1}}
+	base, err := Generate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if race := byDate(base, raceDay); race.Type != "RACE" || race.DistanceM != 10000 {
+		t.Fatalf("goal race overwritten: %+v", race)
+	}
+}
+
+func TestV4UserQualitySpacingAndBudgetAcrossWeeks(t *testing.T) {
+	for _, date := range []string{"2026-11-16", "2026-11-22", "2026-11-23", "2026-11-29"} {
+		t.Run(date, func(t *testing.T) {
+			in := v4Context("2026-11-16")
+			test := Session{ID: "11111111-2222-4333-8444-555555555555", Date: date, Type: "TEMPO", DurationS: 3300, Effort: 9,
+				Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1, Reasons: []string{"user_added"}}
+			in.Overrides = []Override{{ID: "o1", SessionID: test.ID, Operation: "add", Anchor: &test, Revision: 1, Status: "active"}}
+			b, err := Generate(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkV4(t, b)
+			testDay, _ := time.Parse(layout, date)
+			for _, s := range b.Sessions {
+				day, _ := time.Parse(layout, s.Date)
+				if math.Abs(day.Sub(testDay).Hours()) < 48 && isKey(s.Type) {
+					t.Fatalf("key session next to test: %+v", s)
+				}
+			}
+			for _, w := range b.Weeks {
+				weekStart, _ := time.Parse(layout, w.Start)
+				end := weekStart.AddDate(0, 0, 7).Format(layout)
+				total := 0.0
+				if date >= w.Start && date < end {
+					total += test.DurationS
+				}
+				for _, s := range b.Sessions {
+					if s.Date >= w.Start && s.Date < end && s.Type != "REST" {
+						total += s.DurationS
+					}
+				}
+				if total > w.BudgetS+1 {
+					t.Fatalf("week %s over budget: %.0f > %.0f", w.Start, total, w.BudgetS)
+				}
+			}
+		})
 	}
 }

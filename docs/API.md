@@ -25,12 +25,13 @@
     `controlled_threshold`（旧值 `maximal_supported` 按 `race` 读取），须 `userConfirmed=true`；撤销用 `revocations`。
     可选 `segment{startOffsetSeconds,durationSeconds,protocol}`（整数秒，自 Workout 开始；`protocol` 为 `rai.tt30/1`（仅
     `maximal_time_trial`，1680–1920 秒）、`rai.controlled25/1`（仅 `controlled_threshold`，1380–1620 秒）或 `user_defined/1`（≥60 秒））；
-    `maximal_time_trial`／`controlled_threshold` 必须带主段。测试类标注只按主段计成绩，`race` 无主段时按整次记录。
+    `maximal_time_trial`／`controlled_threshold` 必须带主段；`rai.speed6/1`（仅 `speed_test`，330–390 秒）。主段数字按 JSON 数值校验。测试类标注只按主段计成绩，`race` 无主段时按整次记录。
     标注只改变模型输入，不修改 HealthKit 事实
   - `hr-references` 的 `method` 新增 `age_estimated`：仅在用户显式选择“暂用年龄估计”时提交，跑力据此一律为有限、敏感性范围加宽
 
 ## 读取
 - 运动：`GET /v2/workouts`、`/v2/workouts/{id}`、`/detail`、`/series`、`/freshness`、`/pace-analysis`
+  - 运动摘要在记录了室内属性时返回布尔字段 `indoor`，户外记录为 `false`。
   - `GET /v2/workouts?fromUs=&toUs=`（OpenAPI 1.19.0）：一次返回开始时间在 `[fromUs,toUs)` 的全部运动（新到旧，`next` 为空），不能与 `before`／`limit` 混用；
     窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。旧服务端返回 422 `invalid_product_query`。统计页用它代替游标翻页。
   - `GET /v2/workouts/distance-distributions?fromUs=&toUs=`（OpenAPI 1.18.0）：返回 `{items:[{workoutID,status,distanceDistribution}]}`，
@@ -144,6 +145,24 @@
   `view=published`（每天在当天结束前最后一次发布的不可变结果，即使后来被重算替换）；`view=as_known` 返回
   `409 historical_input_unavailable`。范围最长 366 天，缺失日不插值；游标绑定数据集、栈、视图与范围
 - `GET /v2/analysis/running-fitness/evidence?date=&dimension=` — 某个已发布日状态的证据清单（训练、日期、类型、维度、权重、物理量）
+
+### 跑步能力测试（只读，`rai.tt30/1` 30 分钟计时跑、`rai.speed6/1` 6 分钟速度测试）
+
+确认测试仍写 `POST /v2/model-inputs/workout-efforts`（`maximal_time_trial` + `rai.tt30/1` 主段）；以下三个接口只读、不写库。
+`protocol` 缺省 `rai.tt30/1`，可为 `rai.speed6/1`（确认写 `speed_test` + `rai.speed6/1` 主段，330–390 秒），其他值 `422 invalid_test_protocol`；多余参数 `422 invalid_field_test_query`；激活与发布错误同跑力接口。
+
+- `GET /v2/analysis/running-fitness/test-guide?protocol=[&recentDistanceM=&recentSeconds=]` — `rai.field_test_guide/1`：
+  `checks`（`readiness_low`、`high_intensity_recovery_pending`、`hr_reference_missing`、`hr_reference_estimated`、`recent_test`，均为建议不阻断）、`pacing`（`basis`
+  state／recent_performance／perceived_effort_only、`startSpeedMPS`=vT（速度测试为 v6）、`targetSpeedMPS`=能力曲线主段时长的速度、`targetSpeedRange`（目标 ±2% 配速带）、`reasonCodes`）、
+  `due`（never／not_due／due ≥56 天／overdue ≥84 天）、`lastTestDay`、`daysSinceLast`、`watchWorkout`（热身 900 秒、主段 1800 秒或 360 秒、放松 600 秒；
+  有配速范围时主段带平均速度提醒）。近期成绩两个参数须同时给出（3 km–全马、150–900 秒/公里，否则 `422 invalid_recent_performance`），
+  只用于本次配速建议，不存储、不进入模型
+- `GET /v2/analysis/running-fitness/tests?limit=`（1–50，缺省 20）— `rai.field_tests/1`：已确认的 30 分钟计时跑与 6 分钟速度测试，按开跑时间从新到旧；
+  `segment`（按当前特征评估确认的实际主段时长；同输入的阈值产物提示心率未稳定时附 `hr_not_settled` 建议）、`status`（按完跑日发布判定 counted／limited／not_counted）、`updating`
+  （完跑日等待发布，此时不给 `after`）、`before`／`after`（开跑前一日／完跑日的干净发布：阈值速度与配速、阈值维度状态、
+  阈值配速依据与阈值心率及方法、`thresholdHeartRateBasis`（仅当乳酸阈值与该日跑力输入一致；conflict 时不是可用阈值心率）、速度维度 `speedMPS`／`speedPaceSecondsPerKm`／`speedStatus`、5K／10K 预测、Z4、Z5；开跑前一日没有干净发布时按该日结束时回放，`replayed=true` 且无阈值心率）
+- `GET /v2/workouts/{id}/test-suggestion?protocol=[&startOffsetSeconds=]` — `rai.field_test_suggestion/1`（带 `startOffsetSeconds` 时评估该起点而非搜索，确认页微调用；非法值 `422 invalid_start_offset`）：`fits`、`segment`（整分钟起点、覆盖、主段均速与距离、
+  前后半程速度比、`expectedStatus`、`checks`）。起点取模型会计分（覆盖 ≥0.75）且主段内稳态距离最大者；无特征时 `409 features_not_ready`
 - `POST /v2/analysis/running-fitness/reanalyses` — 头 `Idempotency-Key`（1–128 字符）必填；正文
   `{"workoutIDs":[…≤100]}` 或 `{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`，另需 `"view":"revised"`、`"referencePolicy":"current_effective"`、
   `"algorithmVersion":"v1"`（只能指定 active 栈的算法，不能选任意代码）。同键同请求返回同一操作，同键不同请求 `409 idempotency_conflict`，
@@ -204,6 +223,7 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
 ## 训练
 - 读取：`GET /v2/training/plans/current`、`/plans/{id}`、`/effective[/{version}[/audit|/detail]]`、`/history[/versions]`、`/executions/{id}`
 - 写入：`POST /v2/training/plans`、`/plans/{id}/changes`、`/plans/{id}/overrides`、`/executions`、`/executions/{id}/changes`
+  - 自适应训练覆盖在目标比赛日引入已安排的手动 TEMPO／INTERVAL 冲突时，返回 422 `training_quality_on_goal_day`。
 - 训练输入适配器：schema4 栈用 `schema4-v1`（消费 v4 complete 与 estimated 准备度，阈值固定 60；estimated 只走保守下调，
   不自动增加强度或里程；workout_only 不推断恢复正常；另消费跑力的可排课区间配速）。没有可读的 schema4 栈时用 `legacy-v1`
   （无模型信号）；已生成的计划保留生成时的适配器（含旧的 `schema2-v2`／`schema3-v1`）以便回放。

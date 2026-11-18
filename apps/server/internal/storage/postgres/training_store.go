@@ -328,10 +328,12 @@ func (s *Store) PutTrainingOverride(ctx context.Context, p syncing.Principal, id
 			}
 		}
 		event := training.Override{ID: r.OverrideID, SessionID: r.SessionID, Operation: r.Operation, Path: r.Path, Value: r.Value, TargetID: r.TargetID, Revision: v.OverrideRevision + 1, CreatedAt: time.Now().UTC(), Status: "active"}
+		hadGoalDayConflict := false
 		for _, s := range v.Effective.Sessions {
 			if s.ID == r.SessionID {
 				x := s
 				event.Anchor = &x
+				hadGoalDayConflict = s.Date == v.Config.Goal.Date && s.IsScheduledUserQuality()
 			}
 		}
 		if r.Operation == "add" {
@@ -428,6 +430,10 @@ func (s *Store) PutTrainingOverride(ctx context.Context, p syncing.Principal, id
 		for _, s := range merged.Sessions {
 			if s.Date < start || s.Date >= end {
 				return nil, "", syncing.Fail(422, "training_date_out_of_range")
+			}
+			if v.Config.V2() && !hadGoalDayConflict && s.ID == event.SessionID &&
+				s.Date == v.Config.Goal.Date && s.IsScheduledUserQuality() {
+				return nil, "", syncing.Fail(422, "training_quality_on_goal_day")
 			}
 		}
 		if len(trainingJSON(event)) > training.AuditEntryBudget {

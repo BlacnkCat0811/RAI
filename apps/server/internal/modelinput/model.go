@@ -319,6 +319,8 @@ const (
 	ProtocolTT30         = "rai.tt30/1"
 	ProtocolControlled25 = "rai.controlled25/1"
 	ProtocolUserDefined  = "user_defined/1"
+	// ProtocolSpeed6 is the six-minute speed test (speed_test, 330-390 s).
+	ProtocolSpeed6 = "rai.speed6/1"
 )
 
 // validateEffortSegment checks the optional main segment of an effort label:
@@ -330,8 +332,10 @@ func validateEffortSegment(mode string, raw any) error {
 	if !ok || len(seg) != 3 {
 		return ErrInvalid
 	}
+	// Over HTTP the strict decoder keeps numbers as json.Number; number()
+	// accepts both that and float64 (store callers).
 	whole := func(k string) (float64, bool) {
-		v, ok := seg[k].(float64)
+		v, ok := number(seg, k)
 		return v, ok && v >= 0 && v == float64(int64(v)) && v <= 86400
 	}
 	start, ok1 := whole("startOffsetSeconds")
@@ -347,6 +351,10 @@ func validateEffortSegment(mode string, raw any) error {
 		}
 	case ProtocolControlled25:
 		if mode != "controlled_threshold" || duration < 1380 || duration > 1620 {
+			return ErrInvalid
+		}
+	case ProtocolSpeed6:
+		if mode != "speed_test" || duration < 330 || duration > 390 {
 			return ErrInvalid
 		}
 	case ProtocolUserDefined:

@@ -592,6 +592,9 @@ func segmentRace(f *wf.RunFitnessFeatures, kind string, seg EffortSegment, start
 	if indoor || seg.Duration < 180 || from < start || to > end {
 		return nil
 	}
+	if kind == "speed_test" && seg.Protocol == TestProtocolSpeed6 && seg.Duration >= SpeedTestMinSeconds && seg.Duration <= SpeedTestMaxSeconds {
+		return speedSegmentRace(f, kind, from, to)
+	}
 	dist, covered := 0.0, 0.0
 	for _, w := range f.Segments {
 		if w.Kind != "steady" || w.Start < from || w.End > to || !(w.Speed > 0) {
@@ -632,4 +635,53 @@ func neutralVT(v, t float64) (float64, bool) {
 		return v6 / math.Exp(c6), true
 	}
 	return 0, false
+}
+
+// Six-minute speed test (field-test plan P2). The 180 s steady windows are
+// cut on a fixed grid after the warm-up, so a six-minute effort rarely holds
+// two whole windows. The main segment is instead scored by the Workout's
+// fastest 360 s native-supported window when that window lies inside the
+// marked segment (minute-grained marking: up to 60 s outside each end).
+const (
+	SpeedTestMinSeconds = 330.0
+	SpeedTestMaxSeconds = 390.0
+	speedTestTolerance  = 60.0
+)
+
+// SpeedTestWindow returns the fastest 360 s window inside [from-60 s, to+60 s]
+// and its speed (flat when known), or nil.
+func SpeedTestWindow(f *wf.RunFitnessFeatures, from, to int64) (*wf.RunFitnessBest, float64) {
+	if f == nil {
+		return nil, 0
+	}
+	tol := int64(speedTestTolerance * 1e6)
+	for i := range f.Best {
+		b := &f.Best[i]
+		if b.Duration != 360 || b.Start < from-tol || b.End > to+tol || b.MaxGap > 10 || !(b.Speed > 0) {
+			continue
+		}
+		v := b.Speed
+		if b.FlatSpeed != nil && *b.FlatSpeed > 0 {
+			v = *b.FlatSpeed
+		}
+		return b, v
+	}
+	return nil, 0
+}
+
+func speedSegmentRace(f *wf.RunFitnessFeatures, kind string, from, to int64) *RaceSingle {
+	b, v := SpeedTestWindow(f, from, to)
+	if b == nil {
+		return nil
+	}
+	vT, ok := neutralVT(v, 360)
+	if !ok {
+		return nil
+	}
+	q, status := 1.0, "supported"
+	if f.DistanceCheck != "consistent" || b.FlatSpeed == nil {
+		q, status = .7, "limited"
+	}
+	s, raw, _ := ScoreFromTime(MarathonSeconds(vT, BL0))
+	return &RaceSingle{Kind: kind, Basis: "main_segment_best360", DistanceM: v * 360, Seconds: 360, Score: s, RawScore: raw, Quality: q, Status: status}
 }

@@ -191,6 +191,64 @@ func trainingRuns(t *testing.T, f *fixture, planID string) int {
 	return n
 }
 
+func TestTrainingPlanV4FieldTestRaceConflictAndCancellation(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Now().In(loc)
+	anchor := mondayOf(now)
+	raceDay := anchor.AddDate(0, 0, 8).Format(time.DateOnly)
+	testDay := anchor.AddDate(0, 0, 10).Format(time.DateOnly)
+	planID := syncing.NewID()
+	cfg := training.Config{Version: training.ConfigVersionV2, StartDate: anchor.Format(time.DateOnly),
+		AvailableDays: []int{2, 4, 6, 7}, LongRunDay: 7, BaselineWeeklyS: training.Ptr(9000),
+		Goal: training.Goal{Type: "running", Date: raceDay, DistanceM: 10000}}
+	if _, err := f.s.CreateTrainingPlan(ctx, f.p, training.CreateRequest{CommandID: syncing.NewID(), PlanID: planID, Config: cfg}); err != nil {
+		t.Fatal(err)
+	}
+	processTrainingJobs(t, f, now)
+	testID := syncing.NewID()
+	manual := training.ManualSession{ID: testID, Date: raceDay, Type: "TEMPO", DurationS: 3300, Effort: 9}
+	add := training.OverrideRequest{CommandID: syncing.NewID(), OverrideID: syncing.NewID(), SessionID: testID, Operation: "add", Session: &manual}
+	_, err := f.s.PutTrainingOverride(ctx, f.p, planID, add)
+	requireSyncCode(t, err, "training_quality_on_goal_day")
+
+	manual.Date = testDay
+	add.CommandID, add.OverrideID = syncing.NewID(), syncing.NewID()
+	effective, err := f.s.PutTrainingOverride(ctx, f.p, planID, add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	move := training.OverrideRequest{CommandID: syncing.NewID(), OverrideID: syncing.NewID(), SessionID: testID,
+		ExpectedOverrideRevision: effective.OverrideRevision, Operation: "move", Path: "date", Value: json.RawMessage(`"` + raceDay + `"`)}
+	_, err = f.s.PutTrainingOverride(ctx, f.p, planID, move)
+	requireSyncCode(t, err, "training_quality_on_goal_day")
+
+	cancel := training.OverrideRequest{CommandID: syncing.NewID(), OverrideID: syncing.NewID(), SessionID: testID,
+		ExpectedOverrideRevision: effective.OverrideRevision, Operation: "delete"}
+	effective, err = f.s.PutTrainingOverride(ctx, f.p, planID, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := f.s.PutTrainingOverride(ctx, f.p, planID, cancel)
+	if err != nil || retry.ID != effective.ID {
+		t.Fatalf("cancellation retry: %+v, %v", retry, err)
+	}
+	processTrainingJobs(t, f, now)
+	plan, err := f.s.TrainingPlan(ctx, f.p, planID)
+	if err != nil || plan.Effective == nil {
+		t.Fatalf("plan after cancellation: %v", err)
+	}
+	var raceKept, testCancelled bool
+	for _, s := range plan.Effective.Sessions {
+		raceKept = raceKept || (s.Date == raceDay && s.Type == "RACE" && s.Status == "scheduled")
+		testCancelled = testCancelled || (s.ID == testID && s.Status == "cancelled")
+	}
+	if !raceKept || !testCancelled {
+		t.Fatalf("raceKept=%t, testCancelled=%t", raceKept, testCancelled)
+	}
+}
+
 func queuedTrainingJobs(t *testing.T, f *fixture) int {
 	t.Helper()
 	var n int

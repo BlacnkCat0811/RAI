@@ -71,6 +71,7 @@ struct HomeView: View {
           if let athlete = model.data.athlete, athlete.supportsPresentation {
             HomeMetricGrid(model: model, snapshot: athlete)
               .accessibilityElement(children: .contain).accessibilityIdentifier("model.home.active")
+            FieldTestHomeCards(model: model)
           } else {
             NavigationLink {
               AnalysisView(model: model)
@@ -1187,6 +1188,7 @@ struct RunningFitnessDetailView: View {
           if let value = metric.presentationValue {
             hero(value)
             dimensions(value)
+            FieldTestEntryCard(model: model)
             FitnessBasicMetricsCard(metrics: FitnessBasicMetric.metrics(snapshot: snapshot))
             predictions(value)
             zones(value)
@@ -1198,6 +1200,7 @@ struct RunningFitnessDetailView: View {
                 modelStatus: metric.envelope.modelStatus.rawValue, reason: metric.envelope.displayReason?.rawValue,
                 state: metric.envelope.presentationState.rawValue))
             FitnessBasicMetricsCard(metrics: FitnessBasicMetric.metrics(snapshot: snapshot))
+            FieldTestEntryCard(model: model)
           }
           if showExperimental { researchDiagnostics() }
           NavigationLink {
@@ -1248,7 +1251,18 @@ struct RunningFitnessDetailView: View {
       Text("当前跑力下，四类能力对应的训练配速区间。")
         .font(.caption).foregroundStyle(RAITheme.secondary)
       ForEach(value.dimensions.ordered, id: \.key) { item in
-        FitnessAbilityRow(key: item.key, dimension: item.value, zone: value.zones.zone(item.value.zone))
+        if item.key == "threshold", value.zones.zone(item.value.zone) == nil {
+          NavigationLink {
+            FieldTestCenterView(model: model)
+          } label: {
+            VStack(alignment: .leading, spacing: 8) {
+              FitnessAbilityRow(key: item.key, dimension: item.value, zone: nil)
+              Label("去测试", systemImage: "stopwatch").font(.caption).foregroundStyle(RAITheme.orange)
+            }
+          }.buttonStyle(.plain).accessibilityIdentifier("runningFitness.threshold.test")
+        } else {
+          FitnessAbilityRow(key: item.key, dimension: item.value, zone: value.zones.zone(item.value.zone))
+        }
         if item.key != "sprint" { Divider() }
       }
     }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass()

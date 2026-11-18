@@ -506,3 +506,7 @@ type ManualSession struct {
 func (m ManualSession) Prescription() Session {
 	return Session{ID: m.ID, Date: m.Date, Type: m.Type, DurationS: m.DurationS, DistanceM: m.DistanceM, Effort: m.Effort, TargetHR: m.TargetHR, PaceSPerKM: m.PaceSPerKM, Notes: m.Notes, Steps: m.Steps}
 }
+
+func (s Session) IsScheduledUserQuality() bool {
+	return s.Origin == "user_added" && s.Status == "scheduled" && (s.Type == "TEMPO" || s.Type == "INTERVAL")
+}

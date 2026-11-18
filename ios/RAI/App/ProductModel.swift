@@ -66,6 +66,7 @@ enum UserFacingText {
       "receipt_mismatch": "服务器返回结果异常，请重试",
       "invalid_response": "服务器返回结果异常",
       "invalid_training_override": "训练调整无效",
+      "training_quality_on_goal_day": "目标比赛当天不能安排手动强度课",
       "resolve_pending_command_first": "请先重新提交上一次修改",
       "training_not_found": "未找到训练计划",
     ][code] ?? "操作未完成，请稍后重试"
@@ -115,6 +116,21 @@ final class ProductModel {
   var statisticsLoading = false
   var statisticsError: String?
   private var statisticsRequests = RunningStatisticsRequests()
+  // Running-ability field tests (see FitnessTestModel.swift).
+  /// Guides by protocol; the home retest card reads the time trial.
+  var fieldTestGuides: [String: FieldTestGuide] = [:]
+  var fieldTestHomeGuide: FieldTestGuide?
+  var fieldTestGuideNextAttempt: Date?
+  @ObservationIgnored var fieldTestGuideTask: Task<Void, Never>?
+  @ObservationIgnored var fieldTestDetectionTask: Task<Void, Never>?
+  @ObservationIgnored var fieldTestSchedulingSessionID: String?
+  var fieldTestHistory: FieldTestHistory?
+  var fieldTestError: String?
+  var fieldTestLoading = false
+  /// A synced run that looks like today's test and awaits confirmation.
+  var fieldTestCandidateID: String?
+  var fieldTestIntent: FieldTestIntent?
+  var fieldTestNamespace: String?
   private var statisticsCache = RunningStatisticsCache()
   var statisticsTimezone: TimeZone {
     TimeZone(identifier: data.overview.string("timezone")) ?? .current
@@ -167,7 +183,7 @@ final class ProductModel {
     try await bindProduct(secret: secret, api: ProductAPI(client: client), hello: hello, namespace: journalNamespace)
   }
   #endif
-  private var api: ProductAPI?
+  private(set) var api: ProductAPI?
   private var journal: ProductJournal?
   private let log = Logger(subsystem: "com.rai.v2.ios", category: "product.performance")
   func configure() async {
@@ -239,8 +255,10 @@ final class ProductModel {
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
     ).appendingPathComponent("RAIV2Product").appendingPathComponent(namespace)
     let store = try ProductJournal(directory: directory)
-    try await store.bind(secret.configuration.baseURL.absoluteString + ":" + hello.string("serviceID") + ":"
-      + hello.string("datasetID") + ":" + hello.string("datasetEpoch"))
+    let identity = secret.configuration.baseURL.absoluteString + ":" + hello.string("serviceID") + ":"
+      + hello.string("datasetID") + ":" + hello.string("datasetEpoch")
+    try await store.bind(identity)
+    bindFieldTest(namespace: Wire.hash(Data((namespace + "\n" + identity).utf8)))
     api = productAPI
     journal = store
     configured = true
@@ -381,6 +399,7 @@ final class ProductModel {
     // expected empty state: retrying cannot change it, so it must not look broken.
     error = ProductLoadFailures.needsRetry(data.failures) ? "部分数据暂不可用，可下拉重试。" : nil
     watchAthleteRecompute()
+    refreshFieldTestHome()
     log.info("home_load_ms=\(Date().timeIntervalSince(start)*1000,privacy:.public)")
   }
   private func applyArrived(_ partial: ProductSnapshot, keys: Set<String>, onto before: ProductSnapshot) {
@@ -716,7 +735,7 @@ final class ProductModel {
     // revalidates behind it.
     if detailCache[id] == nil { detailCache[id] = (detail, nil, nil) }
   }
-  private nonisolated static func capture<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, any Error> {
+  nonisolated static func capture<T: Sendable>(_ body: @Sendable () async throws -> T) async -> Result<T, any Error> {
     do { return .success(try await body()) } catch { return .failure(error) }
   }
   /// Polling only asks for freshness; the full detail is fetched again when the
@@ -822,6 +841,7 @@ final class ProductModel {
         plan["effective"] = result
         plan["overrideRevision"] = result["overrideRevision"]
         data.plan = .object(plan)
+        if fieldTestIntent?.trainingSession != nil { refreshFieldTestHome() }
       }
       log.info("command_ack_ms=\(Date().timeIntervalSince(start)*1000,privacy:.public)")
       UIImpactFeedbackGenerator(style: .light).impactOccurred()

@@ -109,7 +109,7 @@ func DefaultPolicy() Policy {
 	return Policy{
 		Version: "rai.running_fitness.policy/1", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
-		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75/v2",
+		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;speed-test-330-390s-best360-within-segment60s/v3",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
 		// included) never raises A, vT or v6; a dropped race calibrates nothing.
 		Restriction: "no-upgrade-a-vt-v6;extreme-weather-races-restricted;dropped-races-not-calibrating/v2",

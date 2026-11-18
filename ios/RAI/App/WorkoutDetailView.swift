@@ -182,15 +182,31 @@ struct WorkoutDetail: View {
         .buttonStyle(RAISecondaryButtonStyle())
         .disabled(effortBusy)
         .accessibilityIdentifier("workout.effort.mark")
+      DisclosureGroup("其他标注") {
+        Button(effortMenuName("controlled_threshold")) {
+          segmentStartMinute = min(10, maxSegmentStart("controlled_threshold"))
+          segmentKind = "controlled_threshold"
+        }.buttonStyle(RAISecondaryButtonStyle()).disabled(effortBusy)
+        Text("受控稳定跑不当作全力成绩，不校准能力参数。")
+          .font(.caption).foregroundStyle(RAITheme.secondary)
+      }.font(.subheadline).accessibilityIdentifier("workout.effort.other")
     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .confirmationDialog("这次跑步是？", isPresented: $confirmEffort, titleVisibility: .visible) {
         Button(RunningFitnessText.effortName("race")) { submitEffort("race") }
         // Tests count only through their main segment, so warm-up and
         // cool-down never enter the calibration.
-        ForEach(["maximal_time_trial", "controlled_threshold"], id: \.self) { kind in
-          Button(RunningFitnessText.effortName(kind) + "…") {
+        ForEach(["maximal_time_trial", "speed_test"], id: \.self) { kind in
+          Button(effortMenuName(kind)) {
             segmentStartMinute = min(10, maxSegmentStart(kind))
             segmentKind = kind
+            if let proto = FieldTestProtocol.of(effortKind: kind) {
+              // The server suggests the start the model would count.
+              Task {
+                if case .success(let s) = await model.fieldTestSuggestion(workout.id, protocol: proto), s.fits, segmentKind == kind {
+                  segmentStartMinute = min(Int(s.segment.startOffsetSeconds / 60), maxSegmentStart(kind))
+                }
+              }
+            }
           }
         }
         Button(RunningFitnessText.effortName("sprint_test")) { submitEffort("sprint_test") }
@@ -205,7 +221,29 @@ struct WorkoutDetail: View {
     var id: String { kind }
   }
 
-  private func segmentSeconds(_ kind: String) -> Int { kind == "maximal_time_trial" ? 1800 : 1500 }
+  private func segmentSeconds(_ kind: String) -> Int {
+    switch kind {
+    case "maximal_time_trial": 1800
+    case "speed_test": 360
+    default: 1500
+    }
+  }
+
+  private func effortMenuName(_ kind: String) -> String {
+    switch kind {
+    case "speed_test": "6 分钟速度测试…"
+    case "controlled_threshold": RunningFitnessText.effortName(kind) + "（不计成绩）…"
+    default: RunningFitnessText.effortName(kind) + "…"
+    }
+  }
+
+  private func segmentProtocol(_ kind: String) -> String {
+    switch kind {
+    case "maximal_time_trial": FieldTestProtocol.tt30
+    case "speed_test": FieldTestProtocol.speed6
+    default: "rai.controlled25/1"
+    }
+  }
 
   private var workoutSeconds: Int {
     let start = workout.raw.number("startUs") ?? 0, end = workout.raw.number("endUs") ?? 0
@@ -224,7 +262,9 @@ struct WorkoutDetail: View {
         Section {
           Text(kind == "maximal_time_trial"
             ? "热身后全力、均匀地跑满 30 分钟。主段用于校准阈值配速，后 20 分钟的平均心率作为阈值心率的现场估计。"
-            : "热身后按体感（吃力但可持续）均匀跑 25 分钟，不追配速。它只提供稳定心率，不当作全力成绩。")
+            : kind == "speed_test"
+              ? "热身后全力、均匀地跑 6 分钟。以主段内最快的连续 6 分钟计速度能力（v6、Z5）。"
+              : "热身后按体感（吃力但可持续）均匀跑 25 分钟，不追配速。它只提供稳定心率，不当作全力成绩。")
             .font(.callout)
         }
         Section("主段") {
@@ -236,7 +276,7 @@ struct WorkoutDetail: View {
           }
         }
       }
-      .navigationTitle(RunningFitnessText.effortName(kind))
+      .navigationTitle(kind == "speed_test" ? "6 分钟速度测试" : RunningFitnessText.effortName(kind))
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("取消") { segmentKind = nil } }
         ToolbarItem(placement: .confirmationAction) {
@@ -244,7 +284,7 @@ struct WorkoutDetail: View {
             let start = segmentStartMinute * 60
             segmentKind = nil
             submitEffort(kind, segment: ["startOffsetSeconds": .int(Int64(start)), "durationSeconds": .int(Int64(segmentSeconds(kind))),
-              "protocol": .string(kind == "maximal_time_trial" ? "rai.tt30/1" : "rai.controlled25/1")])
+              "protocol": .string(segmentProtocol(kind))])
           }.disabled(!fits)
         }
       }

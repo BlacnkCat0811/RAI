@@ -36,6 +36,13 @@ const productWorkoutFrom = ` FROM workouts w
  WHERE r.dataset_id=w.dataset_id AND r.stack_id=` + productActiveStack + ` AND r.workout_uuid=w.workout_uuid AND r.load IS NOT NULL AND failure.failed IS NOT TRUE LIMIT 1) m ON true `
 const productDistance = `COALESCE((w.payload->'workout'->'totalDistance'->>'value')::float8,e.total_distance_m)`
 
+const productWorkoutIndoor = `
+ LEFT JOIN LATERAL (
+  SELECT COALESCE((SELECT x.metadata->'HKIndoorWorkout' FROM workout_enrichments x
+    WHERE x.dataset_id=w.dataset_id AND x.workout_uuid=w.workout_uuid AND x.metadata ? 'HKIndoorWorkout'
+    ORDER BY x.observed_at_us DESC,x.source_version DESC LIMIT 1), w.payload#>'{metadata,HKIndoorWorkout}') AS value
+ ) location ON true`
+
 func (s *Store) ProductWorkouts(ctx context.Context, p syncing.Principal, before string, limit int, id string) (product.Page, error) {
 	out := product.Page{Items: []product.Workout{}}
 	if limit < 1 || limit > 50 {
@@ -102,7 +109,12 @@ func (s *Store) ProductWorkoutsInWindow(ctx context.Context, p syncing.Principal
 // ORDER BY and LIMIT clauses.
 func (s *Store) queryProductWorkouts(ctx context.Context, where string, args ...any) ([]product.Workout, error) {
 	items := []product.Workout{}
-	rows, e := s.Pool.Query(ctx, `SELECT w.workout_uuid::text,w.event_start,w.activity_type,w.duration_us/1000000.0,`+productDistance+`,COALESCE(m.metrics,'[]'::jsonb),COALESCE(failure.failed,false)`+productWorkoutFrom+where, args...)
+	rows, e := s.Pool.Query(ctx, `SELECT w.workout_uuid::text,w.event_start,w.activity_type,w.duration_us/1000000.0,`+productDistance+`,
+ CASE jsonb_typeof(location.value)
+  WHEN 'boolean' THEN location.value::boolean
+  WHEN 'number' THEN location.value <> '0'::jsonb
+  WHEN 'object' THEN CASE WHEN jsonb_typeof(location.value->'value')='boolean' THEN (location.value->'value')::boolean END
+ END,COALESCE(m.metrics,'[]'::jsonb),COALESCE(failure.failed,false)`+productWorkoutFrom+productWorkoutIndoor+where, args...)
 	if e != nil {
 		return nil, e
 	}
@@ -112,7 +124,7 @@ func (s *Store) queryProductWorkouts(ctx context.Context, where string, args ...
 		var t time.Time
 		var b []byte
 		var failed bool
-		if e = rows.Scan(&v.ID, &t, &v.ActivityType, &v.DurationS, &v.DistanceM, &b, &failed); e != nil {
+		if e = rows.Scan(&v.ID, &t, &v.ActivityType, &v.DurationS, &v.DistanceM, &v.Indoor, &b, &failed); e != nil {
 			return nil, e
 		}
 		v.StartUs = t.UnixMicro()

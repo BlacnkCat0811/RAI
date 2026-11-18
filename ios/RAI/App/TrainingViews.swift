@@ -312,6 +312,10 @@ func reasonText(_ reason: String) -> String {
     "explicit_skip": "本次训练已跳过", "analysis_pending": "跑步分析还没完成",
     "no_comparable_target": "没有可比较的计划目标", "duration_distance_disagree": "距离与时长表现不一致",
     "user_added": "你手动添加的训练",
+    "user_key_session_day": "今天已安排能力测试或其他手动强度课",
+    "user_key_session_spacing": "能力测试前后安排低强度恢复",
+    "user_key_session_budget": "为能力测试预留本周训练量",
+    "user_key_session_exceeds_budget": "手动强度课已超过本周预算，自动训练已减少，请结合恢复情况调整",
     // Adaptive plan (training_plan/v4).
     "mode_fitness": "没有比赛目标：根据近期训练情况每周自动安排", "mode_race": "按比赛日期倒排训练阶段",
     "week_state_start": "本周按近期训练量起步", "week_state_progress": "上周完成良好，本周小幅加量",

@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"rai/server/internal/analysis"
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
+	rf "rai/server/internal/runfitness"
 	"rai/server/internal/storage/postgres"
 	"rai/server/internal/syncing"
 )
@@ -41,6 +43,7 @@ func TestModelPerfRealistic(t *testing.T) {
 	now := time.Now().In(loc)
 	seedDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	var latest string
+	var testIDs []string
 	runs := 0
 	for d := 185; d >= 0; d-- {
 		if d%3 == 1 { // rest days
@@ -63,6 +66,9 @@ func TestModelPerfRealistic(t *testing.T) {
 			t.Fatalf("synthetic ingestion failed: %+v", o)
 		}
 		latest = id
+		if d%15 == 0 && d > 0 && d <= 90 {
+			testIDs = append(testIDs, id)
+		}
 		runs++
 	}
 	today, _ := runStackDay(t, f, nil, stackDayOptions{})
@@ -192,4 +198,20 @@ func TestModelPerfRealistic(t *testing.T) {
 		t.Fatal(e)
 	}
 	read("pace_replay", 5, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
+	// Prepare confirmed tests whose before-state has no daily publication.
+	// The guide only needs the published retest verdicts, even on this cold path.
+	for _, id := range testIDs {
+		if _, err := f.s.CommitModelInput(ctx, f.p, modelinput.Request{
+			ID: syncing.NewID(), Kind: "workout_effort", SubjectKey: "athlete",
+			EffectiveFrom: now.Add(-time.Hour).Format(time.RFC3339), Provenance: "synthetic model performance",
+			Payload: modelinput.Payload{"workoutID": id, "mode": "maximal_time_trial", "userConfirmed": true,
+				"segment": map[string]any{"startOffsetSeconds": 600.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("field_test_guide", 10, func() error {
+		_, e := f.s.ReadFieldTestGuide(ctx, f.p, rf.TestProtocolTT30, nil, time.Now().UTC())
+		return e
+	})
 }

@@ -2,8 +2,12 @@
 """Fail closed on client capabilities that the RAI product contract forbids.
 
 This is a source-level guard, not a substitute for runtime permission review.
-It keeps the read-only HealthKit, no-WorkoutKit-mutation, no-notification and
-active-only product boundaries visible in every local gate.
+It keeps the read-only HealthKit, no-notification and active-only product
+boundaries visible in every local gate. WorkoutKit (decided 2026-11-18) may
+only appear in ios/RAI/App/Watch/, where the App opens guided workouts in the
+Apple Watch Workout app and reads HKWorkout.workoutPlan; WorkoutScheduler
+(watch calendar scheduling) stays forbidden everywhere until the
+training-plan scheduling design admits it with its own authorization.
 """
 from pathlib import Path
 import sys
@@ -12,11 +16,14 @@ root = Path(__file__).resolve().parent.parent
 files = [p for base in (root / "ios/RAI/App", root / "ios/RAI/Sources")
          if base.exists() for p in base.rglob("*.swift")]
 problems = []
+watch_dir = root / "ios/RAI/App/Watch"
 for p in files:
     rel = p.relative_to(root)
     text = p.read_text(errors="replace")
+    if "import WorkoutKit" in text and watch_dir not in p.parents:
+        problems.append(f"{rel}: WorkoutKit is only allowed in ios/RAI/App/Watch/")
     for pat in ("HKHealthStore().save", "saveObject(", "deleteObject(",
-                "import WorkoutKit", "WKWorkoutScheduler", "WorkoutScheduler",
+                "WKWorkoutScheduler", "WorkoutScheduler",
                 "UNUserNotificationCenter", "import UserNotifications",
                 "channel=candidate", "/candidate"):
         if pat in text:
@@ -29,4 +36,4 @@ if problems:
     print("PRODUCT BOUNDARY FAIL")
     print("\n".join(problems))
     sys.exit(1)
-print(f"PRODUCT BOUNDARY PASS files={len(files)} readOnlyHealthKit=true workoutKitMutation=false notifications=false candidateAccess=false")
+print(f"PRODUCT BOUNDARY PASS files={len(files)} readOnlyHealthKit=true workoutKitOnlyInWatch=true workoutScheduler=false notifications=false candidateAccess=false")

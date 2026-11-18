@@ -3,6 +3,7 @@
 本目录是按《RAI-Go-PostgreSQL架构重设计与实施方案》新建的独立工程。`../running` 仅为旧系统参考，未经用户另行要求不得修改它。
 
 - 原生 iOS、只读 HealthKit、WorkoutKit 排程独立授权；不增加 Web、Watch 或桌面客户端。
+  - 已定调（2026-11-18）：允许用 WorkoutKit 把跑步能力测试推到 Apple Watch（iOS 上用系统预览 `workoutPreview` 由用户添加到手表；`openInWorkoutApp()` 仅 watchOS 可用；读 `HKWorkout.workoutPlan` 识别），后期训练计划也会排课到手表。WorkoutKit 只放在 `ios/RAI/App/Watch/`；`WorkoutScheduler` 日程排程由训练计划排课方案放开并单独授权；推送通知、HealthKit 写入仍禁止。产品边界门禁随实施修改，详见《RAI-跑步能力测试功能设计与实施方案-2026-11-18》第 6 节。
 - 后端 Go 模块化单体、PostgreSQL 18、pgx/v5、sqlc；API 与 Worker 同镜像。
 - 原始事实、删除屏障、提交日志、分析待办及最终回执必须在同一事务提交。dataset 行锁产生提交顺序；禁止用 sequence 当下载水位。
 - 同步按“原始载荷落库、服务端只解释已知字段、未知字段保留不丢”执行：客户端原始 JSON 字节原样入库，服务端只把已知字段投影为事实；无法解释的字段、流、样本、点留在原始载荷中，不阻断整包。上传不可变、重试返回原回执。
