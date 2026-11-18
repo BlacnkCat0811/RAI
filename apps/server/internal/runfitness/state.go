@@ -203,9 +203,12 @@ func raisesCurve(full, base FitResult) bool {
 }
 
 // CalculateState rebuilds one evaluation day from its bounded evidence.
-func CalculateState(in StateInput) State {
-	p := DefaultPolicy()
-	out := State{Schema: Schema, Algorithm: Algorithm, Version: Version, ConfigHash: ConfigHash(), RatingPolicy: RatingPolicy, DatasetID: in.DatasetID,
+func CalculateState(in StateInput) State { return CalculateStateWithPolicy(DefaultPolicy(), in) }
+
+// CalculateStateWithPolicy is CalculateState under an explicit policy, for
+// offline parameter backtests. Its ConfigHash is the policy's own hash.
+func CalculateStateWithPolicy(p Policy, in StateInput) State {
+	out := State{Schema: Schema, Algorithm: Algorithm, Version: Version, ConfigHash: digest(p), RatingPolicy: RatingPolicy, DatasetID: in.DatasetID,
 		Date: in.Date, AsOf: in.AsOf, Status: "insufficient_evidence", Freshness: "expired", Reasons: []string{}, Evidence: []EvidenceRef{}, Observations: []SingleBrief{},
 		Predictions: []Prediction{}, RacePaces: []RacePace{}, Singles: []SingleResult{}, Overall: Overall{Basis: "none"}, InputHash: Hash(in)}
 	out.Dimensions = Dimensions{

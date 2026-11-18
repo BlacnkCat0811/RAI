@@ -209,9 +209,13 @@ func scoreVT(vT, bL float64) float64 {
 
 // Single computes one Workout's single-run fitness. It never reads long-term
 // fitness and never uses evidence after this Workout.
-func Single(in SingleInput) SingleResult {
-	p := DefaultPolicy()
-	out := SingleResult{Schema: SingleSchema, ConfigHash: ConfigHash(), WorkoutID: in.WorkoutID, Day: in.Day, Start: in.Start, End: in.End, KnownAt: in.KnownAt,
+func Single(in SingleInput) SingleResult { return SingleWithPolicy(DefaultPolicy(), in) }
+
+// SingleWithPolicy is Single under an explicit policy. Production uses
+// DefaultPolicy through Single; other policies exist for offline parameter
+// backtests and carry their own ConfigHash.
+func SingleWithPolicy(p Policy, in SingleInput) SingleResult {
+	out := SingleResult{Schema: SingleSchema, ConfigHash: digest(p), WorkoutID: in.WorkoutID, Day: in.Day, Start: in.Start, End: in.End, KnownAt: in.KnownAt,
 		SourceEpoch: in.SourceEpoch, Status: "insufficient_evidence", EvidenceTypes: []string{}, Reasons: []string{}, Demonstrated: []Demonstrated{}}
 	f := in.Features
 	if f == nil || f.Schema != wf.RunFitnessSchema {

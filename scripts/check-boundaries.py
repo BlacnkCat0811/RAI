@@ -16,7 +16,20 @@ for package in packages:
     path = package['ImportPath']
     if path == 'rai/server/internal/admin' or path.startswith('rai/server/migrations') or path.startswith('github.com/pressly/goose'):
         raise SystemExit('FAIL: online graph reaches maintenance package: ' + path)
-print('PASS: online import graph excludes admin, migration and goose (%d packages)' % len(packages))
+    if path == 'rai/server/internal/runfitness/backtest':
+        raise SystemExit('FAIL: online graph reaches the offline running-fitness backtest: ' + path)
+print('PASS: online import graph excludes admin, migration, goose and the running-fitness backtest (%d packages)' % len(packages))
+
+# The running-fitness backtest is offline research: pure, no database,
+# network, filesystem, randomness source or clock.
+backtest = json.loads(subprocess.check_output(['go', 'list', '-json', './internal/runfitness/backtest'], cwd=root, text=True))
+for dependency in backtest.get('Imports', []):
+    if dependency.startswith(('rai/server/internal/storage', 'rai/server/internal/admin', 'rai/server/internal/httpapi', 'github.com/', 'net', 'os', 'database/', 'math/rand')):
+        raise SystemExit('FAIL: running-fitness backtest reaches I/O: ' + dependency)
+for source in (root / 'internal/runfitness/backtest').glob('*.go'):
+    if not source.name.endswith('_test.go') and 'time.Now(' in source.read_text():
+        raise SystemExit('FAIL: running-fitness backtest reads the clock: ' + str(source))
+print('PASS: running-fitness backtest is pure and offline')
 
 algorithms = json.loads(subprocess.check_output(['go', 'list', '-json', './internal/analysis'], cwd=root, text=True))
 for dependency in algorithms.get('Imports', []):
