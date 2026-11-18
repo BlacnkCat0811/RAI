@@ -91,6 +91,14 @@ func (s *Store) ExportRunFitness(ctx context.Context, dataset, stack, from, thro
 	} else {
 		last = end
 	}
+	// Features computed here (cache misses) need a snapshot generation >= 1,
+	// as in a day release; the dataset's latest generation stands in for the
+	// release target. It is recorded in the features only, never in the
+	// single-run input.
+	var generation int64
+	if err = tx.QueryRow(ctx, `SELECT GREATEST(COALESCE(max(generation),1),1) FROM dirty_scopes WHERE dataset_id=$1`, dataset).Scan(&generation); err != nil {
+		return out, err
+	}
 	inputs, err := stackInputs(ctx, tx, dataset, captured)
 	if err != nil {
 		return out, err
@@ -105,7 +113,7 @@ func (s *Store) ExportRunFitness(ctx context.Context, dataset, stack, from, thro
 			blockEnd = last
 		}
 		// stackWorkouts is inclusive at both ends; drop the shared boundary.
-		workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset}, stack, block, blockEnd, captured, 0)
+		workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, block, blockEnd, captured, 0)
 		if err != nil {
 			return out, fmt.Errorf("load workouts: %w", err)
 		}

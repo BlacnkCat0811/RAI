@@ -72,6 +72,24 @@ func TestRunFitnessExportReproducesPublishedState(t *testing.T) {
 			published.Params, published.Overall, published.Status)
 	}
 
+	// Without cached per-Workout rows the export computes features itself
+	// (the path a never-published Workout takes) and must get the same input.
+	if _, err := f.s.Pool.Exec(ctx, `DELETE FROM model_workout_results WHERE dataset_id=$1`, f.p.DatasetID); err != nil {
+		t.Fatal(err)
+	}
+	cold, err := f.s.ExportRunFitness(ctx, f.p.DatasetID, modelmanifest.StackID(), from, through, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cold.Workouts) != len(export.Workouts) || cold.Excluded["workout_failure"] != 1 {
+		t.Fatalf("cold export %d workouts, excluded %v", len(cold.Workouts), cold.Excluded)
+	}
+	for i := range cold.Workouts {
+		if !same(cold.Workouts[i].SingleInput(), export.Workouts[i].SingleInput()) {
+			t.Fatalf("cold export differs for %s", cold.Workouts[i].ID)
+		}
+	}
+
 	if _, err := f.s.ExportRunFitness(ctx, f.p.DatasetID, modelmanifest.StackID(), through, from, time.Now().UTC()); err != postgres.ErrRunFitnessExportRange {
 		t.Fatalf("reversed range: %v", err)
 	}
