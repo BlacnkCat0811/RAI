@@ -47,7 +47,6 @@ struct WorkoutDetail: View {
           summaryPanel(detail)
           trainingEffectPanel(detail)
           referencePanel(detail)
-          effectPanel(detail)
           ForEach(WorkoutMetricKind.allCases) { metric in
             VStack(alignment: .leading, spacing: 8) {
               WorkoutSeriesChart(
@@ -444,8 +443,7 @@ struct WorkoutDetail: View {
     .accessibilityIdentifier("workout.summary.environment")
   }
 
-  /// Aerobic and anaerobic training effect, each 0.0-5.0. Unavailable scores
-  /// show "—" with an actionable reason; the stimulus-type card stays separate.
+  /// Heart-rate values and their sources used to analyse this run.
   @ViewBuilder private func referencePanel(_ detail: WorkoutDetailResponse) -> some View {
     if let reference = detail.heartRateReference {
       VStack(alignment: .leading, spacing: 8) {
@@ -522,54 +520,6 @@ struct WorkoutDetail: View {
   private func trainingEffectNotes(_ effect: WorkoutTrainingEffect) -> [String] {
     var seen = Set<String>()
     return [effect.aerobic, effect.anaerobic].compactMap { $0 }.flatMap(TrainingEffectText.reasons).filter { seen.insert($0).inserted }
-  }
-
-  @ViewBuilder private func effectPanel(_ detail: WorkoutDetailResponse) -> some View {
-    let zones = detail.zoneSummary
-    let scores = (zones?.stimulusScores ?? []).filter { $0.qualifyingSeconds > 0 || $0.score > 0 }
-      .sorted { $0.score == $1.score ? $0.stimulusType < $1.stimulusType : $0.score > $1.score }
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        Text("刺激类型").font(.headline)
-        Spacer()
-      }
-      if let primary = scores.first {
-        HStack(alignment: .bottom, spacing: 12) {
-          VStack(alignment: .leading, spacing: 4) {
-            Text("主要效果").font(.caption).foregroundStyle(RAITheme.secondary)
-            Text(stimulusName(primary.stimulusType)).font(.title3.weight(.semibold))
-            Text("有效时长 \(ProductFormat.duration(primary.qualifyingSeconds)) / 目标 \(ProductFormat.duration(primary.targetSeconds))")
-              .font(.caption2.monospacedDigit()).foregroundStyle(RAITheme.secondary)
-          }
-          Spacer(minLength: 8)
-          VStack(alignment: .trailing, spacing: 3) {
-            Text(percent(primary.score)).font(.title2.weight(.semibold).monospacedDigit()).foregroundStyle(RAITheme.amber)
-            Text("目标完成度").font(.caption2).foregroundStyle(RAITheme.secondary)
-          }
-        }
-      } else if detail.workout.analysisStatus != "published" {
-        Text("分析完成后显示刺激类型。")
-          .font(.footnote).foregroundStyle(RAITheme.secondary)
-      } else if let zones, zones.stimulusType == "unclassified" {
-        // Stimulus is scored from heart-rate zones against a matched plan;
-        // pace zones are descriptive only and never classify it.
-        Text(zones.heartRateExposure.isEmpty
-             ? "这次跑步缺少心率区间，暂时无法归类刺激类型。"
-             : "这次跑步没有匹配的训练计划，暂不归类刺激类型。")
-          .font(.footnote).foregroundStyle(RAITheme.secondary)
-      } else {
-        Text("这次跑步暂无刺激类型数据").font(.footnote).foregroundStyle(RAITheme.secondary)
-      }
-      if let zones, !zones.secondaryStimulusTypes.isEmpty {
-        Text("次要效果：\(zones.secondaryStimulusTypes.map(stimulusName).joined(separator: "、"))")
-          .font(.caption).foregroundStyle(RAITheme.secondary)
-      }
-      ForEach(scores) { score in
-        WorkoutStatLine(label: stimulusName(score.stimulusType), value: "\(percent(score.score)) · \(ProductFormat.duration(score.qualifyingSeconds))",
-                        fraction: score.score, note: nil)
-      }
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
-      .accessibilityIdentifier("workout.training-effect")
   }
 
   @ViewBuilder private func segmentsOrSplits(detail: WorkoutDetailResponse, series: WorkoutSeriesResponse?) -> some View {
@@ -1082,7 +1032,6 @@ struct WorkoutZoneCard: View {
 /// Pace exposure against the running-fitness zones published before this run.
 struct WorkoutPaceZoneCard: View {
   let zones: WorkoutZoneSummary
-  @State private var showDistances = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -1099,12 +1048,6 @@ struct WorkoutPaceZoneCard: View {
                             fraction: band?.canClassify == false ? nil : zone.fraction)
           }
         }
-        DisclosureGroup("速度积分距离", isExpanded: $showDistances) {
-          ForEach(zones.paceExposure) { zone in
-            LabeledContent(zone.zone, value: zones.paceBand(zone.zone)?.canClassify == false ? "—" : "\(ProductFormat.distance(zone.distanceMeters)) km")
-          }
-          Text("由有效速度积分，可能与运动记录总距离不同").font(.caption2)
-        }.font(.caption)
         if let unknown = zones.paceUnknownSeconds, unknown > 0 {
           Text("另有 \(ProductFormat.duration(unknown)) 未分类")
             .font(.caption2).foregroundStyle(RAITheme.secondary)

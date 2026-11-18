@@ -64,7 +64,7 @@
     `zone_anchor_conflict`、`speed_unavailable`、`zone_evidence_insufficient`（有效速度均落在不可分类区间）、
     `timing_unavailable`（暂停／时长不确定，可分析时长为 0）、`input_unavailable`（分析输入不可读或超限）。
     非 `available` 时 `paceExposure` 为空。配速分区独立于当天分析与心率发布；未发布分析的 `zoneSummary` 心率／刺激字段保持空或未分类。
-    iOS 显示零暴露区间、证据不足的“—”、未分类时长；速度积分距离收在展开项。旧服务缺字段时显示可用信息或刷新提示。
+    iOS 显示零暴露区间、证据不足的“—”、未分类时长；跑步详情不展示速度积分距离或刺激类型卡片。旧服务缺字段时显示可用信息或刷新提示。
   - iOS 周／月统计完整读取列表游标链，仅请求所选周期跑步的详情；使用 overview 的数据集时区，周一为周起点，
     跨午夜跑步按开始日计入。分区百分比以本期已知总距离为分母，包含未分类距离，不是心率时长占比。
 - 分析：`GET /v2/analysis/parameters`、`/vo2max-sources`、`/athlete`、`/athlete/history`、`/athlete/diagnostics`、
