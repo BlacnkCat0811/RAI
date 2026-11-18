@@ -175,7 +175,7 @@ struct HomeView: View {
       .foregroundStyle(sync.error == nil ? RAIColors.graphite : RAIColors.primary)
       .padding(.horizontal, 12)
       .padding(.vertical, 8)
-      .raiInteractiveGlass(in: Capsule(), prominent: sync.error != nil)
+      .raiInteractiveGlass(in: Capsule(), tone: sync.error == nil ? .neutral : .highlighted)
     }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("home.sync")
   }
   private var syncLabel: String {
@@ -209,7 +209,7 @@ struct SetupCard: View {
         } label: {
           Text("去连接").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
             .foregroundStyle(RAIColors.onDark)
-            .background { RAIDarkGlassSurface(shape: Capsule()) }
+            .raiInteractiveGlass(in: Capsule(), tone: .dark)
         }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("setup.connect")
       } else if !authorized {
         Button {
@@ -217,7 +217,7 @@ struct SetupCard: View {
         } label: {
           Text("授权读取健康数据").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
             .foregroundStyle(RAIColors.onDark)
-            .background { RAIDarkGlassSurface(shape: Capsule()) }
+            .raiInteractiveGlass(in: Capsule(), tone: .dark)
         }.buttonStyle(RAIPressStyle()).disabled(sync.busy).accessibilityIdentifier("setup.authorize")
       }
     }.padding(RAISpacing.cardPaddingLarge).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)

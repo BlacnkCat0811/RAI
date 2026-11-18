@@ -868,6 +868,8 @@ struct RAIApp: App {
                     get: { model.connectionNotice != nil }, set: { if !$0 { model.connectionNotice = nil } })) {
                     Button("好") { model.connectionNotice = nil }
                 } message: { Text(model.connectionNotice ?? "") }
+                .tint(RAIColors.graphite)
+                .symbolRenderingMode(.monochrome)
                 .task {
                     if await model.runDebugAcceptanceIfRequested() { return }
                     model.scanHealthChanges(newWake: true)

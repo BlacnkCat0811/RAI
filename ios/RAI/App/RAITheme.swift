@@ -18,80 +18,63 @@ enum RAIRenderer {
 
 // MARK: - Design Tokens
 
-/// Neutral monochrome Pearl / Silver / Graphite palette. Zero decorative hue.
+/// One sRGB white component keeps text, materials, and charts on the same neutral scale.
 enum RAIColors {
-  // Level 1 — Primary Ink (hero metrics, titles, primary labels)
-  static let primary = Color(red: 0.075, green: 0.078, blue: 0.086)
-  static let onDark = Color(red: 0.976, green: 0.980, blue: 0.984)
+  static let primary = Color(white: 0.07)
+  static let onDark = Color.white
+  static let graphite = Color(white: 0.19)
+  static let graphiteMid = Color(white: 0.31)
+  static let secondary = Color(white: 0.36)
+  static let tertiary = Color(white: 0.42)
 
-  // Level 2 — Graphite (icons, card titles, active data, selected controls)
-  static let graphite = Color(red: 0.196, green: 0.204, blue: 0.220)
-  static let graphiteMid = Color(red: 0.329, green: 0.341, blue: 0.361)
+  static let track = primary.opacity(0.09)
+  static let trackStrong = primary.opacity(0.17)
+  static let divider = primary.opacity(0.12)
+  static let surfaceMuted = Color(white: 0.88)
+  static let innerFill = primary.opacity(0.045)
 
-  // Level 3 — Secondary Gray (units, captions, timestamps, inactive controls)
-  static let secondary = Color(red: 0.439, green: 0.451, blue: 0.471)
-  static let tertiary = Color(red: 0.576, green: 0.588, blue: 0.608)
+  static let backgroundTop = Color(white: 0.97)
+  static let backgroundMid = Color(white: 0.92)
+  static let backgroundBottom = Color(white: 0.86)
+  static let ambientPearlSheen = Color.white.opacity(0.72)
+  static let ambientSilverShade = Color(white: 0.76).opacity(0.42)
+  static let surface = Color(white: 0.98)
 
-  // Level 4 — Silver Track, Dividers & Inner Recess
-  static let track = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.085)
-  static let trackStrong = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.15)
-  static let divider = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.095)
-  static let surfaceMuted = Color(red: 0.898, green: 0.902, blue: 0.914)
-  static let innerFill = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.045)
-  static let innerStroke = Color.white.opacity(0.55)
-
-  // Level 5 — Pearl White & Silver Ambient Environment (#F8F8F9 / #F3F3F4 / #ECEDEF)
-  static let backgroundTop = Color(red: 0.973, green: 0.973, blue: 0.976)       // #F8F8F9
-  static let backgroundMid = Color(red: 0.953, green: 0.953, blue: 0.957)       // #F3F3F5
-  static let backgroundBottom = Color(red: 0.922, green: 0.925, blue: 0.933)    // #EBECF0
-  static let ambientPearlSheen = Color.white.opacity(0.60)
-  static let ambientSilverShade = Color(red: 0.855, green: 0.863, blue: 0.878).opacity(0.45)
-  static let surface = Color(red: 0.976, green: 0.980, blue: 0.984)
-
-  // Unified Top-Left Lighting Optical Rim & Specular Highlights
   static let glassHighlightTop = Color.white.opacity(0.92)
   static let glassHighlightMid = Color.white.opacity(0.32)
-  static let glassEdgeBottom = Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.085)
-  static let glassInteractiveEdge = Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.11)
+  static let glassEdgeBottom = primary.opacity(0.10)
+  static let glassInteractiveEdge = primary.opacity(0.16)
 
-  // Frosted Glass Glaze Tints (balanced translucency so background depth refracts cleanly)
+  // Frosted content surfaces and the material fallback on earlier systems.
   static let glassLevel1Top = Color.white.opacity(0.28)
-  static let glassLevel1Bottom = Color(red: 0.935, green: 0.938, blue: 0.948).opacity(0.14)
+  static let glassLevel1Bottom = surfaceMuted.opacity(0.14)
   static let glassLevel2Top = Color.white.opacity(0.36)
-  static let glassLevel2Bottom = Color(red: 0.935, green: 0.938, blue: 0.948).opacity(0.18)
+  static let glassLevel2Bottom = surfaceMuted.opacity(0.18)
   static let glassLevel3Top = Color.white.opacity(0.44)
-  static let glassLevel3Bottom = Color(red: 0.945, green: 0.948, blue: 0.958).opacity(0.24)
+  static let glassLevel3Bottom = surfaceMuted.opacity(0.24)
   static let glassLevel4Top = Color.white.opacity(0.56)
-  static let glassLevel4Bottom = Color(red: 0.945, green: 0.950, blue: 0.960).opacity(0.28)
+  static let glassLevel4Bottom = surfaceMuted.opacity(0.28)
 
-  // No-Metal Fallback Translucent Surfaces
   static let glassFallbackLightTop = Color.white.opacity(0.68)
-  static let glassFallbackLightBottom = Color(red: 0.940, green: 0.943, blue: 0.953).opacity(0.56)
-  static let glassFallbackStandardTop = Color.white.opacity(0.76)
-  static let glassFallbackStandardBottom = Color(red: 0.945, green: 0.948, blue: 0.957).opacity(0.64)
-  static let glassFallbackProminentTop = Color.white.opacity(0.84)
-  static let glassFallbackProminentBottom = Color(red: 0.950, green: 0.953, blue: 0.961).opacity(0.74)
+  static let glassFallbackLightBottom = surfaceMuted.opacity(0.50)
+  static let glassFallbackStandardTop = Color.white.opacity(0.78)
+  static let glassFallbackStandardBottom = surfaceMuted.opacity(0.56)
+  static let glassFallbackProminentTop = Color.white.opacity(0.90)
+  static let glassFallbackProminentBottom = Color(white: 0.94).opacity(0.70)
 
-  // Interactive & Dark Smoked Titanium Glass
   static let glassInteractiveTint = Color.white.opacity(0.16)
-  static let darkGlassTop = Color(red: 0.21, green: 0.22, blue: 0.24).opacity(0.82)
-  static let darkGlassBottom = Color(red: 0.09, green: 0.095, blue: 0.11).opacity(0.90)
-  static let darkGlassTint = Color(red: 0.16, green: 0.17, blue: 0.19).opacity(0.72)
+  static let darkGlassTop = graphite.opacity(0.92)
+  static let darkGlassBottom = primary.opacity(0.97)
+  static let darkGlassTint = Color(white: 0.13)
   static let darkGlassHighlight = Color.white.opacity(0.42)
   static let darkGlassEdge = Color.black.opacity(0.30)
+  static let formRowFallback = Color.white.opacity(0.72)
 
-  // Ambient Shadows (minimal separation only; glass reads via sheen + rim even without shadow)
-  static let glassShadow = Color.black.opacity(0.028)
-  static let glassInteractiveShadow = Color.black.opacity(0.05)
-
-  static let formRowFallback = Color.white.opacity(0.62)
-
-  // Monochrome Semantic Tones (contrast, weight, border — zero color)
-  static let statusNormalFill = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.058)
-  static let statusNormalBorder = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.105)
-  static let statusAttentionFill = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.11)
-  static let statusAttentionBorder = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.24)
-  static let statusDarkFill = Color(red: 0.145, green: 0.153, blue: 0.165)
+  static let statusNormalFill = primary.opacity(0.058)
+  static let statusNormalBorder = primary.opacity(0.13)
+  static let statusAttentionFill = primary.opacity(0.11)
+  static let statusAttentionBorder = primary.opacity(0.24)
+  static let statusDarkFill = Color(white: 0.15)
 }
 
 enum RAIRadius {
@@ -159,10 +142,10 @@ enum RAIChartStyle {
 
   // Distinct Monochrome Load Focus Steps:
   // Pale Silver (Low Aerobic) -> Medium Graphite (High Aerobic) -> Obsidian (Anaerobic) -> Translucent Track (Unclassified)
-  static let intensityLow = Color(red: 0.71, green: 0.72, blue: 0.75)
-  static let intensityHigh = Color(red: 0.39, green: 0.41, blue: 0.44)
+  static let intensityLow = Color(white: 0.70)
+  static let intensityHigh = Color(white: 0.40)
   static let intensityPeak = RAIColors.primary
-  static let intensityUnclassified = Color(red: 0.07, green: 0.08, blue: 0.10).opacity(0.11)
+  static let intensityUnclassified = RAIColors.primary.opacity(0.11)
 
   static let scoreBands: [(Double, Color)] = [
     (0.33, RAIColors.primary.opacity(0.38)),
@@ -211,37 +194,39 @@ enum RAIGlassLevel {
   case floating  // Level 4: Floating controls, tab dock, chart tooltips, modal accents
 }
 
-/// Configures native iOS monochrome material appearance for Navigation Bars,
-/// Tab Bars (fallback pre-iOS 26), and Segmented Controls.
+/// Shares the app palette with controls and presentations hosted by UIKit.
 enum RAIAppAppearance {
   @MainActor
   static func configure() {
-    let ink = UIColor(red: 0.075, green: 0.078, blue: 0.086, alpha: 1)
-    let graphite = UIColor(red: 0.196, green: 0.204, blue: 0.220, alpha: 1)
-    let secondary = UIColor(red: 0.439, green: 0.451, blue: 0.471, alpha: 1)
+    let ink = UIColor(RAIColors.primary)
+    let graphite = UIColor(RAIColors.graphite)
+    let secondary = UIColor(RAIColors.secondary)
 
-    let scrollEdgeNav = UINavigationBarAppearance()
-    scrollEdgeNav.configureWithTransparentBackground()
-    scrollEdgeNav.titleTextAttributes = [.foregroundColor: ink]
-    scrollEdgeNav.largeTitleTextAttributes = [.foregroundColor: ink]
-
-    let standardNav = UINavigationBarAppearance()
-    standardNav.configureWithDefaultBackground()
-    standardNav.backgroundEffect = UIBlurEffect(style: .systemThinMaterialLight)
-    standardNav.backgroundColor = UIColor(red: 0.965, green: 0.968, blue: 0.973, alpha: 0.34)
-    standardNav.shadowColor = UIColor(red: 0.07, green: 0.08, blue: 0.10, alpha: 0.08)
-    standardNav.titleTextAttributes = [.foregroundColor: ink]
-    standardNav.largeTitleTextAttributes = [.foregroundColor: ink]
-
+    UIWindow.appearance().tintColor = graphite
+    UISwitch.appearance().onTintColor = graphite
     let navBar = UINavigationBar.appearance()
-    navBar.scrollEdgeAppearance = scrollEdgeNav
-    navBar.standardAppearance = standardNav
-    navBar.compactAppearance = standardNav
     navBar.tintColor = graphite
+    if #unavailable(iOS 26) {
+      let scrollEdgeNav = UINavigationBarAppearance()
+      scrollEdgeNav.configureWithTransparentBackground()
+      scrollEdgeNav.titleTextAttributes = [.foregroundColor: ink]
+      scrollEdgeNav.largeTitleTextAttributes = [.foregroundColor: ink]
+
+      let standardNav = UINavigationBarAppearance()
+      standardNav.configureWithDefaultBackground()
+      standardNav.backgroundEffect = UIBlurEffect(style: .systemThinMaterialLight)
+      standardNav.backgroundColor = UIColor(RAIColors.surface.opacity(0.34))
+      standardNav.shadowColor = ink.withAlphaComponent(0.08)
+      standardNav.titleTextAttributes = scrollEdgeNav.titleTextAttributes
+      standardNav.largeTitleTextAttributes = scrollEdgeNav.largeTitleTextAttributes
+      navBar.scrollEdgeAppearance = scrollEdgeNav
+      navBar.standardAppearance = standardNav
+      navBar.compactAppearance = standardNav
+    }
 
     let seg = UISegmentedControl.appearance()
-    seg.selectedSegmentTintColor = UIColor(red: 0.985, green: 0.988, blue: 0.992, alpha: 0.95)
-    seg.backgroundColor = UIColor(red: 0.07, green: 0.08, blue: 0.10, alpha: 0.065)
+    seg.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.95)
+    seg.backgroundColor = ink.withAlphaComponent(0.09)
     seg.setTitleTextAttributes([.foregroundColor: secondary, .font: UIFont.systemFont(ofSize: 13, weight: .medium)], for: .normal)
     seg.setTitleTextAttributes([.foregroundColor: ink, .font: UIFont.systemFont(ofSize: 13, weight: .semibold)], for: .selected)
   }
@@ -274,8 +259,8 @@ struct AmbientBackground: View {
   }
 }
 
-/// Multi-level Liquid Glass container implementing Unified Top-Left Lighting:
-/// Material base + translucent neutral glaze + internal top-left specular sheen + directional glass rim + whisper shadow.
+/// Prominent cards and floating callouts use native glass. Dense content cards
+/// use a quieter frosted surface so labels and chart marks stay legible.
 struct RAIGlassSurface: ViewModifier {
   var level: RAIGlassLevel = .standard
   var radius: CGFloat = RAIRadius.card
@@ -284,6 +269,12 @@ struct RAIGlassSurface: ViewModifier {
   func body(content: Content) -> some View {
     if level == .none {
       content
+    } else if #available(iOS 26, *), RAIRenderer.metalAvailable, !reduceTransparency,
+              level == .prominent || level == .floating {
+      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+      content.background {
+        Color.clear.glassEffect(.regular.tint(RAIColors.glassInteractiveTint), in: shape)
+      }
     } else {
       let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
       content
@@ -357,7 +348,7 @@ struct RAIGlassSurface: ViewModifier {
           colors: [
             Color.white.opacity(rimHighlightOpacity),
             RAIColors.glassHighlightMid,
-            Color(red: 0.08, green: 0.09, blue: 0.11).opacity(rimBottomOpacity),
+            RAIColors.primary.opacity(rimBottomOpacity),
           ],
           startPoint: .topLeading,
           endPoint: .bottomTrailing
@@ -456,30 +447,32 @@ struct RAIGlassSurface: ViewModifier {
   }
 }
 
-/// Glass Level 4 — Floating Interactive Glass: crisp optical highlight & native
-/// iOS 26 Liquid Glass capsule/circle interactions where available.
+enum RAIControlGlassTone { case neutral, highlighted, dark }
+
 struct RAIInteractiveGlassModifier<S: InsettableShape>: ViewModifier {
   let shape: S
-  var prominent: Bool = false
+  let tone: RAIControlGlassTone
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   func body(content: Content) -> some View {
     if reduceTransparency {
       content
-        .background(RAIColors.surface, in: shape)
+        .background(tone == .dark ? RAIColors.primary : RAIColors.surface, in: shape)
         .overlay {
           shape.strokeBorder(
-            prominent ? RAIColors.statusAttentionBorder : RAIColors.statusNormalBorder,
+            tone == .highlighted ? RAIColors.statusAttentionBorder : RAIColors.statusNormalBorder,
             lineWidth: 1
           )
         }
     } else if #available(iOS 26.0, *), RAIRenderer.metalAvailable {
-      content.glassEffect(
-        prominent
-          ? .regular.tint(RAIColors.glassInteractiveTint).interactive()
-          : .regular.interactive(),
-        in: shape
-      )
+      let glass: Glass = switch tone {
+      case .neutral: .regular
+      case .highlighted: .regular.tint(RAIColors.glassInteractiveTint)
+      case .dark: .regular.tint(RAIColors.darkGlassTint)
+      }
+      content.glassEffect(glass.interactive(), in: shape)
+    } else if tone == .dark {
+      content.background { RAIDarkGlassSurface(shape: shape) }
     } else {
       content
         .background {
@@ -685,8 +678,8 @@ extension View {
     modifier(RAIGlassSurface(level: level, radius: radius))
   }
 
-  func raiInteractiveGlass<S: InsettableShape>(in shape: S, prominent: Bool = false) -> some View {
-    modifier(RAIInteractiveGlassModifier(shape: shape, prominent: prominent))
+  func raiInteractiveGlass<S: InsettableShape>(in shape: S, tone: RAIControlGlassTone = .neutral) -> some View {
+    modifier(RAIInteractiveGlassModifier(shape: shape, tone: tone))
   }
 
   func raiInnerSurface(radius: CGFloat = RAIRadius.inner) -> some View {
@@ -792,7 +785,7 @@ struct RAIPrimaryButton: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 16)
         .foregroundStyle(RAIColors.onDark)
-        .background { RAIDarkGlassSurface(shape: Capsule()) }
+        .raiInteractiveGlass(in: Capsule(), tone: .dark)
         .opacity(enabled ? 1 : 0.42)
     }
     .buttonStyle(RAIPressStyle())

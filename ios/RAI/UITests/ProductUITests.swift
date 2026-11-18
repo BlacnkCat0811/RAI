@@ -677,7 +677,8 @@ final class TrainingV4UITests: XCTestCase {
     if (goal.value as? String) != "1" { goal.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() }
     XCTAssertTrue(element("create.raceDate").waitForExistence(timeout: 10))
     let target = app.textFields["create.targetTime"]
-    target.tap()
+    // LabeledContent exposes the full row as the field. Tap the trailing input.
+    target.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
     target.typeText("1:55:00")
     try shot("V4-04-GoalForm")
     tap("create.save")

@@ -936,6 +936,7 @@ struct WorkoutRouteMap: View {
       }
       .mapStyle(.standard(elevation: .flat, emphasis: .muted))
       .mapControlVisibility(.hidden)
+      .saturation(0)
       .allowsHitTesting(interactive)
       if !interactive {
         Color.clear.contentShape(Rectangle()).onTapGesture { interactive = true }
