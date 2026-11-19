@@ -81,7 +81,7 @@ type CriticalSpeedProduct struct {
 type SettlingProduct struct {
 	Hours    *float64 `json:"hours,omitempty"`
 	Bucket   string   `json:"bucket,omitempty"`
-	Load     float64  `json:"load"`
+	Load     *float64 `json:"load"`
 	Baseline float64  `json:"baseline"`
 	Score    float64  `json:"score"`
 }

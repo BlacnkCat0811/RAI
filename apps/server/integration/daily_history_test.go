@@ -72,7 +72,8 @@ func TestDailyRestingHRHistoryStreamGivesOldRunsALoad(t *testing.T) {
 	// bootstrap (runStackDay starts it 90 days before now).
 	now := time.Now()
 	end := now.AddDate(0, 0, -90).UnixMicro()
-	start := now.AddDate(0, 0, -400).UnixMicro()
+	// The flow was created 31 days before its first successful query.
+	start := now.Add(-431 * 24 * time.Hour).UnixMicro()
 	stream := syncing.NewID()
 	page := func(seq int64, prev *string, end int64, ages []int) syncing.DailyBatch {
 		b := syncing.DailyBatch{Version: 1, DatasetID: f.enrollment.DatasetID, DatasetEpoch: f.enrollment.DatasetEpoch, CollectorEpoch: f.enrollment.CollectorEpoch,

@@ -725,3 +725,14 @@ func TestTrendsWindowByEventTime(t *testing.T) {
 		t.Fatalf("as-known efficiency used runs unknown at asOf: %+v", r)
 	}
 }
+
+func TestLoadSettlingDistinguishesUnknownLoadFromRest(t *testing.T) {
+	unknown, err := SettlingWindowForLoad(nil, 100, 90, false, .8)
+	if err != nil || unknown.Load != nil || unknown.Hours != nil || unknown.Status != StatusInsufficient {
+		t.Fatalf("unknown training was assigned a settling time: %+v %v", unknown, err)
+	}
+	rest, err := SettlingWindow(0, 100, 90, true, .8)
+	if err != nil || rest.Hours == nil || *rest.Hours != 0 {
+		t.Fatalf("known rest day: %+v %v", rest, err)
+	}
+}

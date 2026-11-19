@@ -287,3 +287,45 @@ func TestV3AcceptsHRReferenceV3FromSchema4(t *testing.T) {
 		t.Fatal("v3 HR reference gave no target")
 	}
 }
+
+func TestV4RecoveryOverflowProtectsCurrentAndNextWeek(t *testing.T) {
+	in := v4Context("2026-11-19")
+	in.ObservedModelBinding = &ModelBinding{Adapter: "schema4-v1"}
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	at, _ := time.ParseInLocation(time.DateOnly, in.AsOf, loc)
+	for _, c := range []struct {
+		low, high                 float64
+		overflowLow, overflowHigh bool
+		through, reason           string
+	}{
+		{120, 167.75, false, false, "2026-11-25", "session_recovery_pending"},
+		{120, 168, false, true, "2026-11-26", "session_recovery_horizon_exceeded"},
+		{168, 168, true, true, "2026-11-26", "session_recovery_horizon_exceeded"},
+	} {
+		sig := Signal{Name: "ready_after", Algorithm: SessionRecoveryAlgorithm, Version: "v1", Quality: "available",
+			RecoveryWindow: &RecoveryWindow{EvaluationAt: at.UnixMicro(), LowHours: c.low, HighHours: c.high, OverflowLow: c.overflowLow, OverflowHigh: c.overflowHigh}}
+		if !c.overflowHigh {
+			sig.Value = Ptr(float64(at.UnixMicro()) + c.high*3.6e9)
+		}
+		in.Signals = []Signal{sig}
+		b, err := Generate(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := 0
+		for _, s := range b.Sessions {
+			if s.Date < in.AsOf || s.Date > c.through {
+				continue
+			}
+			if s.Type == "TEMPO" || s.Type == "INTERVAL" {
+				t.Fatalf("scheduled quality on %s while constrained through %s", s.Date, c.through)
+			}
+			if slices.Contains(s.Reasons, c.reason) {
+				changed++
+			}
+		}
+		if changed == 0 {
+			t.Fatalf("no session explained the recovery constraint %s", c.reason)
+		}
+	}
+}

@@ -493,6 +493,7 @@ type SyncBatch struct {
 	PageID         *string
 	FragmentIndex  pgtype.Int4
 	DeviceID       *string
+	RawRequest     []byte
 }
 
 type SyncPage struct {

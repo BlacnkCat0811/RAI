@@ -37,21 +37,18 @@ func restingHRSuggestion(ctx context.Context, tx pgx.Tx, dataset string, now tim
 		if raw, ok := meta["HKWasUserEntered"]; ok && (json.Unmarshal(raw, &manual) != nil || manual) {
 			continue
 		}
-		epoch := hrref.Hash(struct {
-			Source    syncing.HealthKitSource
-			Algorithm json.RawMessage
-		}{source.StableIdentity(), meta["HKAlgorithmVersion"]})
+		epoch := restingSourceEpoch(source, meta["HKAlgorithmVersion"])
 		if bySource[epoch] == nil {
 			bySource[epoch] = &rc.Input{}
 		}
 		v := row.ValueNumeric.Float64
 		bySource[epoch].Facts = append(bySource[epoch].Facts, rc.Fact{Type: rc.RHR, ID: row.SampleUuid, Hash: row.Hash,
-			Start: row.EventStart.Time.UnixMicro(), End: row.EventEnd.Time.UnixMicro(), KnownAt: row.FirstReceivedAt.Time.UnixMicro(), Value: &v})
+			Start: row.EventStart.Time.UnixMicro(), End: row.EventEnd.Time.UnixMicro(), KnownAt: row.FirstReceivedAt.Time.UnixMicro(), Value: &v, Epoch: epoch})
 	}
 	var best *hrref.RestingSuggestion
 	bestEpoch := ""
 	for epoch, facts := range bySource {
-		candidate := hrref.SuggestResting(dailyRHRFacts(facts, now.UnixMicro(), epoch, loc), now.UnixMicro())
+		candidate := hrref.SuggestResting(dailyRHRFacts(facts, now.UnixMicro(), loc), now.UnixMicro())
 		if candidate == nil {
 			continue
 		}
@@ -60,4 +57,11 @@ func restingHRSuggestion(ctx context.Context, tx pgx.Tx, dataset string, now tim
 		}
 	}
 	return best, nil
+}
+
+func restingSourceEpoch(source syncing.HealthKitSource, algorithm json.RawMessage) string {
+	return hrref.Hash(struct {
+		Source    syncing.HealthKitSource
+		Algorithm json.RawMessage
+	}{source.StableIdentity(), algorithm})
 }

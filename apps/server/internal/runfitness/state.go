@@ -106,6 +106,10 @@ type State struct {
 	AsOf                int64         `json:"asOf"`
 	Status              string        `json:"status"`    // initial | preliminary | established | race_only | insufficient_evidence | conflict
 	Freshness           string        `json:"freshness"` // fresh | aging | stale | race_only | expired
+	LatestDailyDay      string        `json:"latestDailyEvidenceDay,omitempty"`
+	DailyValidUntil     string        `json:"dailyValidUntil,omitempty"`
+	LatestRaceDay       string        `json:"latestRaceEvidenceDay,omitempty"`
+	RaceValidUntil      string        `json:"raceValidUntil,omitempty"`
 	LatestEvidenceDay   string        `json:"latestEvidenceDay,omitempty"`
 	EvidenceAt          *int64        `json:"evidenceAt,omitempty"`
 	ValidUntil          string        `json:"validUntil,omitempty"`
@@ -383,23 +387,16 @@ func CalculateStateWithPolicy(p Policy, in StateInput) State {
 	case latestRace >= 0:
 		out.Status = "race_only"
 	}
-	switch {
-	case latestDaily >= 0 && today-latestDaily <= 14:
-		out.Freshness = "fresh"
-	case latestDaily >= 0 && today-latestDaily <= 28:
-		out.Freshness = "aging"
-	case latestDaily >= 0:
-		out.Freshness = "stale"
-	case latestRace >= 0:
-		out.Freshness = "race_only"
+	if latestDaily >= 0 {
+		out.LatestDailyDay, out.DailyValidUntil = evidenceDate(latestDaily), evidenceDate(latestDaily+p.DailyWindow-1)
 	}
-	latest := max(latestDaily, latestRace)
-	if latest >= 0 {
-		out.LatestEvidenceDay = time.Unix(int64(latest)*86400, 0).UTC().Format(time.DateOnly)
-		out.ValidUntil = time.Unix(int64(latest+p.DailyWindow-1)*86400, 0).UTC().Format(time.DateOnly)
-		if latestDaily < 0 {
-			out.ValidUntil = time.Unix(int64(latest+p.RaceWindow-1)*86400, 0).UTC().Format(time.DateOnly)
-		}
+	if latestRace >= 0 {
+		out.LatestRaceDay, out.RaceValidUntil = evidenceDate(latestRace), evidenceDate(latestRace+p.RaceWindow-1)
+	}
+	out.Freshness = evidenceFreshness(today, latestDaily, latestDaily+p.DailyWindow-1, latestRace, latestRace+p.RaceWindow-1)
+	if latest := max(latestDaily, latestRace); latest >= 0 {
+		out.LatestEvidenceDay = evidenceDate(latest)
+		out.ValidUntil = max(out.DailyValidUntil, out.RaceValidUntil)
 		out.EvidenceAt = ptr(latestEnd)
 	}
 	if len(retentions) > 0 {
@@ -710,6 +707,7 @@ func applyEstimate(p Policy, out *State, est estimate, obs []SingleResult, ageOf
 	out.Predictions = predictions(p, c, corners, obs, ageOf, out, bLCal, vTCal, v6Direct)
 	out.RacePaces = racePaces(out.Predictions)
 	out.Zones = buildZones(p, out, f.A, c, bSCal, v6Direct)
+	applyPaceFreshness(out)
 }
 
 // cornerCurves propagates A (fit and reference sensitivity), the threshold
@@ -770,6 +768,25 @@ func finishReasons(out *State) {
 	out.Reasons = slices.Compact(out.Reasons)
 }
 
+func evidenceDate(day int) string {
+	return time.Unix(int64(day)*86400, 0).UTC().Format(time.DateOnly)
+}
+
+func evidenceFreshness(today, daily, dailyUntil, race, raceUntil int) string {
+	switch {
+	case daily >= 0 && today <= dailyUntil && today-daily <= 14:
+		return "fresh"
+	case daily >= 0 && today <= dailyUntil && today-daily <= 28:
+		return "aging"
+	case daily >= 0 && today <= dailyUntil:
+		return "stale"
+	case race >= 0 && today <= raceUntil:
+		return "race_only"
+	default:
+		return "expired"
+	}
+}
+
 // Freshen re-evaluates evidence freshness for a read on a later local day
 // than the publication. It never changes values: stale or expired evidence
 // only stops automatic pace binding.
@@ -777,41 +794,49 @@ func Freshen(s State, day string) State {
 	if s.LatestEvidenceDay == "" || day <= s.Date {
 		return s
 	}
-	p := DefaultPolicy()
-	today, ok1 := dayIndex(day)
-	latest, ok2 := dayIndex(s.LatestEvidenceDay)
-	if !ok1 || !ok2 {
+	today, ok := dayIndex(day)
+	if !ok {
 		return s
 	}
-	age := today - latest
-	dailyStatus := s.Status != "race_only" && s.Freshness != "race_only"
-	switch {
-	case dailyStatus && age <= 14:
-		s.Freshness = "fresh"
-	case dailyStatus && age <= 28:
-		s.Freshness = "aging"
-	case dailyStatus && age < p.DailyWindow:
-		s.Freshness = "stale"
-	case !dailyStatus && age < p.RaceWindow:
-		s.Freshness = "race_only"
-	default:
-		s.Freshness = "expired"
-	}
-	if s.Freshness == "stale" || s.Freshness == "expired" {
-		zones := make([]Zone, len(s.Zones.Zones))
-		copy(zones, s.Zones.Zones)
-		for i := range zones {
-			zones[i].Schedulable = false
+	daily, race, dailyUntil, raceUntil := -1, -1, -1, -1
+	if d, ok := dayIndex(s.LatestDailyDay); ok {
+		daily = d
+		if until, ok := dayIndex(s.DailyValidUntil); ok {
+			dailyUntil = until
 		}
-		s.Zones.Zones = zones
-		s.Zones.Reasons = append(append([]string{}, s.Zones.Reasons...), "evidence_not_fresh")
-		paces := make([]RacePace, len(s.RacePaces))
-		copy(paces, s.RacePaces)
-		for i := range paces {
-			paces[i].Schedulable = false
-		}
-		s.RacePaces = paces
 	}
+	if d, ok := dayIndex(s.LatestRaceDay); ok {
+		race = d
+		if until, ok := dayIndex(s.RaceValidUntil); ok {
+			raceUntil = until
+		}
+	}
+	// Older publications kept the dates in evidence, without separate clocks.
+	if daily < 0 && race < 0 {
+		p := DefaultPolicy()
+		for _, e := range s.Evidence {
+			d, ok := dayIndex(e.Day)
+			if !ok {
+				continue
+			}
+			if e.Type == "hr_normalized" {
+				daily = max(daily, d)
+			} else {
+				race = max(race, d)
+			}
+		}
+		if daily < 0 && race < 0 && s.Freshness == "race_only" {
+			race, _ = dayIndex(s.LatestEvidenceDay)
+		}
+		dailyUntil, raceUntil = daily+p.DailyWindow-1, race+p.RaceWindow-1
+	}
+	s.Freshness = evidenceFreshness(today, daily, dailyUntil, race, raceUntil)
+	if daily >= 0 && dailyUntil >= daily {
+		s.Zones.ValidUntil = evidenceDate(dailyUntil)
+	} else {
+		s.Zones.ValidUntil = ""
+	}
+	applyPaceFreshness(&s)
 	reasons := []string{}
 	for _, r := range s.Reasons {
 		if len(r) < 10 || r[:10] != "freshness_" {
@@ -821,4 +846,29 @@ func Freshen(s State, day string) State {
 	s.Reasons = append(reasons, "freshness_"+s.Freshness)
 	slices.Sort(s.Reasons)
 	return s
+}
+
+// A mixed curve cannot schedule from an expired daily anchor. A fresh
+// calculation can instead produce a race-only curve from valid races.
+func applyPaceFreshness(s *State) {
+	if s.Freshness == "expired" {
+		s.Predictions = slices.Clone(s.Predictions)
+		for i := range s.Predictions {
+			s.Predictions[i].TargetEligible = false
+		}
+	}
+	if s.Freshness != "stale" && s.Freshness != "expired" && (s.Freshness != "race_only" || s.Status == "race_only") {
+		return
+	}
+	s.Zones.Zones = slices.Clone(s.Zones.Zones)
+	for i := range s.Zones.Zones {
+		s.Zones.Zones[i].Schedulable = false
+	}
+	if !slices.Contains(s.Zones.Reasons, "evidence_not_fresh") {
+		s.Zones.Reasons = append(slices.Clone(s.Zones.Reasons), "evidence_not_fresh")
+	}
+	s.RacePaces = slices.Clone(s.RacePaces)
+	for i := range s.RacePaces {
+		s.RacePaces[i].Schedulable = false
+	}
 }

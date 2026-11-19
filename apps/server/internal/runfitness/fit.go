@@ -288,6 +288,13 @@ func invert3(m [3][3]float64) ([3][3]float64, bool) {
 // ln A, ln vT, ln v6 and bL (section 10.1). Priors stay in the objective as
 // penalties at all times, so shape parameters shrink continuously.
 func Fit(p Policy, evidence []fitObs) (FitResult, error) {
+	lo, hi := p.BLDomain[0], p.BLDomain[1]
+	steps := (hi - lo) / p.BLStep
+	if !finite(lo) || !finite(hi) || lo <= 0 || hi < lo ||
+		!finite(p.BLStep) || p.BLStep <= 0 || !finite(steps) || steps > 10_000 ||
+		!finite(p.BL0) || p.BL0 < lo || p.BL0 > hi {
+		return FitResult{}, errors.New("running_fitness_invalid_long_distance_grid")
+	}
 	var xs, ws []float64
 	hasA, dependent := false, false
 	for _, o := range evidence {
@@ -357,11 +364,13 @@ func Fit(p Policy, evidence []fitObs) (FitResult, error) {
 			return FitResult{}, err
 		}
 	} else {
-		lo, hi := int(math.Round(p.BLDomain[0]/p.BLStep)), int(math.Round(p.BLDomain[1]/p.BLStep))
-		for k := lo; k <= hi; k++ {
-			if err := try(float64(k) / 1000); err != nil {
+		for k := 0; k < int(math.Ceil(steps)); k++ {
+			if err := try(min(hi, lo+float64(k)*p.BLStep)); err != nil {
 				return FitResult{}, err
 			}
+		}
+		if err := try(hi); err != nil {
+			return FitResult{}, err
 		}
 	}
 	best.A = math.Exp(best.Theta[0])

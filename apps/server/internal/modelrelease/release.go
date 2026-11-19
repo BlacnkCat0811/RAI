@@ -68,3 +68,17 @@ func Manifests() []string {
 	}
 	return out
 }
+
+var hrSettingsStacks = func() map[string]bool {
+	out := make(map[string]bool)
+	for _, r := range releases {
+		if r.Manifest.ProductSchema == modelmanifest.ProductSchema4 {
+			h, _ := modelmanifest.Hash(r.Manifest)
+			out["rai-v2-"+h[:16]] = true
+		}
+	}
+	return out
+}()
+
+// UsesHRSettings reports whether the retained release uses independent HR settings.
+func UsesHRSettings(stack string) bool { return hrSettingsStacks[stack] }

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"math"
+	"rai/server/internal/modelinput"
 	"time"
 
 	lt "rai/server/internal/lactatethreshold"
@@ -89,7 +90,7 @@ func stackLactateThreshold(dataset string, generation int64, date, at time.Time,
 			x.Windows = append(x.Windows, lt.Window{Kind: s.Kind, Start: s.Start, End: s.End, Seconds: s.Seconds, RunningAt: s.RunningAt, Speed: s.Speed, FlatSpeed: s.FlatSpeed,
 				MaxAbsGrade: s.MaxAbsGrade, GradeSupport: s.GradeSupport, HR: s.HR, HRTrend: s.HRTrend, SpeedCV: s.SpeedCV, Coverage: s.Coverage, SpeedEpoch: s.SpeedEpoch, HREpoch: s.HREpoch})
 		}
-		if e, ok := detail.labels[w.id]; ok && e.Kind == "maximal_time_trial" && e.Segment != nil {
+		if e, ok := detail.labels[w.id]; ok && e.Segment != nil && modelinput.IsTT30(e.Kind, e.Segment.Duration) {
 			from := w.start + int64(e.Segment.StartOffset*1e6)
 			x.TimeTrial = &lt.Span{Start: from, End: from + int64(e.Segment.Duration*1e6)}
 		}

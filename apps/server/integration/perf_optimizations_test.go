@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"rai/server/internal/analysis"
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/syncing"
 	tl "rai/server/internal/trainingload"
@@ -262,11 +263,50 @@ func TestDistanceDistributionsMatchDetail(t *testing.T) {
 		acceptIngest(t, f, f.p, realisticRun(f, id, time.Date(now.Year(), now.Month(), now.Day(), 7, 0, 0, 0, loc).AddDate(0, 0, -d), 30+d, d))
 		processIngest(t, f.s)
 	}
-	runStackDay(t, f, nil, stackDayOptions{})
+	var newest string
+	save := func(today time.Time, v3 bool) {
+		t.Helper()
+		newest = syncing.NewID()
+		schema := ""
+		payload := modelinput.Payload{"maxHR": 190., "restingHR": 50., "method": "user_entered", "unit": "bpm",
+			"measuredAt": today.AddDate(0, 0, -5).Format(time.RFC3339)}
+		if v3 {
+			schema = modelinput.SchemaHRReferenceV3
+			setting := func(value float64) map[string]any {
+				return map[string]any{"value": value, "unit": "bpm", "basis": "user_setting", "method": "user_entered"}
+			}
+			payload = modelinput.Payload{"maxHR": setting(200), "restingHR": map[string]any{"mode": "manual", "manualValue": setting(60)}}
+		}
+		_, err := f.s.CommitModelInput(ctx, f.p, modelinput.Request{ID: newest, Kind: "hr_reference", SchemaVersion: schema, SubjectKey: "athlete",
+			EffectiveFrom: today.AddDate(0, 0, -5).Format(time.RFC3339), Provenance: "synthetic distance-zone reference", Payload: payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	today, _ := runStackDay(t, f, nil, stackDayOptions{seed: func(today time.Time) { save(today, true) }})
 	hash, _ := modelmanifest.CurrentHash()
 	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
 	from, to := now.AddDate(0, 0, -10), now
-	for round := 0; round < 2; round++ {
+	for round := 0; round < 4; round++ {
+		switch round {
+		case 2:
+			if _, err := f.s.RevokeModelInput(ctx, f.p, newest, "synthetic undo"); err != nil {
+				t.Fatal(err)
+			}
+			processStackJobs(t, f)
+		case 3:
+			// Reintroduce v3 after revoking all v2 inputs to verify the
+			// reference and charts can be served without a legacy row.
+			var legacy string
+			if err := f.s.Pool.QueryRow(ctx, "SELECT id::text FROM athlete_model_inputs WHERE dataset_id=$1 AND input_schema='rai.hr_reference/2' AND revokes_id IS NULL", f.p.DatasetID).Scan(&legacy); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.RevokeModelInput(ctx, f.p, legacy, "synthetic undo"); err != nil {
+				t.Fatal(err)
+			}
+			save(today, true)
+			processStackJobs(t, f)
+		}
 		items, err := f.s.WorkoutDistanceDistributions(ctx, f.p, from, to)
 		if err != nil {
 			t.Fatal(err)
@@ -278,6 +318,20 @@ func TestDistanceDistributionsMatchDetail(t *testing.T) {
 			detail, err := f.s.WorkoutDetail(ctx, f.p, item.WorkoutID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			want := "hrr:50:190"
+			wantMax := 190.
+			if round != 2 && i > 0 || round == 3 && i == 0 {
+				want, wantMax = "hrr:60:200", 200.
+			}
+			if round == 3 && i == 0 {
+				// The first maximum backfills, but manual resting HR does
+				// not backfill before its effective date.
+				want = ""
+			}
+			if item.Distribution == nil || item.Distribution.HeartRateProfileID != want || detail.HeartRateReference == nil ||
+				detail.HeartRateReference.MaxHR.Value == nil || *detail.HeartRateReference.MaxHR.Value != wantMax {
+				t.Fatalf("round %d workout %d: wrong HR reference, expected %q", round, i, want)
 			}
 			a, _ := json.Marshal(item.Distribution)
 			b, _ := json.Marshal(detail.DistanceDistribution)

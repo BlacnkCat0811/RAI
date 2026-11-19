@@ -608,6 +608,9 @@ extension NormalizerTests {
         XCTAssertThrowsError(try Normalizer.quantity(HKQuantity(unit: .meter(), doubleValue: 1), type: DailyHealth.hrv))
         let unsupported = HKQuantitySample(type: HKQuantityType(.heartRateVariabilitySDNN), quantity: HKQuantity(unit: .second(), doubleValue: 0.04), start: date, end: date, metadata: ["future_metadata": "preserve_by_not_advancing"])
         XCTAssertThrowsError(try DailyHealthNormalizer.fact(unsupported))
+        XCTAssertEqual(try DailyHealthNormalizer.fact(unsupported, version: 2)["metadata"]["future_metadata"],
+                       .string("preserve_by_not_advancing"))
+        XCTAssertEqual(try DailyHealthNormalizer.fact(precise, version: 2)["metadata"][HKMetadataKeySyncVersion], .int(largeVersion))
     }
     func testDailyHealthSideSyntheticHistoryCost() throws {
         for days in [7, 30, 90, 180] {
@@ -1330,5 +1333,116 @@ extension NormalizerTests {
         XCTAssertNil(state.daily?[DailyHealth.historyKey(DailyHealth.rhr)])
         XCTAssertEqual(bodies.count, 3); XCTAssertTrue(bodies.allSatisfy { $0["queryEndUs"] == .null })
         XCTAssertTrue(calls.allSatisfy { $0.end == nil })
+    }
+}
+
+private final class HeldDetailRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slots: [String: WorkoutDetailReplies?] = [:]
+
+    func hold(_ path: String) { lock.withLock { slots[path] = .some(nil) } }
+    func capture(_ request: WorkoutDetailReplies, at path: String) -> Bool {
+        lock.withLock {
+            guard slots.keys.contains(path) else { return false }
+            slots[path] = .some(request)
+            return true
+        }
+    }
+    func received(_ path: String) -> Bool { lock.withLock { (slots[path] ?? nil) != nil } }
+    func take(_ path: String) -> WorkoutDetailReplies? { lock.withLock { slots.removeValue(forKey: path) ?? nil } }
+}
+
+private final class WorkoutDetailReplies: URLProtocol, @unchecked Sendable {
+    static let held = HeldDetailRequests()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let path = request.url!.path
+        if !Self.held.capture(self, at: path) { finish() }
+    }
+    override func stopLoading() {}
+
+    func finish(status: Int = 200) {
+        let parts = request.url!.pathComponents
+        let id = parts[3]
+        let body: Data
+        switch parts.last {
+        case "detail":
+            body = Data("""
+            {"workout":{"workoutID":"\(id)","startedAtUs":1700000000000000,"endedAtUs":1700000030000000,
+              "durationS":30,"elapsedS":30,"activityType":37,"sessionType":"","sourceCategory":"","analysisStatus":"published",
+              "analysisAvailable":true,"modelVersion":"","assessmentStatus":"","heartRateSampleCount":0,"routePointCount":0,
+              "stimulusType":"","missingReasons":[],"explanationCodes":[]},
+              "summary":{"coveredSplits":0,"totalSplits":0},"route":{"points":[],"kilometerMarkers":[],"pointCount":0}}
+            """.utf8)
+        case "series":
+            let series = try! JSONEncoder().encode(WorkoutSeriesBundle.empty)
+            body = Data("""
+            {"workoutID":"\(id)","startedAtUs":1700000000000000,"endedAtUs":1700000030000000,
+             "durationS":30,"splits":[],"segments":[],"segmentNote":"","hasMeasuredWorkoutSteps":false,
+             "series":\(String(decoding: series, as: UTF8.self))}
+            """.utf8)
+        case "freshness":
+            body = Data("""
+            {"workoutID":"\(id)","facts":{"committedAt":"","lastBatchAt":"","batches":1},
+             "analysis":{"status":"published","available":true,"jobID":"","publishedAt":""},
+             "series":[],"completeness":"complete","deliveryState":"","analysisState":"","stabilityState":""}
+            """.utf8)
+        default:
+            body = Data("{\"workoutID\":\"\(id)\",\"paceAnalysis\":null}".utf8)
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: status == 200 ? body : Data("{\"error\":{\"code\":\"synthetic_error\"}}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension NormalizerTests {
+    @MainActor func testOlderWorkoutDetailRequestsCannotReplaceTheSelectedWorkout() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkoutDetailReplies.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let model = ProductModel()
+        let collector = Wire.id()
+        let dataset = Wire.id()
+        let namespace = UUID()
+        let secret = ClientConfiguration.Secret(configuration: .init(baseURL: URL(string: "https://synthetic.invalid")!,
+            collectorEpoch: collector), token: "synthetic")
+        let hello: JSON = .object(["collectorEpoch": .string(collector), "datasetID": .string(dataset)])
+        let directory = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("RAIProductHome-local-acceptance-" + namespace.uuidString.lowercased() + ".details")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try await model.configureLocalAcceptance(secret: secret, namespace: namespace, hello: hello,
+            expectedDatasetSHA256: Wire.hash(Data(dataset.utf8)), session: session)
+
+        for (endpoint, response) in [("detail", 200), ("pace-analysis", 200), ("detail", 409)] {
+            let a = Wire.id(), b = Wire.id()
+            let path = "/v2/workouts/\(a)/\(endpoint)"
+            WorkoutDetailReplies.held.hold(path)
+            let older = Task { await model.loadWorkoutDetail(a) }
+            for _ in 0..<500 {
+                if WorkoutDetailReplies.held.received(path) && (endpoint != "pace-analysis" || model.workoutDetail?.workout.workoutID == a) {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let held = try XCTUnwrap(WorkoutDetailReplies.held.take(path))
+            await model.loadWorkoutDetail(b)
+            held.finish(status: response)
+            await older.value
+            XCTAssertEqual(model.workoutDetail?.workout.workoutID, b)
+            XCTAssertEqual(model.workoutSeries?.workoutID, b)
+            XCTAssertEqual(model.workoutFreshness?.workoutID, b)
+            XCTAssertNil(model.workoutDetailError)
+            XCTAssertNil(model.paceAnalysisLoadingID)
+            XCTAssertFalse(model.workoutDetailLoading)
+            let disk = WorkoutDetailDiskCache(directory: directory)
+            XCTAssertEqual(disk.load(b)?.series?.workoutID, b)
+            XCTAssertNil(disk.load(a))
+        }
     }
 }

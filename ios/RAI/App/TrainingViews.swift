@@ -384,6 +384,7 @@ func reasonText(_ reason: String) -> String {
     "missed_key_session_moved": "错过的重点课已顺延到本周后面", "missed_key_session_dropped": "错过的重点课本周已无合适日期，不再补",
     "extra_volume_rebalanced": "本周已多跑，后面的轻松跑相应减少",
     "daily_readiness_reschedule": "今天恢复不足，重点课后移，今天改为恢复跑", "readiness_rest": "今天准备度很低，建议休息",
+    "session_recovery_horizon_exceeded": "预计恢复超过七天，暂不安排强度课",
     "session_recovery_pending": "上次训练的恢复还没结束，暂不安排强度课", "session_recovery_reschedule": "按恢复时间后移强度课",
     "load_focus_low_aerobic_shortage": "近期低强度有氧不足，本周以轻松跑为主",
     "load_focus_high_aerobic_shortage": "近期高强度有氧不足，安排阈值或最大摄氧课",

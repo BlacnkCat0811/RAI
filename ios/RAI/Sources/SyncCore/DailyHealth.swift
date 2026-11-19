@@ -1,6 +1,7 @@
 import Foundation
 
 public enum DailyHealth {
+    public static let extendedVersion = 2
     public static let hrv = "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
     public static let rhr = "HKQuantityTypeIdentifierRestingHeartRate"
     public static let sleep = "HKCategoryTypeIdentifierSleepAnalysis"
@@ -15,11 +16,11 @@ public enum DailyHealth {
     /// fallback for older Workouts read beyond 30 days.
     public static let lookbackDays = 90
     /// Resting HR is also read through one bounded history stream,
-    /// [now - historyLookbackDays, forward bootstrap start), so Workouts in
+    /// [now - historyLookbackDays, forward bootstrap start], so Workouts in
     /// the 365-day backfill get a measured 28-day resting baseline. The
     /// forward stream and its anchor are untouched; nothing is re-uploaded.
-    /// HRV and sleep stay at 90 days. The server accepts up to 430 days for
-    /// the first page, leaving margin for a flow created while offline.
+    /// HRV and sleep stay at 90 days. The server limits the fixed query span
+    /// to 430 days independently of when the first page is discovered.
     public static let historyLookbackDays = 400
     public static let historyTypes = [rhr]
     public static func historyKey(_ type: String) -> String { "history:" + type }
@@ -69,7 +70,7 @@ public struct DailyPending: Codable, Sendable {
 public struct DailyFlow: Codable, Sendable {
     public let streamID: String, type: String
     public let bootstrapStartUs: Int64
-    /// History flows only: the fixed exclusive end of the query window.
+    /// History flows only: the fixed end of the overlap query.
     public let queryEndUs: Int64?
     public var anchor: Data?
     public var sequence: Int64 = 1
@@ -106,11 +107,11 @@ public struct DailyFlow: Codable, Sendable {
     public init(historyOf type: String, startUs: Int64, endUs: Int64) {
         streamID = Wire.id(); self.type = type; bootstrapStartUs = startUs; queryEndUs = endUs
     }
-    public func body(scope: Scope, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, batchID: String, maxChanges: Int = DailyHealth.defaultMaxChanges) throws -> Data {
+    public func body(scope: Scope, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, batchID: String, maxChanges: Int = DailyHealth.defaultMaxChanges, version: Int = 1) throws -> Data {
         guard DailyHealth.types.contains(type), facts.count + deleted.count <= min(maxChanges, DailyHealth.maxChanges) else { throw SyncFailure.invalid("batch_too_large") }
         var fields = scope.bundleFields
         fields.removeValue(forKey: "protocolVersion")
-        fields["version"] = .int(1); fields["streamID"] = .string(streamID); fields["batchID"] = .string(batchID)
+        fields["version"] = .int(Int64(version)); fields["streamID"] = .string(streamID); fields["batchID"] = .string(batchID)
         fields["clientSeq"] = .int(sequence); fields["previousBatchID"] = previousBatchID.map(JSON.string) ?? .null
         fields["sampleType"] = .string(type); fields["queryFingerprint"] = .string(fingerprint)
         fields["bootstrapStartUs"] = .int(bootstrapStartUs)
@@ -163,6 +164,11 @@ extension OutboxStore {
         guard state.dailyMaxChanges != value else { return }
         var next = state; next.dailyMaxChanges = value; try commit(next)
     }
+    public func setDailyFactsMaxVersion(_ advertised: Int64?) throws {
+        let version = (advertised ?? 1) >= Int64(DailyHealth.extendedVersion) ? DailyHealth.extendedVersion : nil
+        guard state.dailyFactsVersion != version else { return }
+        var next = state; next.dailyFactsVersion = version; try commit(next)
+    }
     /// Records an empty, caught-up query without staging an upload while the
     /// last server ACK is younger than the heartbeat interval. The committed
     /// anchor stays; the next query simply starts from it again. Returns false
@@ -201,10 +207,10 @@ extension OutboxStore {
     }
     /// Write immutable body before publishing the candidate anchor. A pending
     /// page blocks another query of this type; committed anchors never move here.
-    public func stageDaily(type: String, previousAnchor: Data?, candidateAnchor: Data, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, wakeGeneration: Int64? = nil) throws {
+    public func stageDaily(type: String, previousAnchor: Data?, candidateAnchor: Data, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, wakeGeneration: Int64? = nil, version: Int = 1) throws {
         guard var flow = state.daily?[type], flow.anchor == previousAnchor, flow.pending == nil, let scope = state.scope else { throw SyncFailure.localState("daily_state_conflict") }
         let batchID = Wire.id()
-        let raw = try flow.body(scope: scope, facts: facts, deleted: deleted, observedAt: observedAt, hasMore: hasMore, batchID: batchID, maxChanges: dailyPageLimit())
+        let raw = try flow.body(scope: scope, facts: facts, deleted: deleted, observedAt: observedAt, hasMore: hasMore, batchID: batchID, maxChanges: dailyPageLimit(), version: version)
         let file = try savePayload(raw, suffix: "daily.json")
         flow.pending = DailyPending(batchID: batchID, file: file, hash: Wire.hash(raw), candidateAnchor: candidateAnchor, hasMore: hasMore)
         flow.lastDiscovery = observedAt; flow.discoveryGeneration = wakeGeneration ?? state.dailyWakeGeneration ?? 0; flow.error = nil

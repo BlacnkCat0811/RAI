@@ -12,13 +12,15 @@ import (
 )
 
 const (
-	Schema       = "rai.session_recovery/1"
-	Algorithm    = "rai.session_recovery"
-	Key          = "session_recovery"
-	Policy       = "AU/B^.6;u<=4;tau18-72;short-repeat-proxy;threshold.25;binary.25h;max168h;tail180d-4096;material.02;unknown.5-2B-tau48;baseline28-fallback90/v1"
-	Hour         = int64(3600e6)
-	MaxWorkouts  = 4096
-	HorizonHours = 180 * 24
+	Schema                  = "rai.session_recovery/1"
+	Algorithm               = "rai.session_recovery"
+	Key                     = "session_recovery"
+	Policy                  = "AU/B^.6;u<=4;tau18-72;short-repeat-proxy;threshold.25;binary.25h;max168h;tail180d-4096;material.02;unknown.5-2B-tau48;baseline28-fallback90/v1"
+	Hour                    = int64(3600e6)
+	MaxWorkouts             = 4096
+	MaxRecoveryHours        = 168
+	UnknownBurdenDecayHours = 36
+	HorizonHours            = 180 * 24
 	// MaterialResidual is the residual fatigue below which a past run no longer
 	// decides anything: it is under a tenth of the 0.25 readiness threshold.
 	// A run whose worst case is below it cannot block the result or downgrade
@@ -91,6 +93,8 @@ type Result struct {
 	Residual       *Range   `json:"residualFatigue"`
 	ReadyAfter     *int64   `json:"readyAfter"`
 	Overflow       bool     `json:"overflow"`
+	OverflowLow    bool     `json:"overflowLow,omitempty"`
+	OverflowHigh   bool     `json:"overflowHigh,omitempty"`
 	Confidence     float64  `json:"confidence"`
 	TailBound      float64  `json:"tailResidualBound"`
 	TailHoursError float64  `json:"tailHoursError"`
@@ -121,10 +125,10 @@ func hours(terms []Term, at int64, high bool) (float64, bool) {
 	if fatigue(terms, at, high) <= .25 {
 		return 0, false
 	}
-	if fatigue(terms, at+168*Hour, high) > .25 {
-		return 168, true
+	if fatigue(terms, at+MaxRecoveryHours*Hour, high) > .25 {
+		return MaxRecoveryHours, true
 	}
-	lo, hi := 0., 168.
+	lo, hi := 0., float64(MaxRecoveryHours)
 	for hi-lo > .25 {
 		mid := (lo + hi) / 2
 		if fatigue(terms, at+int64(mid*float64(Hour)), high) > .25 {
@@ -135,19 +139,20 @@ func hours(terms []Term, at int64, high bool) (float64, bool) {
 	}
 	return hi, false
 }
+
 func project(r Result, at int64) Result {
 	r.EvaluationAt = at
 	r.UnknownBurden = 0
 	for _, t := range r.Terms {
 		if t.Unknown {
-			r.UnknownBurden += math.Exp(-float64(at-t.End) / float64(36*Hour))
+			r.UnknownBurden += math.Exp(-float64(at-t.End) / float64(UnknownBurdenDecayHours*Hour))
 		}
 	}
 	lo, overLo := hours(r.Terms, at, false)
 	hi, overHi := hours(r.Terms, at, true)
 	r.Range = &Range{lo, hi}
 	r.Residual = &Range{fatigue(r.Terms, at, false), fatigue(r.Terms, at, true)}
-	r.Overflow = overLo || overHi
+	r.Overflow, r.OverflowLow, r.OverflowHigh = overLo || overHi, overLo, overHi
 	if !r.Overflow {
 		r.RemainingHours = ptr(hi)
 		ready := at + int64(hi*float64(Hour))

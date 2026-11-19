@@ -15,7 +15,7 @@ func TestOwnsWorkoutLoadWritesEachWorkoutOnce(t *testing.T) {
 	recent := today.AddDate(0, 0, -30).Add(7 * time.Hour).UnixMicro()
 	old := today.AddDate(0, 0, -250).Add(7 * time.Hour).UnixMicro()
 	oldDay := today.AddDate(0, 0, -250)
-	if !ownsWorkoutLoad(today, captured, recent) || !ownsWorkoutLoad(today, captured, old) {
+	if !ownsWorkoutLoad(today, captured, recent) || ownsWorkoutLoad(today, captured, old) {
 		t.Fatal("today's release must own every Workout of its window")
 	}
 	owners := 0
@@ -52,5 +52,25 @@ func TestUnanalyzedStatusOutsideRecomputedHistory(t *testing.T) {
 	}
 	if got := unanalyzedStatus(now.AddDate(-2, 0, 0), now); got != analysisOutsideWindow {
 		t.Fatalf("old Workout: %s", got)
+	}
+}
+
+func TestOwnsWorkoutLoadAtCivilWindowBoundary(t *testing.T) {
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The window begins on the DST fall-back day, 186 civil days earlier.
+	boundary := time.Date(2025, 11, 2, 0, 0, 0, 0, loc)
+	today := boundary.AddDate(0, 0, workoutLoadJobDays)
+	captured := today.Add(12 * time.Hour)
+	before := boundary.Add(-time.Microsecond)
+	if !ownsWorkoutLoad(before, captured, before.UnixMicro()) || ownsWorkoutLoad(today, captured, before.UnixMicro()) {
+		t.Fatal("last microsecond before the civil window should belong to its finish day")
+	}
+	for _, end := range []time.Time{boundary, boundary.Add(90 * time.Minute), boundary.Add(150 * time.Minute)} {
+		if !ownsWorkoutLoad(today, captured, end.UnixMicro()) || ownsWorkoutLoad(boundary, captured, end.UnixMicro()) {
+			t.Fatal("midnight and both repeated local hours belong to today's release")
+		}
 	}
 }

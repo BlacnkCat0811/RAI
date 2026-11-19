@@ -27,9 +27,12 @@ public struct WorkoutDetailDiskCache: Sendable {
 
   public func load(_ id: String) -> Entry? {
     guard let url = url(id), let data = try? Data(contentsOf: url),
-      let entry = try? JSONDecoder().decode(Entry.self, from: data),
+      var entry = try? JSONDecoder().decode(Entry.self, from: data),
       entry.detail.workout.workoutID.lowercased() == id.lowercased()
     else { return nil }
+    if entry.series?.workoutID.lowercased() != id.lowercased() {
+      entry.series = nil
+    }
     return entry
   }
 

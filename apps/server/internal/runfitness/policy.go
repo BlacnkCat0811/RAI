@@ -107,7 +107,7 @@ type Policy struct {
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Version: "rai.running_fitness.policy/1", Rating: RatingPolicy, Calendar: CalendarPolicy,
+		Version: "rai.running_fitness.policy/1.1", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;speed-test-330-390s-best360-within-segment60s/v3",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races

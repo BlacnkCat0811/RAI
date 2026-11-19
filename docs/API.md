@@ -14,9 +14,11 @@
 - `POST /v2/sync/daily-facts` / `GET /v2/sync/daily-facts/coverage` — HRV、静息心率、睡眠；每页新增+删除合计不超过握手
   `capabilities.dailyMaxChanges`（schema 54 起为 500，此前 128），请求体不超过 512 KiB。客户端保存最近一次握手的值，
   未握手时按 128 分页。删除（`deletedUUIDs`）照常上传并写墓碑，是“不做删除同步”的例外。
+  握手 `dailyFactsMaxVersion=2` 时可发送扩展载荷。服务端原样保存请求，只投影可解释的字段和样本，
+  未知睡眠阶段保留在原始页中。版本 1 已暂存页按原请求重试，两个版本共用流指纹与版本 1 回执。
   前向流首页回看不超过 180 天。握手 `dailyHistoryVersion=1` 时，静息心率（`dailyHistoryTypes`）还可走一条历史流：
-  请求带 `queryEndUs`，窗口 `[bootstrapStartUs, queryEndUs]` 固定，指纹 `daily-history-v1|类型|起点|终点`，首页回看不超过
-  `dailyHistoryLookbackDays`（430）天，事实 `startUs` 不得晚于 `queryEndUs`；其他类型 422 `unsupported_type`，续页窗口变化 409
+  请求带 `queryEndUs`，窗口 `[bootstrapStartUs, queryEndUs]` 固定，指纹 `daily-history-v1|类型|起点|终点`，查询跨度不超过
+  `dailyHistoryLookbackDays`（430）天，与首次查询或上传时间无关，事实 `startUs` 不得晚于 `queryEndUs`；其他类型 422 `unsupported_type`，续页窗口变化 409
   `stream_identity_conflict`。历史流不计入 coverage 读取和恢复覆盖判断
 - `POST /v2/sync/vo2max-facts` / `GET /v2/sync/vo2max-facts/coverage` — 外部 VO2
 - 上传并发：同一设备同时最多两个 Workout 上传和一个日常健康（daily / VO2）上传，分别由握手
@@ -40,7 +42,7 @@
     窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。旧服务端返回 422 `invalid_product_query`。统计页用它代替游标翻页。
   - `GET /v2/workouts/distance-distributions?fromUs=&toUs=`（OpenAPI 1.18.0）：返回 `{items:[{workoutID,status,distanceDistribution}]}`，
     覆盖开始时间在 `[fromUs,toUs)` 的每次跑步，`distanceDistribution` 与 `/detail` 相同；`status` 为 `available`／`unavailable`（无可分距离）／`failed`
-    （该次跑步自身事实无法读取）。窗口 ≤45 天且 ≤200 次跑步，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。只读，结果按全部输入为键缓存在服务端内存。
+    （该次跑步自身事实无法读取）。两处距离分区优先使用该次跑步的已发布心率参考。旧记录没有参考证据时才采用训练开始时有效且完整的 v2 设置。窗口 ≤45 天且 ≤200 次跑步，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。只读，结果按全部输入为键缓存在服务端内存。
   - `/freshness` 用存储计数计算，结果语义不变，适合轮询。
   - `/detail` 的心率覆盖及分析卡速度覆盖使用有效连续支持（包含受限插值），不使用瞬时样本数量除以秒数。优先取已发布特征的 `reconstructedCoverage`（活动时间口径，保留暂停、来源冲突和异常过滤）；`observedCoverage` 保留为原始区间观测语义。旧详情无特征时，心率显示按相邻有效瞬时点间隔 ≤15 秒计连续支持，不外推首尾、不跨越长断点；旧心率分区按线性插值的区间边界累计。此修复不修改原始载荷或模型版本，也不自动发布、部署或重算。
   - `/detail` 新增可选 `distanceDistribution`（`policyVersion=distance-zones/v1`），由原始速度／心率时间区间积分距离，

@@ -14,7 +14,9 @@ import (
 	"rai/server/internal/analysis"
 	"rai/server/internal/hrref"
 	lt "rai/server/internal/lactatethreshold"
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
+	"rai/server/internal/modelrelease"
 	rd "rai/server/internal/readiness"
 	rc "rai/server/internal/recovery"
 	rf "rai/server/internal/runfitness"
@@ -40,11 +42,42 @@ type stackInput struct {
 	Payload                    []byte
 }
 
-func stackInputs(ctx context.Context, tx pgx.Tx, dataset string, captured time.Time) ([]stackInput, error) {
-	rows, err := tx.Query(ctx, `SELECT id::text,kind,encode(content_sha256,'hex'),provenance,effective_from,created_at,effective_through,
- COALESCE(supersedes_id::text,''),COALESCE(revokes_id::text,''),payload,input_schema,commit_order FROM athlete_model_inputs
- WHERE dataset_id=$1 AND input_schema IN ('rai.hr_reference/3','rai.hr_reference/2','rai.sleep_target/1','rai.workout_effort/1',
- 'rai.workout_overlap_resolution/1','rai.source_context_selection/1') AND created_at<=$2 ORDER BY created_at,commit_order,id LIMIT 1025`, dataset, captured)
+type stackInputQuery struct {
+	from, through time.Time
+	schemas       []string
+	workouts      []string
+	backfillMax   bool
+}
+
+var hrInputSchemas = []string{modelinput.SchemaHRReferenceV3, modelinput.SchemaHRReference}
+var workoutInputSchemas = []string{modelinput.SchemaHRReferenceV3, modelinput.SchemaHRReference,
+	modelinput.SchemaWorkoutEffort, modelinput.SchemaOverlap, modelinput.SchemaSourceSelection}
+
+// Select overlapping inputs for the consumer's effective window. Follow
+// incoming supersessions and revocations even when those rows are outside the
+// window: an expired replacement can still suppress an earlier input, and
+// revoking that replacement can restore the earlier input.
+func stackInputs(ctx context.Context, tx pgx.Tx, dataset string, captured time.Time, q stackInputQuery) ([]stackInput, error) {
+	rows, err := tx.Query(ctx, `WITH RECURSIVE selected(id) AS (
+ (SELECT i.id FROM athlete_model_inputs i
+  WHERE i.dataset_id=$1 AND i.created_at<=$2 AND i.input_schema=ANY($3::text[]) AND i.revokes_id IS NULL
+    AND i.effective_from<=CASE WHEN i.kind='workout_effort' THEN $2 ELSE $5 END
+    AND (i.effective_through IS NULL OR i.effective_through>CASE WHEN i.kind='workout_effort' THEN $2 ELSE $4 END)
+    AND (i.kind<>'workout_effort' OR $6::text[] IS NULL OR lower(i.payload->>'workoutID')=ANY($6::text[]))
+  UNION
+  (SELECT i.id FROM athlete_model_inputs i WHERE $7 AND i.dataset_id=$1 AND i.created_at<=$2
+    AND i.kind='hr_reference' AND i.input_schema=ANY($3::text[]) AND i.revokes_id IS NULL
+    AND (i.input_schema='rai.hr_reference/2' OR jsonb_typeof(i.payload->'maxHR')='object')
+    AND NOT EXISTS(SELECT 1 FROM athlete_model_inputs r WHERE r.dataset_id=i.dataset_id AND r.revokes_id=i.id AND r.created_at<=$2)
+   ORDER BY i.effective_from,i.commit_order DESC,i.created_at DESC,i.id DESC LIMIT 1))
+ UNION
+ SELECT n.id FROM selected s JOIN athlete_model_inputs n ON n.dataset_id=$1 AND n.created_at<=$2
+  AND (n.revokes_id=s.id OR n.supersedes_id=s.id AND n.effective_from<=CASE WHEN n.kind='workout_effort' THEN $2 ELSE $5 END)
+ )
+ SELECT i.id::text,i.kind,encode(i.content_sha256,'hex'),i.provenance,i.effective_from,i.created_at,i.effective_through,
+ COALESCE(i.supersedes_id::text,''),COALESCE(i.revokes_id::text,''),i.payload,i.input_schema,i.commit_order
+ FROM selected s JOIN athlete_model_inputs i ON i.dataset_id=$1 AND i.id=s.id
+ ORDER BY i.created_at,i.commit_order,i.id LIMIT 1025`, dataset, captured, q.schemas, q.from, q.through, q.workouts, q.backfillMax)
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +94,17 @@ func stackInputs(ctx context.Context, tx pgx.Tx, dataset string, captured time.T
 		}
 	}
 	return out, rows.Err()
+}
+
+func inputsForWorkouts(ctx context.Context, tx pgx.Tx, dataset string, captured, from, through time.Time, workouts []stackWorkout) ([]stackInput, error) {
+	ids := make([]string, 0, len(workouts))
+	for _, w := range workouts {
+		ids = append(ids, w.id)
+		from = minTime(from, time.UnixMicro(w.start))
+	}
+	return stackInputs(ctx, tx, dataset, captured, stackInputQuery{
+		from: from, through: through, schemas: workoutInputSchemas, workouts: ids, backfillMax: true,
+	})
 }
 
 func effectiveStackInputs(inputs []stackInput, effective, known time.Time) []stackInput {
@@ -391,28 +435,36 @@ func stackRestingHRFacts(ctx context.Context, tx pgx.Tx, dataset string, from, a
 		if json.Unmarshal(row.Metadata, &meta) != nil {
 			return nil, analysis.Invalid()
 		}
-		manual := false
-		if m, ok := meta["HKWasUserEntered"]; ok && json.Unmarshal(m, &manual) != nil {
-			return nil, analysis.Invalid()
+		var source syncing.HealthKitSource
+		if err := json.Unmarshal(meta["RAI:dailySource"], &source); err != nil {
+			source.BundleID = row.SourceBundleID
 		}
-		if manual {
+		if source.BundleID == "" || source.BundleID != row.SourceBundleID || source.Classification(nil) == "user_entered" {
+			continue
+		}
+		var manual bool
+		if raw, ok := meta["HKWasUserEntered"]; ok && (json.Unmarshal(raw, &manual) != nil || manual) {
 			continue
 		}
 		v := row.ValueNumeric.Float64
+		if !(v >= hrref.MinBPM && v < hrref.MaxBPM) {
+			continue
+		}
 		out.Facts = append(out.Facts, rc.Fact{Type: rc.RHR, ID: row.SampleUuid, Hash: row.Hash, Start: row.EventStart.Time.UnixMicro(),
-			End: row.EventEnd.Time.UnixMicro(), KnownAt: row.FirstReceivedAt.Time.UnixMicro(), Revision: row.EntityRevision, Value: &v})
+			End: row.EventEnd.Time.UnixMicro(), KnownAt: row.FirstReceivedAt.Time.UnixMicro(), Revision: row.EntityRevision, Value: &v,
+			Epoch: restingSourceEpoch(source, meta["HKAlgorithmVersion"])})
 	}
 	return out, nil
 }
 
-func dailyRHRFacts(in *rc.Input, workoutStart int64, epoch string, loc *time.Location) []hrref.DailyRHR {
-	if in == nil || epoch == "" {
+func dailyRHRFacts(in *rc.Input, workoutStart int64, loc *time.Location) []hrref.DailyRHR {
+	if in == nil {
 		return nil
 	}
 	start := time.UnixMicro(workoutStart).In(loc)
 	from := start.AddDate(0, 0, -29)
 	byDate := map[string]hrref.DailyRHR{}
-	known := map[string]int64{}
+	selected := map[string]rc.Fact{}
 	// Every reading whose whole interval ends before the run is a pre-workout
 	// observation, including the run day's own morning reading. HealthKit's
 	// daily resting HR sample starts at midnight but ends when it was
@@ -425,11 +477,14 @@ func dailyRHRFacts(in *rc.Input, workoutStart int64, epoch string, loc *time.Loc
 			continue
 		}
 		key := time.UnixMicro(f.Start).In(loc).Format(time.DateOnly)
-		if old, ok := known[key]; ok && old >= f.KnownAt {
+		// Prefer the last completed observation, then its immutable UUID.
+		// Sync order only controls visibility to the computation snapshot.
+		if old, ok := selected[key]; ok && (old.End > end || old.End == end && old.ID >= f.ID) {
 			continue
 		}
-		known[key] = f.KnownAt
-		byDate[key] = hrref.DailyRHR{Date: key, Start: f.Start, Value: f.Value, SourceEpoch: epoch, RunID: f.ID, Hash: f.Hash, Live: true}
+		f.End = end
+		selected[key] = f
+		byDate[key] = hrref.DailyRHR{Date: key, Start: f.Start, Value: f.Value, SourceEpoch: f.Epoch, RunID: f.ID, Hash: f.Hash, Live: true}
 	}
 	out := make([]hrref.DailyRHR, 0, len(byDate))
 	for _, v := range byDate {
@@ -479,10 +534,6 @@ func stackAnnotations(inputs []stackInput, asOf time.Time) ([]rc.SleepTarget, []
 }
 
 func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, revision int64, epoch, collector string) ([]stackArtifact, error) {
-	inputs, err := stackInputs(ctx, tx, l.DatasetID, captured)
-	if err != nil {
-		return nil, err
-	}
 	from := date.AddDate(0, 0, -workoutLoadJobDays)
 	analysis.Mark(ctx, "inputs")
 	workouts, err := stackWorkouts(ctx, tx, l, stack, from, at, captured, revision)
@@ -490,7 +541,19 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 		return nil, err
 	}
 	analysis.Mark(ctx, "workouts")
-	targets, resolutions, source := stackAnnotations(inputs, at)
+	inputs, err := inputsForWorkouts(ctx, tx, l.DatasetID, captured, from, at, workouts)
+	if err != nil {
+		return nil, err
+	}
+
+	sleepInputs, err := stackInputs(ctx, tx, l.DatasetID, minTime(at, captured), stackInputQuery{
+		from: at, through: at, schemas: []string{modelinput.SchemaSleepTarget},
+	})
+	if err != nil {
+		return nil, err
+	}
+	targets, _, _ := stackAnnotations(sleepInputs, at)
+	_, resolutions, source := stackAnnotations(inputs, at)
 	efforts := stackEfforts(inputs, captured)
 	suppressed, ambiguous := stackOverlap(workouts, resolutions, at)
 	generation := l.TargetGeneration
@@ -759,12 +822,12 @@ func ownsWorkoutLoad(date, captured time.Time, workoutEnd int64) bool {
 	loc := date.Location()
 	day := date.Format(time.DateOnly)
 	now := captured.In(loc)
-	if day == now.Format(time.DateOnly) {
-		return true
-	}
 	todayFrom := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -workoutLoadJobDays)
 	end := time.UnixMicro(workoutEnd).In(loc)
-	return end.Before(todayFrom) && end.Format(time.DateOnly) == day
+	if !end.Before(todayFrom) {
+		return day == now.Format(time.DateOnly)
+	}
+	return end.Format(time.DateOnly) == day
 }
 
 type stackLoad struct {
@@ -785,8 +848,8 @@ func stackWorkoutLoad(w stackWorkout, inputs []stackInput, captured time.Time, r
 	start, end := time.UnixMicro(w.start), time.UnixMicro(w.end)
 	var ref hrref.Snapshot
 	var err error
-	daily := dailyRHRFacts(restingHR, w.start, w.sourceEpoch, loc)
-	if stack == modelmanifest.StackID() {
+	daily := dailyRHRFacts(restingHR, w.start, loc)
+	if modelrelease.UsesHRSettings(stack) {
 		ref, _, err = hrref.ResolveSettings(workoutReferenceEvents(inputs, time.UnixMicro(w.start), captured), hrref.Input{AsOf: captured.UnixMicro(), WorkoutStart: w.start, SourceEpoch: w.sourceEpoch, DailyRHR: daily}, stack)
 	} else {
 		ref, err = workoutReference(w, inputs, captured, daily)

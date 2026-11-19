@@ -466,7 +466,8 @@ func interpolation(p Policy, qs []qualified, d *WorkoutDiagnostic) (slope, at fl
 // trial (definition field_tt30_last20). It does not depend on the anchor.
 func methodC(p Policy, w Workout, cond float64, envKnown, extreme bool, age int) (*workoutEstimate, []string) {
 	tt := *w.TimeTrial
-	if float64(tt.End-tt.Start)/1e6 < p.TTMinSeconds {
+	duration := float64(tt.End-tt.Start) / 1e6
+	if duration < p.TTMinSeconds || duration > p.TTMaxSeconds {
 		return nil, []string{"effort_segment_invalid"}
 	}
 	if extreme {

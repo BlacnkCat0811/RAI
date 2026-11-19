@@ -55,7 +55,11 @@ func (s *Store) CommitModelInput(ctx context.Context, p syncing.Principal, req m
 			return modelinput.Receipt{}, err
 		}
 		now := time.Now()
-		inputs, err := stackInputs(ctx, tx, p.DatasetID, now)
+		through := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+		if c.EffectiveThrough != nil {
+			through = *c.EffectiveThrough
+		}
+		inputs, err := stackInputs(ctx, tx, p.DatasetID, now, stackInputQuery{from: c.EffectiveFrom, through: through, schemas: hrInputSchemas})
 		if err != nil {
 			return modelinput.Receipt{}, err
 		}
@@ -73,10 +77,10 @@ func (s *Store) CommitModelInput(ctx context.Context, p syncing.Principal, req m
 		// values into the immutable patch or make retry hashes depend on current state.
 		boundaries := []time.Time{c.EffectiveFrom}
 		for _, x := range inputs {
-			if !x.From.Before(c.EffectiveFrom) {
+			if !x.From.Before(c.EffectiveFrom) && !x.From.After(through) {
 				boundaries = append(boundaries, x.From)
 			}
-			if x.Through != nil && !x.Through.Before(c.EffectiveFrom) {
+			if x.Through != nil && !x.Through.Before(c.EffectiveFrom) && !x.Through.After(through) {
 				boundaries = append(boundaries, *x.Through)
 			}
 		}

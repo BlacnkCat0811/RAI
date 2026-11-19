@@ -6,7 +6,7 @@ import (
 	"errors"
 	"github.com/jackc/pgx/v5"
 	"rai/server/internal/hrref"
-	"rai/server/internal/modelmanifest"
+	"rai/server/internal/modelrelease"
 	"rai/server/internal/syncing"
 	"time"
 )
@@ -28,7 +28,7 @@ func workoutReferenceEvents(inputs []stackInput, target, asOf time.Time) []hrref
 	}
 	var later []stackInput
 	for _, x := range inputs {
-		if x.Revokes == "" && !revoked[x.ID] && !x.Known.After(asOf) && x.From.After(target) {
+		if x.Revokes == "" && !revoked[x.ID] && !x.Known.After(asOf) && (x.From.After(target) || x.Through != nil && !target.Before(*x.Through)) {
 			later = append(later, x)
 		}
 	}
@@ -77,7 +77,7 @@ func (s *Store) HRSettings(ctx context.Context, p syncing.Principal) (hrref.Sett
 	}
 	defer tx.Rollback(ctx)
 	now := time.Now()
-	inputs, err := stackInputs(ctx, tx, p.DatasetID, now)
+	inputs, err := stackInputs(ctx, tx, p.DatasetID, now, stackInputQuery{from: now, through: now, schemas: hrInputSchemas})
 	if err != nil {
 		return out, err
 	}
@@ -98,14 +98,14 @@ func (s *Store) HRSettings(ctx context.Context, p syncing.Principal) (hrref.Sett
 	}
 	// Suggestions are independent of the active calculation stack. Old stacks
 	// still have no v3 calculation evidence; do not claim they use it.
-	if stack != modelmanifest.StackID() {
+	if !modelrelease.UsesHRSettings(stack) {
 		return out, tx.Commit(ctx)
 	}
 	facts, err := stackRestingHRFacts(ctx, tx, p.DatasetID, now.AddDate(0, 0, -29), now, now)
 	if err != nil {
 		return out, err
 	}
-	_, out.Resolved, err = hrref.ResolveSettings(events, hrref.Input{AsOf: now.UnixMicro(), WorkoutStart: now.UnixMicro(), SourceEpoch: "settings", DailyRHR: dailyRHRFacts(facts, now.UnixMicro(), "settings", loc)}, stack)
+	_, out.Resolved, err = hrref.ResolveSettings(events, hrref.Input{AsOf: now.UnixMicro(), WorkoutStart: now.UnixMicro(), SourceEpoch: "settings", DailyRHR: dailyRHRFacts(facts, now.UnixMicro(), loc)}, stack)
 	if err != nil && !errors.Is(err, hrref.ErrConflict) {
 		return out, err
 	}

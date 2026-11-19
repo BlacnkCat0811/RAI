@@ -9,7 +9,8 @@ const (
 	ModelV4        = "rai.readiness.training/v4"
 	SchemaV4       = "rai.readiness.training/4"
 	PolicyV4Capped = "min-phys-session-weekly;continuous82;unknown.15-days;range<=10;estimated<=75;session-fatigue/v4"
-	PolicyV4       = "min-phys-session-weekly;continuous82;unknown.15-days;range<=10;estimated-no-score-cap;session-fatigue/v4.1"
+	PolicyV4Legacy = "min-phys-session-weekly;continuous82;unknown.15-days;range<=10;estimated-no-score-cap;session-fatigue/v4.1"
+	PolicyV4       = "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range<=10;estimated-no-score-cap;session-fatigue/v4.2"
 )
 
 func DefaultV4Config(tz string) Config { c := DefaultV3Config(tz); c.Policy = PolicyV4; return c }
@@ -18,6 +19,10 @@ func DefaultV4Config(tz string) Config { c := DefaultV3Config(tz); c.Policy = Po
 func supportedV4Config(c Config) bool {
 	legacy := DefaultV4Config(c.Timezone)
 	legacy.Policy = PolicyV4Capped
+	if c == legacy {
+		return true
+	}
+	legacy.Policy = PolicyV4Legacy
 	return c == DefaultV4Config(c.Timezone) || c == legacy
 }
 
@@ -42,16 +47,24 @@ type FatigueTerm struct {
 	TauHigh float64 `json:"tauHigh"`
 }
 type V4Input struct {
-	Snapshot         ReadinessSnapshot `json:"snapshot"`
-	Physiology       Physiological     `json:"physiology"`
-	SessionAvailable bool              `json:"sessionAvailable"`
-	SessionMode      string            `json:"sessionMode"`
-	SessionUnknown   float64           `json:"sessionUnknownTypicalDays"`
-	Fatigue          []FatigueTerm     `json:"fatigue"`
-	Acute            *float64          `json:"acute"`
-	Chronic          *float64          `json:"chronic"`
+	Snapshot                 ReadinessSnapshot `json:"snapshot"`
+	Physiology               Physiological     `json:"physiology"`
+	SessionAvailable         bool              `json:"sessionAvailable"`
+	SessionValidBefore       int64             `json:"sessionValidBefore,omitempty"`
+	SessionMode              string            `json:"sessionMode"`
+	SessionUnknownDecayHours float64           `json:"sessionUnknownDecayHours,omitempty"`
+	SessionUnknown           float64           `json:"sessionUnknownTypicalDays"`
+	Fatigue                  []FatigueTerm     `json:"fatigue"`
+	Acute                    *float64          `json:"acute"`
+	Chronic                  *float64          `json:"chronic"`
 }
+type UnknownBurden struct {
+	AtAsOf   float64 `json:"atAsOf"`
+	TauHours float64 `json:"tauHours"`
+}
+
 type V4Result struct {
+	UnknownBurden *UnknownBurden `json:"unknownBurden,omitempty"`
 	Result
 	Mode             string        `json:"mode"`
 	Range            *ScoreRange   `json:"range"`
@@ -71,11 +84,26 @@ func evaluateV4(r *V4Result, at int64) {
 	r.Mode, r.Status = r.Quality, "available"
 	reasons := make([]string, 0, len(r.Reasons)+1)
 	for _, code := range r.Reasons {
-		if code != "load_sensitivity_wide" {
+		if code != "load_sensitivity_wide" && code != "recent_load_unknown" {
 			reasons = append(reasons, code)
 		}
 	}
 	r.Reasons = reasons
+	r.EvaluationAt = at
+	var burden float64
+	if frozen := r.UnknownBurden; frozen != nil {
+		burden = frozen.AtAsOf
+		if frozen.TauHours > 0 {
+			burden *= math.Exp(-float64(at-r.AsOf) / float64(Hour) / frozen.TauHours)
+		}
+	}
+	if burden > UnknownBurdenMaxV3 {
+		r.Mode, r.Status = "workout_only", "insufficient_data"
+		r.Score, r.Range, r.SessionCap = nil, nil, nil
+		r.Reasons = append(r.Reasons, "recent_load_unknown")
+		sort.Strings(r.Reasons)
+		return
+	}
 	low, high := 0., 0.
 	for _, t := range r.Fatigue {
 		if t.End <= at {
@@ -105,7 +133,6 @@ func evaluateV4(r *V4Result, at int64) {
 		r.Reasons = append(r.Reasons, "load_sensitivity_wide")
 		sort.Strings(r.Reasons)
 	}
-	r.EvaluationAt = at
 }
 func CalculateV4(in V4Input) (V4Result, error) {
 	s := Canonical(in.Snapshot)
@@ -122,7 +149,8 @@ func CalculateV4(in V4Input) (V4Result, error) {
 	in.Fatigue = append([]FatigueTerm{}, in.Fatigue...)
 	sort.Slice(in.Fatigue, func(i, j int) bool { return Hash(in.Fatigue[i]) < Hash(in.Fatigue[j]) })
 	p := in.Physiology
-	if !finite(p.Confidence) || p.Confidence < 0 || p.Confidence > 1 || p.Score != nil && (!finite(*p.Score) || *p.Score < 0 || *p.Score > 100) || !finite(in.SessionUnknown) || in.SessionUnknown < 0 {
+	if !finite(p.Confidence) || p.Confidence < 0 || p.Confidence > 1 || p.Score != nil && (!finite(*p.Score) || *p.Score < 0 || *p.Score > 100) || !finite(in.SessionUnknown) || in.SessionUnknown < 0 ||
+		!finite(in.SessionUnknownDecayHours) || in.SessionUnknownDecayHours < 0 {
 		return V4Result{}, ErrInvalid
 	}
 	r := V4Result{Result: Result{Schema: SchemaV4, ModelVersion: ModelV4, Config: s.Config, ConfigHash: s.Config.Hash(), Dataset: s.Dataset, Generation: s.Generation, Date: s.Days[len(s.Days)-1].Date, AsOf: s.AsOf, EvaluationAt: s.AsOf, CapturedAt: s.CapturedAt, ValidBefore: s.Days[len(s.Days)-1].End, Status: "insufficient_data", Quality: "insufficient", InputHash: Hash(in), ConfidenceMeaning: "evidence_support_not_probability", Reasons: []string{}, Scope: "recorded_running_training_readiness", Baseline: LoadBaselineV3(s)}, Mode: "workout_only", EvidenceAt: p.EvidenceAt, Fatigue: append([]FatigueTerm{}, in.Fatigue...)}
@@ -166,7 +194,12 @@ func CalculateV4(in V4Input) (V4Result, error) {
 		r.Reasons = append(r.Reasons, "session_recovery_missing")
 		return r, nil
 	}
-	if in.SessionUnknown > UnknownBurdenMaxV3 {
+	if s.Config.Policy == PolicyV4 {
+		r.UnknownBurden = &UnknownBurden{AtAsOf: in.SessionUnknown, TauHours: in.SessionUnknownDecayHours}
+		if in.SessionValidBefore > s.AsOf {
+			r.ValidBefore = min(r.ValidBefore, in.SessionValidBefore)
+		}
+	} else if in.SessionUnknown > UnknownBurdenMaxV3 {
 		r.Reasons = append(r.Reasons, "recent_load_unknown")
 		return r, nil
 	}
@@ -206,7 +239,7 @@ func FreshenV4(r V4Result, at int64) (V4Result, error) {
 	// Range is set only by evaluateV4, so it marks a result with all its caps.
 	// A result withheld for a wide range is evaluated again as well: the bounds
 	// decay at different rates and meet again later in the day.
-	if r.Range != nil {
+	if r.Range != nil || r.UnknownBurden != nil {
 		evaluateV4(&r, at)
 	}
 	return r, nil

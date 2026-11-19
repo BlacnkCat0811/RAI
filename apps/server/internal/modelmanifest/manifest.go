@@ -142,7 +142,7 @@ func Current() Manifest {
 	m.ConsumerVersions = []string{"ios/4", "training-adapter/4", "http/v2"}
 	m.AbilityEstimate = nil
 	m.Features.ConfigHash = digest("features:normalized-workout/v1;structure-ten-second-native5s-grade03/v1;" + wf.RunFitnessPolicy() + ";" + wf.EffortPolicy)
-	m.Load.ConfigHash = digest("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-day-workout-load/v4.3")
+	m.Load.ConfigHash = digest("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order/v4.4")
 	m.RunningAbility = Component{Name: "running_fitness", ModelID: "rai.running_fitness", Version: "v1", Schema: "rai.running_fitness/1", InputSchema: "rai.running_fitness.input/1", JobKind: StackJobKind, ArtifactKey: "running_fitness",
 		ConfigHash: rf.ConfigHash(), SourcePolicy: "recorded-running;stable-source-identity;hr-reference-at-event;effort-labels-known-at/v1", AnnotationMode: AnnotationPolicy, ConsumerSchema: "rai.running_fitness/1"}
 	m.LoadFocus.ConfigHash = digest("hrr-proxy.70;short-repeat3x20-120s;pre-workout-v6x1.0;recovery-v6x.78;native5s;measured-grade.03;unclassified-gap;local-days/v2")
@@ -155,7 +155,7 @@ func Current() Manifest {
 	m.Recovery.InputSchema = rc.InputSchemaV4
 	m.Recovery.ConfigHash = digest(rc.PolicyV4)
 	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults/v4"
-	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;decayed-unknown/v4"
+	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;decayed-unknown/v4.2"
 	m.Readiness.ConfigHash = digest(rd.PolicyV4)
 	// Per-run training effect: stored with each Workout's load result and
 	// read only by the Workout detail; the athlete product is unchanged.
@@ -176,6 +176,8 @@ func Current() Manifest {
 	diagnostics := append([]Component(nil), m.Diagnostics...)
 	for i := range diagnostics {
 		switch diagnostics[i].Name {
+		case "load_settling":
+			diagnostics[i].ConfigHash = digest("settling:36h;ln(D/.25B);P85;buckets12/24/36/48;nullable-load/v1.1")
 		case "critical_speed":
 			diagnostics[i].ConfigHash = digest("cs:42d-event-time;3-15min;3workouts;3durations;2.5;wls;loo.05/rmse.03;view-aware-known-cutoff/v1.1")
 		case "workout_durability":

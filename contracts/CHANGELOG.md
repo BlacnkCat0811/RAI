@@ -1,3 +1,9 @@
+## 2026-11-19 — 日常健康扩展载荷与恢复排课 / OpenAPI 1.23.0
+
+- 握手新增 `dailyFactsMaxVersion=2`。版本 2 保留请求中的未知字段、元数据和暂不可投影的事实，已知事实与删除照常提交。流指纹和版本 1 回执兼容已暂存页，回执计数按事实投影和删除计算。
+- 历史流的 `dailyHistoryLookbackDays` 限制固定查询跨度 `queryEndUs-bootstrapStartUs`。延迟首次查询或上传不改变窗口，也不改变回执重放。
+- 课表新增原因码 `session_recovery_horizon_exceeded`。详情和批量距离统计共享该次跑步的已发布心率参考，旧结果没有参考证据时使用训练开始时有效且完整的 v2 设置。
+
 ## 2026-11-19 — 静息心率历史流 / OpenAPI 1.22.0
 
 - 握手新增 `dailyHistoryVersion=1`、`dailyHistoryTypes=[HKQuantityTypeIdentifierRestingHeartRate]`、`dailyHistoryLookbackDays=430`。

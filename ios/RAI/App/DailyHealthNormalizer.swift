@@ -13,20 +13,31 @@ enum DailyHealthNormalizer {
     }
     static let integerKeys = [HKMetadataKeyAlgorithmVersion, HKMetadataKeySyncVersion, HKMetadataKeyHeartRateMotionContext,
                               HKMetadataKeyHeartRateSensorLocation, HKMetadataKeyUserMotionContext, HKMetadataKeyDevicePlacementSide]
-    static func fact(_ sample: HKSample) throws -> JSON {
+    static func fact(_ sample: HKSample, version: Int = 1) throws -> JSON {
         let type = sample.sampleType.identifier
         guard DailyHealth.types.contains(type) else { throw SyncFailure.invalid("unsupported_type") }
         var fact: [String: JSON] = ["uuid": .string(sample.uuid.uuidString.lowercased()), "startUs": .int(Normalizer.us(sample.startDate)),
                                     "endUs": .int(Normalizer.us(sample.endDate)), "source": Normalizer.source(sample)]
         if let quantity = sample as? HKQuantitySample, type != DailyHealth.sleep {
-            guard quantity.count == 1 else { throw SyncFailure.invalid("daily_series_requires_version") }
-            fact["quantity"] = try Normalizer.quantity(quantity.quantity, type: type)
+            if quantity.count == 1 {
+                fact["quantity"] = try Normalizer.quantity(quantity.quantity, type: type)
+            } else if version == DailyHealth.extendedVersion {
+                fact["quantitySeriesCount"] = .int(Int64(quantity.count))
+            } else {
+                throw SyncFailure.invalid("daily_series_requires_version")
+            }
         } else if let category = sample as? HKCategorySample, type == DailyHealth.sleep {
             // Read symbols from the current SDK, retaining raw values on wire.
-            fact["category"] = .int(Int64(try categoryValue(category.value)))
+            fact["category"] = .int(Int64(version == DailyHealth.extendedVersion ? category.value : try categoryValue(category.value)))
         } else { throw SyncFailure.invalid("invalid_payload") }
+        let rawMetadata = sample.metadata ?? [:]
+        if version == DailyHealth.extendedVersion {
+            let metadata = rawMetadata.compactMapValues(extendedMetadata)
+            if !metadata.isEmpty { fact["metadata"] = .object(metadata) }
+            return .object(fact)
+        }
         var metadata: [String: JSON] = [:]
-        for (key, value) in sample.metadata ?? [:] {
+        for (key, value) in rawMetadata {
             if integerKeys.contains(key) {
                 guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { throw SyncFailure.invalid("unsupported_metadata") }
                 // Preserve Int64 metadata beyond Double's exact integer range.
@@ -47,6 +58,22 @@ enum DailyHealthNormalizer {
         if !metadata.isEmpty { fact["metadata"] = .object(metadata) }
         return .object(fact)
     }
+
+    private static func extendedMetadata(_ value: Any) -> JSON? {
+        if JSONSerialization.isValidJSONObject([value]),
+           let bytes = try? JSONSerialization.data(withJSONObject: [value]),
+           let json = try? JSON.decode(bytes) {
+            return json.list.first
+        }
+        // HealthKit also permits typed Foundation values. Keep their encoded
+        // representation in the raw payload without interpreting it.
+        if let secure = value as? NSSecureCoding,
+           let bytes = try? NSKeyedArchiver.archivedData(withRootObject: secure, requiringSecureCoding: true) {
+            return .object(["encoding": .string("ns-keyed-archive/base64"), "data": .string(bytes.base64EncodedString())])
+        }
+        return nil
+    }
+
 }
 
 #if DEBUG

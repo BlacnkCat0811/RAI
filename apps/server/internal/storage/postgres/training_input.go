@@ -372,27 +372,13 @@ JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_p
 			}
 		}
 	}
-	if stack == modelmanifest.StackID() {
-		rows, err := q.Query(ctx, `SELECT id::text,kind,encode(content_sha256,'hex'),provenance,effective_from,created_at,effective_through,COALESCE(supersedes_id::text,''),COALESCE(revokes_id::text,''),payload,input_schema,commit_order FROM athlete_model_inputs WHERE dataset_id=$1 AND kind IN ('hr_reference','revocation') AND created_at<=$2 ORDER BY created_at,commit_order,id LIMIT 1025`, dataset, time.Now())
+	if modelrelease.UsesHRSettings(stack) {
+		now := time.Now()
+		inputs, err := stackInputs(ctx, q, dataset, now, stackInputQuery{from: at, through: at, schemas: hrInputSchemas})
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		var inputs []stackInput
-		for rows.Next() {
-			var x stackInput
-			if err := rows.Scan(&x.ID, &x.Kind, &x.Hash, &x.Provenance, &x.From, &x.Known, &x.Through, &x.Supersedes, &x.Revokes, &x.Payload, &x.Schema, &x.Order); err != nil {
-				return nil, err
-			}
-			inputs = append(inputs, x)
-		}
-		if rows.Err() != nil {
-			return nil, rows.Err()
-		}
-		if len(inputs) > 1024 {
-			return nil, syncing.Fail(503, "analysis_input_limit")
-		}
-		signals, err := trainingHRReferenceSignals(ctx, q, dataset, stack, tz, day, inputs, at, time.Now())
+		signals, err := trainingHRReferenceSignals(ctx, q, dataset, stack, tz, day, inputs, at, now)
 		if err != nil {
 			return nil, err
 		}
@@ -430,7 +416,7 @@ func trainingHRReferenceSignals(ctx context.Context, tx pgx.Tx, dataset, stack, 
 	if err != nil {
 		return nil, err
 	}
-	_, e, err := hrref.ResolveSettings(events, hrref.Input{AsOf: asOf.UnixMicro(), WorkoutStart: at.UnixMicro(), SourceEpoch: "settings", DailyRHR: dailyRHRFacts(facts, at.UnixMicro(), "settings", loc)}, stack)
+	_, e, err := hrref.ResolveSettings(events, hrref.Input{AsOf: asOf.UnixMicro(), WorkoutStart: at.UnixMicro(), SourceEpoch: "settings", DailyRHR: dailyRHRFacts(facts, at.UnixMicro(), loc)}, stack)
 	if err != nil || e == nil {
 		return nil, nil
 	}
@@ -556,9 +542,16 @@ JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_p
 		return sig, false, nil
 	}
 	fresh, err := sr.Freshen(r, at.UnixMicro())
-	if err != nil || fresh.ReadyAfter == nil {
+	if err != nil || fresh.Range == nil {
 		return sig, false, nil
 	}
-	v := float64(*fresh.ReadyAfter)
-	return training.Signal{RunID: a.RunID, Generation: a.Generation, Day: day, Name: "ready_after", Algorithm: training.SessionRecoveryAlgorithm, Version: a.Version, Quality: fresh.Status, Mode: fresh.Mode, Value: &v}, true, nil
+	window := &training.RecoveryWindow{EvaluationAt: fresh.EvaluationAt, LowHours: fresh.Range.Low, HighHours: fresh.Range.High,
+		OverflowLow: fresh.OverflowLow, OverflowHigh: fresh.OverflowHigh}
+	sig = training.Signal{RunID: a.RunID, Generation: a.Generation, Day: day, Name: "ready_after", Algorithm: training.SessionRecoveryAlgorithm,
+		Version: a.Version, Quality: fresh.Status, Mode: fresh.Mode, RecoveryWindow: window}
+	if fresh.ReadyAfter != nil {
+		v := float64(*fresh.ReadyAfter)
+		sig.Value = &v
+	}
+	return sig, true, nil
 }

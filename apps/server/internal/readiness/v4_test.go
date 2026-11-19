@@ -140,3 +140,27 @@ func TestV4ProjectionReopensAfterAWideRange(t *testing.T) {
 		t.Fatal("re-evaluation duplicated or lost the wide-range reason", again.Reasons, r.Reasons)
 	}
 }
+
+func TestV4ReadTimeUnknownBurdenCrossesGate(t *testing.T) {
+	in := v4Fixture()
+	in.SessionUnknown = .151
+	in.SessionUnknownDecayHours = 36
+	in.SessionValidBefore = in.Snapshot.AsOf + 2*Hour
+	published, err := CalculateV4(in)
+	if err != nil || published.Score != nil || published.Range != nil {
+		t.Fatalf("unknown load should initially withhold the score: %v", err)
+	}
+	at := in.Snapshot.AsOf + Hour
+	projected, err := FreshenV4(published, at)
+	in.Snapshot.AsOf, in.Snapshot.CapturedAt = at, at
+	in.SessionUnknown *= math.Exp(-1.0 / 36)
+	recomputed, recomputeErr := CalculateV4(in)
+	if err != nil || recomputeErr != nil || projected.Score == nil || recomputed.Score == nil ||
+		math.Abs(*projected.Score-*recomputed.Score) > 1e-9 || projected.Status != "available" || projected.Mode != recomputed.Mode {
+		t.Fatalf("read-time score differs from recomputation: %v %v, %v %v", projected.Status, err, recomputed.Status, recomputeErr)
+	}
+	expired, err := FreshenV4(published, in.SessionValidBefore)
+	if err != nil || expired.Status != "expired" || expired.Score != nil {
+		t.Fatalf("projection crossed the session boundary: %v %v", expired.Status, err)
+	}
+}

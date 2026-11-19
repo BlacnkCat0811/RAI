@@ -44,6 +44,7 @@ type v4Signals struct {
 	paces              PaceTargets
 	predictions        map[string]float64
 	readyAfter         *float64
+	recoveryWindow     *RecoveryWindow
 	readinessAvailable bool
 }
 
@@ -217,8 +218,11 @@ func (g *v4) parseSignals() {
 			continue
 		}
 		if s.Name == "ready_after" && s.Algorithm == SessionRecoveryAlgorithm {
-			if newAdapter && s.Value != nil && Finite(*s.Value) {
-				g.sig.readyAfter = s.Value
+			if newAdapter {
+				if s.Value != nil && Finite(*s.Value) {
+					g.sig.readyAfter = s.Value
+				}
+				g.sig.recoveryWindow = s.RecoveryWindow
 			}
 			continue
 		}
@@ -1244,7 +1248,7 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 		c.ChangedFrom, c.Outcome = nil, ""
 		c.Steps = append([]Step(nil), x.Steps...)
 		c.Reasons = slices.DeleteFunc(append([]string(nil), x.Reasons...), func(r string) bool {
-			return r == "missed_key_session_moved" || r == "daily_readiness_reschedule" || r == "session_recovery_reschedule"
+			return r == "missed_key_session_moved" || r == "daily_readiness_reschedule" || r == "session_recovery_reschedule" || r == "session_recovery_horizon_exceeded"
 		})
 		return c
 	}
@@ -1394,28 +1398,38 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 // the current week and to the next week's preview: a ready day known today can
 // lie in next week.
 func (g *v4) sessionRecovery(w int, week []Session, s *WeekSummary) {
-	p := g.p
-	if g.sig.readyAfter != nil {
-		ready := time.UnixMicro(int64(*g.sig.readyAfter)).In(g.loc).Format(layout)
-		ri, e := g.idx(ready)
-		if e == nil && ri > g.today {
-			for d := 0; d < 7; d++ {
-				i := 7*w + d
-				x := week[d]
-				if i >= ri || !g.open(i) || g.locked[x.ID] || (x.Type != "TEMPO" && x.Type != "INTERVAL") {
-					continue
-				}
-				if t := g.place(w, week, ri-7*w, d); t >= 0 {
-					c := x
-					c.ChangedFrom = nil
-					g.moveInto(week, t, c, x.Date, "session_recovery_reschedule")
-				}
-				nx := g.easy(x.Slot, max(p.MinSessionS, floor60(x.DurationS*.75)), "aerobic_base", "session_recovery_pending")
-				nx.ChangedFrom = &ChangedFrom{Date: x.Date, Type: x.Type, Focus: x.Focus, DurationS: x.DurationS, Reason: "session_recovery_reschedule"}
-				week[d] = nx
-				s.Reasons = append(s.Reasons, "session_recovery_pending")
-			}
+	reason := "session_recovery_pending"
+	var ready time.Time
+	if bound := g.sig.recoveryWindow; bound != nil && bound.OverflowHigh {
+		// The upper bound reaches beyond the forecast. Keep quality sessions
+		// off the entire last forecast day until a later evaluation narrows it.
+		horizon := time.UnixMicro(bound.EvaluationAt + int64(bound.HighHours*3.6e9)).In(g.loc)
+		ready = horizon.AddDate(0, 0, 1)
+		reason = "session_recovery_horizon_exceeded"
+	} else if g.sig.readyAfter != nil {
+		ready = time.UnixMicro(int64(*g.sig.readyAfter)).In(g.loc)
+	} else {
+		return
+	}
+	ri, err := g.idx(ready.Format(layout))
+	if err != nil || ri <= g.today {
+		return
+	}
+	for d := 0; d < 7; d++ {
+		i := 7*w + d
+		x := week[d]
+		if i >= ri || !g.open(i) || g.locked[x.ID] || (x.Type != "TEMPO" && x.Type != "INTERVAL") {
+			continue
 		}
+		if t := g.place(w, week, ri-7*w, d); t >= 0 {
+			c := x
+			c.ChangedFrom = nil
+			g.moveInto(week, t, c, x.Date, "session_recovery_reschedule")
+		}
+		nx := g.easy(x.Slot, max(g.p.MinSessionS, floor60(x.DurationS*.75)), "aerobic_base", reason)
+		nx.ChangedFrom = &ChangedFrom{Date: x.Date, Type: x.Type, Focus: x.Focus, DurationS: x.DurationS, Reason: "session_recovery_reschedule"}
+		week[d] = nx
+		s.Reasons = append(s.Reasons, reason)
 	}
 }
 
@@ -1463,7 +1477,7 @@ func (g *v4) run() (Base, error) {
 				s = x
 				s.Reasons = slices.DeleteFunc(append([]string(nil), x.Reasons...), func(r string) bool {
 					switch r {
-					case "missed_key_session_moved", "missed_key_session_dropped", "extra_volume_rebalanced", "daily_readiness_reschedule", "session_recovery_pending":
+					case "missed_key_session_moved", "missed_key_session_dropped", "extra_volume_rebalanced", "daily_readiness_reschedule", "session_recovery_pending", "session_recovery_horizon_exceeded":
 						return true
 					}
 					return false

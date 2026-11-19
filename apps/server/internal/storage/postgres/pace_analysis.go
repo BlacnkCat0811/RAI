@@ -103,12 +103,12 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 			}
 		}
 	} else {
-		if inputs, err = stackInputs(ctx, tx, dataset, captured); err != nil {
-			return fail(err)
-		}
 		l := Lease{DatasetID: dataset, TargetGeneration: generation}
 		// Query once, then filter exact end timestamps separately for each reference.
 		if workouts, err = stackWorkouts(ctx, tx, l, rel.stack, from, end, captured, 0); err != nil {
+			return fail(err)
+		}
+		if inputs, err = inputsForWorkouts(ctx, tx, dataset, captured, from, end, workouts); err != nil {
 			return fail(err)
 		}
 		if resting, err = stackRestingHRFacts(ctx, tx, dataset, end.In(loc).AddDate(0, 0, -120), end, captured); err != nil {

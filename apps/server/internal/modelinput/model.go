@@ -315,7 +315,14 @@ func validateEffort(m map[string]any) error {
 }
 
 // Effort main-segment protocols (lactate threshold plan section 11.2).
+// IsTT30 also admits a custom, confirmed maximal time trial of the same duration.
+func IsTT30(mode string, seconds float64) bool {
+	return mode == "maximal_time_trial" && seconds >= TT30MinSeconds && seconds <= TT30MaxSeconds
+}
+
 const (
+	TT30MinSeconds       = 1680
+	TT30MaxSeconds       = 1920
 	ProtocolTT30         = "rai.tt30/1"
 	ProtocolControlled25 = "rai.controlled25/1"
 	ProtocolUserDefined  = "user_defined/1"
@@ -346,7 +353,7 @@ func validateEffortSegment(mode string, raw any) error {
 	}
 	switch protocol {
 	case ProtocolTT30:
-		if mode != "maximal_time_trial" || duration < 1680 || duration > 1920 {
+		if !IsTT30(mode, duration) {
 			return ErrInvalid
 		}
 	case ProtocolControlled25:

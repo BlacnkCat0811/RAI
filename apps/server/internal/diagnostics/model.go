@@ -153,6 +153,7 @@ const (
 	ReasonPaceShiftConfoundsDrift ReasonCode = "pace_shift_confounds_drift"
 	ReasonSourceMismatch          ReasonCode = "source_mismatch"
 	ReasonTerrainMismatch         ReasonCode = "terrain_mismatch"
+	ReasonLoadMissing             ReasonCode = "load_missing"
 	ReasonSourceUnknown           ReasonCode = "source_unknown"
 	ReasonTerrainUnknown          ReasonCode = "terrain_unknown"
 	ReasonContextUnknown          ReasonCode = "context_unknown"

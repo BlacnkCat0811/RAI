@@ -129,3 +129,49 @@ func TestHistoryWorkoutLoadAndFirstHRMaxBackfill(t *testing.T) {
 		t.Fatal("revoking the first HRmax setting did not invalidate history")
 	}
 }
+
+func TestHistoryCrossMidnightFinishingDayPublishesLoad(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := syncing.NewID()
+	today, _ := runStackDay(t, f, []stackDayRun{{id: id, day: -250, version: "11.0", hr: steadyHR}}, stackDayOptions{
+		dailyRHRDays: 280,
+		payloads: map[string]func(*fixture, string, time.Time) []byte{
+			id: func(f *fixture, id string, start time.Time) []byte {
+				return stackRun(t, f, id, start.Add(15*time.Hour+45*time.Minute), "11.0", steadyHR)
+			},
+		},
+	})
+	hash, _ := modelmanifest.CurrentHash()
+	stack := modelmanifest.StackID()
+	setModelChannel(t, f, "active", stack, hash)
+	read := func() *float64 {
+		d, err := f.s.WorkoutDetail(ctx, f.p, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.TrainingLoad == nil {
+			return nil
+		}
+		return d.TrainingLoad.Load
+	}
+	var published *float64
+	for _, offset := range []int{-250, -249, -250, -249} {
+		day := today.AddDate(0, 0, offset).Format(time.DateOnly)
+		if _, err := f.s.Pool.Exec(ctx, "SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())", f.p.DatasetID, stack, day); err != nil {
+			t.Fatal(err)
+		}
+		if processStackJobs(t, f) == 0 {
+			t.Fatalf("no release for %s", day)
+		}
+		value := read()
+		switch {
+		case published != nil && (value == nil || *value != *published):
+			t.Fatal("an adjacent release or retry changed the recorded load")
+		case offset == -249 && value == nil:
+			t.Fatal("finish day did not publish the cross-midnight load")
+		case offset == -249:
+			published = value
+		}
+	}
+}

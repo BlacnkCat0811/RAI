@@ -13,6 +13,7 @@ import (
 	"rai/server/internal/analysis"
 	am "rai/server/internal/athletemodel"
 	lt "rai/server/internal/lactatethreshold"
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/modelrelease"
 	rf "rai/server/internal/runfitness"
@@ -41,7 +42,7 @@ func datasetGeneration(ctx context.Context, tx pgx.Tx, dataset string) (int64, e
 // runFitnessWorkoutInput builds one Workout's single-run input exactly as the
 // day stack does (features through the stack loader and its cache, the
 // event-time heart-rate reference), without an effort label.
-func runFitnessWorkoutInput(ctx context.Context, tx pgx.Tx, dataset, stack string, loc *time.Location, id string, inputs []stackInput, captured time.Time) (rf.SingleInput, error) {
+func runFitnessWorkoutInput(ctx context.Context, tx pgx.Tx, dataset, stack string, loc *time.Location, id string, captured time.Time) (rf.SingleInput, error) {
 	var start, end time.Time
 	err := tx.QueryRow(ctx, `SELECT event_start,event_end FROM workouts WHERE dataset_id=$1 AND workout_uuid::text=lower($2) AND activity_type=37`, dataset, id).Scan(&start, &end)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -75,6 +76,10 @@ func runFitnessWorkoutInput(ctx context.Context, tx pgx.Tx, dataset, stack strin
 	if err != nil {
 		return rf.SingleInput{}, err
 	}
+	inputs, err := stackInputs(ctx, tx, dataset, captured, stackInputQuery{from: start, through: start, schemas: hrInputSchemas, backfillMax: true})
+	if err != nil {
+		return rf.SingleInput{}, err
+	}
 	load := stackWorkoutLoad(*w, inputs, captured, resting, loc, stack, 0, false)
 	ref, conflict := fitnessReference(load.ref, load.refConflict)
 	return rf.SingleInput{WorkoutID: w.id, Day: time.UnixMicro(w.start).In(loc).Format(time.DateOnly), Start: w.start, End: w.end, KnownAt: w.known.UnixMicro(),
@@ -103,11 +108,7 @@ func (s *Store) ReadFieldTestSuggestion(ctx context.Context, p syncing.Principal
 		return out, ErrModelProjection
 	}
 	captured := time.Now().UTC()
-	inputs, err := stackInputs(ctx, tx, p.DatasetID, captured)
-	if err != nil {
-		return out, err
-	}
-	in, err := runFitnessWorkoutInput(ctx, tx, p.DatasetID, act.stack, loc, id, inputs, captured)
+	in, err := runFitnessWorkoutInput(ctx, tx, p.DatasetID, act.stack, loc, id, captured)
 	if err != nil {
 		return out, err
 	}
@@ -127,7 +128,7 @@ func fieldTestProtocolOf(e stackEffort) (string, bool) {
 		return "", false
 	}
 	switch {
-	case e.Kind == "maximal_time_trial" && e.Segment.Duration >= 1680 && e.Segment.Duration <= 1920:
+	case modelinput.IsTT30(e.Kind, e.Segment.Duration):
 		return rf.TestProtocolTT30, true
 	case e.Kind == "speed_test" && e.Segment.Protocol == rf.TestProtocolSpeed6:
 		return rf.TestProtocolSpeed6, true
@@ -146,31 +147,64 @@ func (r fieldTestRecord) afterDay(loc *time.Location) string {
 
 // fieldTestRecords resolves current labels, then applies the limit in workout
 // chronology. A protocol filter keeps other test types out of the retest lookup.
-func fieldTestRecords(ctx context.Context, tx pgx.Tx, dataset, protocol string, inputs []stackInput, captured time.Time, limit int) ([]fieldTestRecord, error) {
-	labels := map[string]stackEffort{}
-	var ids []string
-	for id, e := range stackEffortLabels(stackEfforts(inputs, captured)) {
-		if kind, ok := fieldTestProtocolOf(e); ok && (protocol == "" || kind == protocol) {
-			labels[id] = e
-			ids = append(ids, id)
+func fieldTestRecords(ctx context.Context, tx pgx.Tx, dataset, protocol string, captured time.Time, limit int) ([]fieldTestRecord, error) {
+	type candidate struct {
+		id         string
+		start, end time.Time
+	}
+	var out []fieldTestRecord
+	var before *time.Time
+	beforeID := ""
+	for len(out) < limit {
+		rows, err := tx.Query(ctx, `SELECT w.workout_uuid::text,w.event_start,w.event_end FROM workouts w
+ WHERE w.dataset_id=$1 AND w.activity_type=37
+ AND ($2::timestamptz IS NULL OR w.event_start<$2 OR (w.event_start=$2 AND w.workout_uuid::text>$3))
+ AND EXISTS (SELECT 1 FROM athlete_model_inputs i WHERE i.dataset_id=w.dataset_id AND i.kind='workout_effort'
+  AND i.input_schema='rai.workout_effort/1' AND lower(i.payload->>'workoutID')=w.workout_uuid::text
+  AND i.created_at<=$4 AND i.effective_from<=$4 AND (i.effective_through IS NULL OR i.effective_through>$4)
+  AND (i.payload->>'mode'='maximal_time_trial' AND i.payload->'segment' IS NOT NULL AND ($5='' OR $5=$6)
+    OR i.payload->>'mode'='speed_test' AND i.payload->'segment'->>'protocol'=$7 AND ($5='' OR $5=$7)))
+ ORDER BY w.event_start DESC,w.workout_uuid LIMIT $8`, dataset, before, beforeID, captured, protocol,
+			rf.TestProtocolTT30, rf.TestProtocolSpeed6, fieldTestHistoryMax)
+		if err != nil {
+			return nil, err
+		}
+		page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+			var c candidate
+			err := row.Scan(&c.id, &c.start, &c.end)
+			return c, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		ids := make([]string, 0, len(page))
+		for _, c := range page {
+			ids = append(ids, c.id)
+		}
+		inputs, err := stackInputs(ctx, tx, dataset, captured, stackInputQuery{
+			from: captured, through: captured, schemas: []string{modelinput.SchemaWorkoutEffort}, workouts: ids,
+		})
+		if err != nil {
+			return nil, err
+		}
+		labels := stackEffortLabels(stackEfforts(inputs, captured))
+		for _, c := range page {
+			if e := labels[c.id]; len(out) < limit {
+				if kind, ok := fieldTestProtocolOf(e); ok && (protocol == "" || kind == protocol) {
+					out = append(out, fieldTestRecord{effort: e, start: c.start, end: c.end})
+				}
+			}
+		}
+		last := page[len(page)-1]
+		before, beforeID = &last.start, last.id
+		if len(page) < fieldTestHistoryMax {
+			break
 		}
 	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `SELECT workout_uuid::text,event_start,event_end FROM workouts
- WHERE dataset_id=$1 AND workout_uuid=ANY($2::text[]::uuid[]) AND activity_type=37
- ORDER BY event_start DESC,workout_uuid LIMIT $3`, dataset, ids, limit)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (fieldTestRecord, error) {
-		var id string
-		var r fieldTestRecord
-		err := row.Scan(&id, &r.start, &r.end)
-		r.effort = labels[id]
-		return r, err
-	})
+	return out, nil
 }
 
 func (r fieldTestRecord) hasEvidence(st rf.State) bool {
@@ -203,11 +237,7 @@ func (s *Store) ReadFieldTests(ctx context.Context, p syncing.Principal, limit i
 		return out, ErrModelProjection
 	}
 	captured := time.Now().UTC()
-	inputs, err := stackInputs(ctx, tx, p.DatasetID, captured)
-	if err != nil {
-		return out, err
-	}
-	tests, err := fieldTestRecords(ctx, tx, p.DatasetID, "", inputs, captured, limit)
+	tests, err := fieldTestRecords(ctx, tx, p.DatasetID, "", captured, limit)
 	if err != nil {
 		return out, err
 	}
@@ -226,7 +256,7 @@ func (s *Store) ReadFieldTests(ctx context.Context, p syncing.Principal, limit i
 		after := t.afterDay(loc)
 		protocol, _ := fieldTestProtocolOf(t.effort)
 		entry := am.FieldTestEntry{WorkoutID: t.effort.WorkoutID, Day: day, StartUs: t.start.UnixMicro(), EndUs: t.end.UnixMicro(), EffortID: t.effort.ID, Protocol: protocol}
-		in, err := runFitnessWorkoutInput(ctx, tx, p.DatasetID, act.stack, loc, t.effort.WorkoutID, inputs, captured)
+		in, err := runFitnessWorkoutInput(ctx, tx, p.DatasetID, act.stack, loc, t.effort.WorkoutID, captured)
 		switch {
 		case errors.Is(err, am.ErrFeaturesNotReady):
 			entry.Segment = rf.TestSegment{Protocol: protocol, StartOffset: t.effort.Segment.StartOffset, Duration: t.effort.Segment.Duration, Expected: "not_counted",
@@ -244,7 +274,7 @@ func (s *Store) ReadFieldTests(ctx context.Context, p syncing.Principal, limit i
 			// that day exactly as the pace review does. No threshold result
 			// exists for a replay.
 			cutoff, _ := time.ParseInLocation(time.DateOnly, day, loc)
-			st, err := replayFitnessAt(ctx, tx, p.DatasetID, act.stack, loc, cutoff, inputs, captured)
+			st, err := replayFitnessAt(ctx, tx, p.DatasetID, act.stack, loc, cutoff, captured)
 			if err != nil {
 				return out, err
 			}
@@ -447,11 +477,7 @@ func (s *Store) lastCountedFieldTest(ctx context.Context, p syncing.Principal, p
 	if err != nil {
 		return time.Time{}, ErrModelProjection
 	}
-	inputs, err := stackInputs(ctx, tx, p.DatasetID, at)
-	if err != nil {
-		return time.Time{}, err
-	}
-	tests, err := fieldTestRecords(ctx, tx, p.DatasetID, protocol, inputs, at, fieldTestHistoryMax)
+	tests, err := fieldTestRecords(ctx, tx, p.DatasetID, protocol, at, fieldTestHistoryMax)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -494,12 +520,16 @@ func fieldTestWatchWorkout(pr rf.TestProtocol, pacing rf.TestPacing) am.WatchWor
 // replayFitnessAt rebuilds the running-fitness state with evidence that ended
 // by cutoff (Workouts of the 90 days before it), through the day-stack
 // loaders, as the pace review's pre-run replay does.
-func replayFitnessAt(ctx context.Context, tx pgx.Tx, dataset, stack string, loc *time.Location, cutoff time.Time, inputs []stackInput, captured time.Time) (rf.State, error) {
+func replayFitnessAt(ctx context.Context, tx pgx.Tx, dataset, stack string, loc *time.Location, cutoff, captured time.Time) (rf.State, error) {
 	generation, err := datasetGeneration(ctx, tx, dataset)
 	if err != nil {
 		return rf.State{}, err
 	}
 	workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, cutoff.AddDate(0, 0, -90), cutoff, captured, 0)
+	if err != nil {
+		return rf.State{}, err
+	}
+	inputs, err := inputsForWorkouts(ctx, tx, dataset, captured, cutoff.AddDate(0, 0, -90), cutoff, workouts)
 	if err != nil {
 		return rf.State{}, err
 	}

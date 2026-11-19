@@ -58,6 +58,7 @@ type Policy struct {
 	PrefilterSpeed    float64    `json:"prefilterSpeedVT"`
 	PrefilterHRR      float64    `json:"prefilterHRR"`
 	TTMinSeconds      float64    `json:"timeTrialMinSeconds"`
+	TTMaxSeconds      float64    `json:"timeTrialMaxSeconds"`
 	TTTailSeconds     float64    `json:"timeTrialTailSeconds"`
 	TTMinTailSupport  float64    `json:"timeTrialMinTailSupportSeconds"`
 	TTMaxTrend        float64    `json:"timeTrialMaxTrend"`
@@ -100,7 +101,7 @@ func DefaultPolicy() Policy {
 		MinNearSeconds: 600, InterpDomain: [2]float64{.90, 1.08}, MinInterpSeconds: 900, MinInterpSpread: .04,
 		SlopeDomain: [2]float64{20, 180}, WithinConflict: 5,
 		PrefilterSeconds: 900, PrefilterSpeed: .90, PrefilterHRR: .75,
-		TTMinSeconds: 1680, TTTailSeconds: 1200, TTMinTailSupport: 900, TTMaxTrend: 2, DefinitionDiff: 6,
+		TTMinSeconds: 1680, TTMaxSeconds: 1920, TTTailSeconds: 1200, TTMinTailSupport: 900, TTMaxTrend: 2, DefinitionDiff: 6,
 		SupportMinutes: 20, UnknownGrade: .8, UncheckedDistance: .7, ErrorFloor: 5,
 		SupportedDays: 2, SupportedSpan: 7, SupportedSeconds: 1800, SupportedNeff: 1.8, SupportedWidth: 12, SupportedLOO: 5, SupportedRecent: 21,
 		KnownFlatShare: .5, KnownEnvShare: .7, HumidAbove: .85, ConflictWidth: 24,

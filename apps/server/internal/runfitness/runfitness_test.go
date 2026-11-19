@@ -534,3 +534,49 @@ func TestExtremeWeatherRaceCannotRaiseAbility(t *testing.T) {
 		t.Fatalf("hot race alone established nothing: %s %v", alone.Status, alone.Reasons)
 	}
 }
+
+func TestMixedEvidenceFreshnessMatchesReevaluation(t *testing.T) {
+	observations := append(easyHistory(5, 3, 145), raceObs("r", "2026-10-15", 10000, 2700))
+	published := CalculateState(StateInput{Date: "2026-10-15", Observations: observations})
+	legacy := published
+	legacy.LatestDailyDay, legacy.DailyValidUntil, legacy.LatestRaceDay, legacy.RaceValidUntil = "", "", "", ""
+	for _, day := range []string{"2026-10-19", "2026-10-20", "2026-11-02", "2026-11-03", "2026-11-15", "2026-11-16", "2027-03-01"} {
+		recomputed := CalculateState(StateInput{Date: day, Observations: observations})
+		for _, original := range []State{published, legacy} {
+			projected := Freshen(original, day)
+			if projected.Freshness != recomputed.Freshness {
+				t.Fatalf("%s: projected %s, recomputed %s", day, projected.Freshness, recomputed.Freshness)
+			}
+			if projected.Freshness != "fresh" && projected.Freshness != "aging" {
+				for _, z := range projected.Zones.Zones {
+					if z.Schedulable {
+						t.Fatalf("%s: stale daily anchor scheduled %s", day, z.Name)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLongDistanceFitUsesTheConfiguredGrid(t *testing.T) {
+	obs := []fitObs{{kind: obsRace, x: math.Log(3.3), sigma: .04, w: 1, duration: 5400, bLDependent: true}}
+	for _, step := range []float64{.001, .002, .007} {
+		p := DefaultPolicy()
+		p.BLStep = step
+		fit, err := Fit(p, obs)
+		if err != nil || fit.BL < p.BLDomain[0] || fit.BL > p.BLDomain[1] {
+			t.Fatalf("step %g: bL %g, %v", step, fit.BL, err)
+		}
+		k := (fit.BL - p.BLDomain[0]) / step
+		if fit.BL != p.BLDomain[1] && math.Abs(k-math.Round(k)) > 1e-9 {
+			t.Fatalf("step %g: bL %g outside grid", step, fit.BL)
+		}
+	}
+	for _, step := range []float64{0, -.001, 1e-15, math.Inf(1), math.NaN()} {
+		p := DefaultPolicy()
+		p.BLStep = step
+		if _, err := Fit(p, obs); err == nil {
+			t.Fatalf("accepted step %g", step)
+		}
+	}
+}

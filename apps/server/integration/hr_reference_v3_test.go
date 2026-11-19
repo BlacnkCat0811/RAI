@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"rai/server/internal/httpapi"
 	"rai/server/internal/modelinput"
+	"rai/server/internal/modelmanifest"
 	"rai/server/internal/syncing"
 	"testing"
 	"time"
@@ -139,5 +140,46 @@ func TestHRReferenceV3EndToEndAndRetry(t *testing.T) {
 	var receipts int
 	if err := f.s.Pool.QueryRow(ctx, `SELECT count(*) FROM model_input_receipts WHERE dataset_id=$1 AND input_id=$2`, f.p.DatasetID, invalid.ID).Scan(&receipts); err != nil || receipts != 0 {
 		t.Fatal("failed commit left a receipt")
+	}
+}
+
+func TestExpiredSettingsDoNotBlockHRHistoryOrDayPublication(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	now := time.Now()
+	for i := range 1025 {
+		from := now.AddDate(0, 0, -1500+i)
+		through := from.Add(12 * time.Hour).Format(time.RFC3339)
+		_, err := f.s.CommitModelInput(ctx, f.p, modelinput.Request{ID: syncing.NewID(), Kind: "sleep_target",
+			EffectiveFrom: from.Format(time.RFC3339), EffectiveThrough: &through, SubjectKey: "athlete",
+			Provenance: "synthetic expired settings", Payload: modelinput.Payload{"hours": 8.0}})
+		if err != nil {
+			t.Fatalf("expired setting %d: %v", i, err)
+		}
+	}
+	id := syncing.NewID()
+	runStackDay(t, f, []stackDayRun{{id: id, day: -2, version: "11.0", hr: steadyHR}}, stackDayOptions{
+		seed: func(today time.Time) {
+			_, err := f.s.CommitModelInput(ctx, f.p, modelinput.Request{
+				ID: syncing.NewID(), Kind: "hr_reference", SchemaVersion: modelinput.SchemaHRReferenceV3,
+				SubjectKey: "athlete", EffectiveFrom: today.AddDate(0, 0, -30).Format(time.RFC3339), Provenance: "synthetic new setting",
+				Payload: modelinput.Payload{"maxHR": map[string]any{"value": 195, "unit": "bpm", "basis": "user_setting", "method": "user_entered"}},
+			})
+			if err != nil {
+				t.Fatalf("new setting after historical inputs: %v", err)
+			}
+		},
+	})
+	hash, _ := modelmanifest.CurrentHash()
+	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
+	history, err := f.s.ReadFieldTests(ctx, f.p, 25)
+	if err != nil || len(history.Tests) != 0 {
+		t.Fatalf("field-test history: %v", err)
+	}
+	detail, err := f.s.WorkoutDetail(ctx, f.p, id)
+	if err != nil || detail.TrainingLoad == nil || detail.TrainingLoad.Load == nil || detail.HeartRateReference == nil ||
+		detail.HeartRateReference.RestingHR.Value == nil || *detail.HeartRateReference.RestingHR.Value != 50 ||
+		detail.HeartRateReference.MaxHR.Value == nil || *detail.HeartRateReference.MaxHR.Value != 195 {
+		t.Fatalf("day publication lost its early effective resting-HR setting or new max: %v", err)
 	}
 }

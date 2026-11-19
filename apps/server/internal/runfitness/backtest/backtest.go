@@ -315,10 +315,10 @@ func SummarizeWhere(run Run, keys []SegmentKey, keep Filter, where func(Residual
 
 // CommonKeys are the heart-rate targets every run predicted, sorted.
 func CommonKeys(runs []Run) []SegmentKey {
+	out := []SegmentKey{}
 	if len(runs) == 0 {
-		return nil
+		return out
 	}
-	var out []SegmentKey
 	for k := range runs[0].Residuals {
 		all := true
 		for _, r := range runs[1:] {

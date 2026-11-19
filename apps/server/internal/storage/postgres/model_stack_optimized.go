@@ -461,7 +461,7 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 		return nil, nil, nil, rd.V4Result{}, analysis.Invalid()
 	}
 	readyInput := rd.V4Input{Snapshot: rd.ReadinessSnapshot{Dataset: l.DatasetID, Assignment: l.ID, LoadAssignment: stack, Generation: l.TargetGeneration, AsOf: at.UnixMicro(), CapturedAt: captured.UnixMicro(), Config: rd.DefaultV4Config(loc.String()), Loads: loads},
-		Physiology: rd.Physiological{Score: recovery.Score, Mode: recovery.Mode, Status: recovery.Status, Confidence: recovery.Confidence, EvidenceAt: recovery.EvidenceAt, ValidBefore: recovery.ValidBefore, Hash: rc.Hash(recovery)}, SessionAvailable: session.Residual != nil, SessionMode: session.Mode, SessionUnknown: session.UnknownBurden}
+		Physiology: rd.Physiological{Score: recovery.Score, Mode: recovery.Mode, Status: recovery.Status, Confidence: recovery.Confidence, EvidenceAt: recovery.EvidenceAt, ValidBefore: recovery.ValidBefore, Hash: rc.Hash(recovery)}, SessionAvailable: session.Residual != nil, SessionValidBefore: session.ValidBefore, SessionMode: session.Mode, SessionUnknown: session.UnknownBurden, SessionUnknownDecayHours: sr.UnknownBurdenDecayHours}
 	for _, t := range session.Terms {
 		readyInput.Fatigue = append(readyInput.Fatigue, rd.FatigueTerm{End: t.End, Low: t.Pulse.Low, High: t.Pulse.High, TauLow: t.Tau.Low, TauHigh: t.Tau.High})
 	}

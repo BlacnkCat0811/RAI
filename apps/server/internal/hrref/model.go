@@ -117,11 +117,12 @@ func within(m Measurement, at int64, days int) bool {
 }
 
 type Lineage struct {
-	ID         string `json:"id"`
-	RunID      string `json:"runID,omitempty"`
-	Hash       string `json:"hash,omitempty"`
-	Day        string `json:"day,omitempty"`
-	MeasuredAt int64  `json:"measuredAtUs,omitempty"`
+	SourceEpoch string `json:"sourceEpoch,omitempty"`
+	ID          string `json:"id"`
+	RunID       string `json:"runID,omitempty"`
+	Hash        string `json:"hash,omitempty"`
+	Day         string `json:"day,omitempty"`
+	MeasuredAt  int64  `json:"measuredAtUs,omitempty"`
 }
 
 type Resolved struct {
@@ -261,18 +262,18 @@ func measurement(r Reference, isMax bool) Measurement {
 }
 
 func baselineRHR(in Input) (*Resolved, string) {
-	return baselineWithMinimum(in, MinBaseline, RecentMin)
+	return baselineWithMinimum(in, MinBaseline, RecentMin, false)
 }
 
-func baselineWithMinimum(in Input, minimum, recentMinimum int) (*Resolved, string) {
-	if in.SourceEpoch == "" {
+func baselineWithMinimum(in Input, minimum, recentMinimum int, acrossSources bool) (*Resolved, string) {
+	if in.SourceEpoch == "" && !acrossSources {
 		return nil, "rhr_missing"
 	}
 	start := in.WorkoutStart - int64(BaselineDays)*DayUs
 	recent := in.WorkoutStart - int64(RecentDays)*DayUs
 	byDate := map[string]DailyRHR{}
 	for _, d := range in.DailyRHR {
-		if d.Value == nil || d.SourceEpoch != in.SourceEpoch || d.Start < start || d.Start >= in.WorkoutStart || d.Start >= in.AsOf {
+		if d.Value == nil || (!acrossSources && d.SourceEpoch != in.SourceEpoch) || d.Start < start || d.Start >= in.WorkoutStart || d.Start >= in.AsOf {
 			continue
 		}
 		if _, ok := byDate[d.Date]; !ok {
@@ -299,7 +300,11 @@ func baselineWithMinimum(in Input, minimum, recentMinimum int) (*Resolved, strin
 		if d.Start >= recent {
 			recentN++
 		}
-		lineage = append(lineage, Lineage{ID: d.Date, RunID: d.RunID, Hash: d.Hash, Day: d.Date})
+		entry := Lineage{ID: d.Date, RunID: d.RunID, Hash: d.Hash, Day: d.Date}
+		if acrossSources {
+			entry.SourceEpoch = d.SourceEpoch
+		}
+		lineage = append(lineage, entry)
 	}
 	if recentN < recentMinimum {
 		return nil, "rhr_baseline_recent_insufficient"

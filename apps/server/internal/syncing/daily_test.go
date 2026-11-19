@@ -18,7 +18,7 @@ func TestDailyStrictWireAndErrors(t *testing.T) {
 		name, code string
 		mutate     func(*DailyBatch)
 	}{
-		{"version", "unsupported_version", func(b *DailyBatch) { b.Version = 2 }},
+		{"version", "unsupported_version", func(b *DailyBatch) { b.Version = 3 }},
 		{"type", "unsupported_type", func(b *DailyBatch) { b.SampleType = "future" }},
 		{"unit", "unsupported_unit", func(b *DailyBatch) { b.Facts[0].Quantity.Unit = "s" }},
 		{"category", "invalid_category", func(b *DailyBatch) {
@@ -70,8 +70,8 @@ func TestDailyStrictWireAndErrors(t *testing.T) {
 }
 
 // A history stream reads one fixed older window of resting HR. Its first page
-// may look back 430 days (a forward stream 180), its fingerprint binds the
-// window, and no fact starts after the window end.
+// spans up to 430 days regardless of first-page discovery time. The fingerprint
+// binds the window, and no fact starts after the window end.
 func TestDailyHistoryStreamWindow(t *testing.T) {
 	const day = int64(24 * 3600 * 1_000_000)
 	observed := int64(1790000000000000)
@@ -95,6 +95,13 @@ func TestDailyHistoryStreamWindow(t *testing.T) {
 	if err := decode(history()); err != nil {
 		t.Fatalf("valid history page: %v", err)
 	}
+	for _, delay := range []int64{30, 31, 365} {
+		b := history()
+		b.ObservedAtUs += delay * day
+		if err := decode(b); err != nil {
+			t.Fatalf("first page generated %d days later: %v", delay, err)
+		}
+	}
 	b := history()
 	if b.QueryFingerprint == DailyFingerprint(b.SampleType, b.BootstrapStartUs) {
 		t.Fatal("history and forward streams share a fingerprint")
@@ -110,7 +117,7 @@ func TestDailyHistoryStreamWindow(t *testing.T) {
 		mutate     func(*DailyBatch)
 	}{
 		{"hrv", "unsupported_type", func(b *DailyBatch) { b.SampleType = DailyHRV; b.Facts[0].Quantity.Unit = "ms" }},
-		{"lookback", "invalid_payload", func(b *DailyBatch) { b.BootstrapStartUs = observed - 431*day }},
+		{"lookback", "invalid_payload", func(b *DailyBatch) { b.BootstrapStartUs = *b.QueryEndUs - 431*day }},
 		{"empty_window", "invalid_payload", func(b *DailyBatch) { *b.QueryEndUs = b.BootstrapStartUs }},
 		{"future_end", "invalid_payload", func(b *DailyBatch) { *b.QueryEndUs = observed + 1 }},
 		{"fact_after_end", "invalid_payload", func(b *DailyBatch) { b.Facts[0].StartUs, b.Facts[0].EndUs = *b.QueryEndUs+1, *b.QueryEndUs+1 }},

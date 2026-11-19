@@ -73,9 +73,9 @@ func ResolveV3(in V3Input) (V3Result, error) {
 		for _, d := range byDate {
 			auto.DailyRHR = append(auto.DailyRHR, d)
 		}
-		baseline, reason := baselineRHR(auto)
+		baseline, reason := baselineWithMinimum(auto, MinBaseline, RecentMin, true)
 		if baseline == nil && (reason == "rhr_baseline_insufficient" || reason == "rhr_baseline_recent_insufficient") {
-			baseline, reason = baselineWithMinimum(auto, 3, 0)
+			baseline, reason = baselineWithMinimum(auto, 3, 0, true)
 			if baseline != nil {
 				out.Reasons = append(out.Reasons, "rhr_sparse_baseline")
 				out.Source = "baseline_sparse"

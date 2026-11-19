@@ -23,7 +23,7 @@ const (
 // It does not mean full recovery, readiness, or a sleep prediction.
 type SettlingResult struct {
 	Header
-	Load             float64  `json:"load"`
+	Load             *float64 `json:"load"`
 	Baseline         float64  `json:"baseline"`
 	Score            float64  `json:"score"`
 	ScoreConfidence  float64  `json:"scoreConfidence"`
@@ -41,8 +41,17 @@ type Result = SettlingResult
 // complete, and a positive baseline exists. Non-finite or negative values are
 // input errors; a zero baseline is an unavailable baseline, not an error.
 func SettlingWindow(load, baseline, score float64, coverageComplete bool, scoreConfidence float64) (Result, error) {
+	return SettlingWindowForLoad(&load, baseline, score, coverageComplete, scoreConfidence)
+}
+
+// SettlingWindowForLoad accepts the day ledger's nullable recorded load.
+func SettlingWindowForLoad(recordedLoad *float64, baseline, score float64, coverageComplete bool, scoreConfidence float64) (Result, error) {
 	result := Result{Header: newHeader(LoadSettlingIdentity())}
-	result.Load = load
+	load := 0.0
+	if recordedLoad != nil {
+		load = *recordedLoad
+		result.Load = ptr(load)
+	}
 	result.Baseline = baseline
 	result.Score = score
 	result.ScoreConfidence = scoreConfidence
@@ -63,6 +72,11 @@ func SettlingWindow(load, baseline, score float64, coverageComplete bool, scoreC
 	}
 
 	switch {
+	case recordedLoad == nil:
+		result.Status = StatusInsufficient
+		result.Reasons.Add(ReasonLoadMissing)
+		result.Support = makeSupport(SupportNone, 0, 1)
+		return result, nil
 	case load == 0:
 		result.Hours = ptr(0)
 	case baseline == 0:

@@ -1,10 +1,12 @@
 package syncing
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -12,13 +14,12 @@ import (
 
 const (
 	DailyVersion         = 1
+	DailyExtendedVersion = 2
 	MaxDailyChanges      = 500
 	MaxDailyBytes        = 512 << 10
 	MaxDailyLookbackDays = 180
-	// MaxDailyHistoryLookbackDays bounds a history stream's first page. The
-	// App starts the window 400 days back (the 365-day Workout backfill plus
-	// the 28-day resting baseline before its oldest run); the rest is margin
-	// for a first page uploaded weeks after the flow was created offline.
+	// MaxDailyHistoryLookbackDays bounds the fixed HealthKit query window.
+	// Discovery and delivery can happen long after that window was chosen.
 	MaxDailyHistoryLookbackDays = 430
 	DailyHRV                    = "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
 	DailyRHR                    = "HKQuantityTypeIdentifierRestingHeartRate"
@@ -59,11 +60,12 @@ type DailyBatch struct {
 	// QueryEndUs is present only on a history stream: the query reads the
 	// samples overlapping [BootstrapStartUs, QueryEndUs] (HealthKit's default
 	// predicate) and the window never moves.
-	QueryEndUs   *int64      `json:"queryEndUs,omitempty"`
-	ObservedAtUs int64       `json:"observedAtUs"`
-	HasMore      bool        `json:"hasMore"`
-	Facts        []DailyFact `json:"facts"`
-	DeletedUUIDs []string    `json:"deletedUUIDs"`
+	QueryEndUs    *int64      `json:"queryEndUs,omitempty"`
+	ObservedAtUs  int64       `json:"observedAtUs"`
+	HasMore       bool        `json:"hasMore"`
+	Facts         []DailyFact `json:"facts"`
+	DeletedUUIDs  []string    `json:"deletedUUIDs"`
+	wireFactCount int
 }
 
 func DailyFingerprint(sampleType string, start int64) string {
@@ -91,18 +93,53 @@ func DecodeDailyBatch(raw []byte) (DailyBatch, error) {
 	if len(raw) > MaxDailyBytes {
 		return b, Fail(413, "batch_too_large")
 	}
-	if err := DecodeStrictJSON(raw, &b); err != nil {
+	var fields map[string]json.RawMessage
+	if err := DecodeStrictJSON(raw, &fields); err != nil {
 		return b, Fail(422, "invalid_payload")
 	}
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &fields)
-	for _, key := range []string{"version", "datasetID", "datasetEpoch", "collectorEpoch", "streamID", "batchID", "clientSeq", "previousBatchID", "sampleType", "queryFingerprint", "bootstrapStartUs", "observedAtUs", "hasMore", "facts", "deletedUUIDs"} {
+	var version int
+	if err := json.Unmarshal(fields["version"], &version); err != nil {
+		return b, Fail(422, "invalid_payload")
+	}
+	required := []string{"version", "datasetID", "datasetEpoch", "collectorEpoch", "streamID", "batchID", "clientSeq", "previousBatchID", "sampleType", "queryFingerprint", "bootstrapStartUs", "observedAtUs", "hasMore", "facts", "deletedUUIDs"}
+	for _, key := range required {
 		v, ok := fields[key]
 		if !ok || key != "previousBatchID" && string(v) == "null" {
 			return b, Fail(422, "invalid_payload")
 		}
 	}
 	if v, ok := fields["queryEndUs"]; ok && string(v) == "null" {
+		return b, Fail(422, "invalid_payload")
+	}
+	if version == DailyExtendedVersion {
+		var facts []json.RawMessage
+		if json.Unmarshal(fields["facts"], &facts) != nil {
+			return b, Fail(422, "invalid_payload")
+		}
+		known := make(map[string]json.RawMessage, len(required)+1)
+		for _, key := range required {
+			known[key] = fields[key]
+		}
+		known["facts"] = json.RawMessage("[]")
+		if v, ok := fields["queryEndUs"]; ok {
+			known["queryEndUs"] = v
+		}
+		header, err := json.Marshal(known)
+		if err != nil || DecodeStrictJSON(header, &b) != nil {
+			return b, Fail(422, "invalid_payload")
+		}
+		b.wireFactCount = len(facts)
+		if err := b.Validate(); err != nil {
+			return b, err
+		}
+		for _, rawFact := range facts {
+			if f, ok := b.projectFact(rawFact); ok {
+				b.Facts = append(b.Facts, f)
+			}
+		}
+		return b, nil
+	}
+	if err := DecodeStrictJSON(raw, &b); err != nil {
 		return b, Fail(422, "invalid_payload")
 	}
 	var facts []map[string]json.RawMessage
@@ -123,7 +160,7 @@ func DecodeDailyBatch(raw []byte) (DailyBatch, error) {
 }
 
 func (b DailyBatch) Validate() error {
-	if b.Version != DailyVersion {
+	if b.Version != DailyVersion && b.Version != DailyExtendedVersion {
 		return Fail(422, "unsupported_version")
 	}
 	if b.SampleType != DailyHRV && b.SampleType != DailyRHR && b.SampleType != DailySleep {
@@ -137,26 +174,24 @@ func (b DailyBatch) Validate() error {
 	if b.ClientSeq < 1 || (b.ClientSeq == 1) != (b.PreviousBatchID == nil) || b.PreviousBatchID != nil && !ValidID(*b.PreviousBatchID) {
 		return Fail(422, "invalid_payload")
 	}
-	lookback := MaxDailyLookbackDays
+	if b.BootstrapStartUs < -62135596800000000 || b.ObservedAtUs > 253402300799999999 || b.ObservedAtUs < b.BootstrapStartUs || b.QueryFingerprint != b.Fingerprint() {
+		return Fail(422, "invalid_payload")
+	}
+	const dayUs = 24 * int64(time.Hour/time.Microsecond)
 	if b.QueryEndUs != nil {
 		if !slices.Contains(DailyHistoryTypes, b.SampleType) {
 			return Fail(422, "unsupported_type")
 		}
-		if *b.QueryEndUs <= b.BootstrapStartUs || *b.QueryEndUs > b.ObservedAtUs {
+		if *b.QueryEndUs <= b.BootstrapStartUs || *b.QueryEndUs > b.ObservedAtUs || *b.QueryEndUs-b.BootstrapStartUs > MaxDailyHistoryLookbackDays*dayUs {
 			return Fail(422, "invalid_payload")
 		}
-		lookback = MaxDailyHistoryLookbackDays
-	}
-	if b.BootstrapStartUs < -62135596800000000 || b.ObservedAtUs > 253402300799999999 || b.ObservedAtUs < b.BootstrapStartUs || b.QueryFingerprint != b.Fingerprint() {
-		return Fail(422, "invalid_payload")
-	}
-	if b.ClientSeq == 1 && b.ObservedAtUs-b.BootstrapStartUs > int64(lookback)*24*int64(time.Hour/time.Microsecond) {
+	} else if b.ClientSeq == 1 && b.ObservedAtUs-b.BootstrapStartUs > MaxDailyLookbackDays*dayUs {
 		return Fail(422, "invalid_payload")
 	}
 	if b.Facts == nil || b.DeletedUUIDs == nil {
 		return Fail(422, "invalid_payload")
 	}
-	if len(b.Facts)+len(b.DeletedUUIDs) > MaxDailyChanges {
+	if b.FactCount()+len(b.DeletedUUIDs) > MaxDailyChanges {
 		return Fail(413, "batch_too_large")
 	}
 	for _, id := range b.DeletedUUIDs {
@@ -165,34 +200,94 @@ func (b DailyBatch) Validate() error {
 		}
 	}
 	for _, f := range b.Facts {
-		if !ValidID(f.UUID) || f.StartUs < -62135596800000000 || f.EndUs > 253402300799999999 || f.EndUs < f.StartUs || f.EndUs < b.BootstrapStartUs ||
-			b.QueryEndUs != nil && f.StartUs > *b.QueryEndUs {
-			return Fail(422, "invalid_payload")
-		}
-		if f.Source.Validate() != nil {
-			return Fail(422, "source_invalid")
-		}
-		if b.SampleType == DailySleep {
-			// SDK 26.5 HKCategoryValues.h. Unknown values fail closed; no anchor ACK.
-			if f.Category == nil || *f.Category < 0 || *f.Category > 5 || f.Quantity != nil {
-				return Fail(422, "invalid_category")
-			}
-		} else {
-			if f.Quantity == nil || f.Category != nil {
-				return Fail(422, "invalid_payload")
-			}
-			if f.Quantity.Unit != Units[b.SampleType] {
-				return Fail(422, "unsupported_unit")
-			}
-			if math.IsNaN(f.Quantity.Value) || math.IsInf(f.Quantity.Value, 0) {
-				return Fail(422, "invalid_payload")
-			}
-		}
-		if err := validateDailyMetadata(f.Metadata); err != nil {
+		if err := b.validateFact(f); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (b DailyBatch) FactCount() int { return max(b.wireFactCount, len(b.Facts)) }
+
+func (b DailyBatch) validateFact(f DailyFact) error {
+	if !ValidID(f.UUID) || f.StartUs < -62135596800000000 || f.EndUs > 253402300799999999 || f.EndUs < f.StartUs || f.EndUs < b.BootstrapStartUs ||
+		b.QueryEndUs != nil && f.StartUs > *b.QueryEndUs {
+		return Fail(422, "invalid_payload")
+	}
+	if f.Source.Validate() != nil {
+		return Fail(422, "source_invalid")
+	}
+	if b.SampleType == DailySleep {
+		// SDK 26.5 HKCategoryValues.h. Unknown values have no fact projection.
+		if f.Category == nil || *f.Category < 0 || *f.Category > 5 || f.Quantity != nil {
+			return Fail(422, "invalid_category")
+		}
+	} else {
+		if f.Quantity == nil || f.Category != nil {
+			return Fail(422, "invalid_payload")
+		}
+		if f.Quantity.Unit != Units[b.SampleType] {
+			return Fail(422, "unsupported_unit")
+		}
+		if math.IsNaN(f.Quantity.Value) || math.IsInf(f.Quantity.Value, 0) {
+			return Fail(422, "invalid_payload")
+		}
+	}
+	if err := validateDailyMetadata(f.Metadata); err != nil {
+		return err
+	}
+	return nil
+}
+
+// projectFact translates only understood data. CommitDaily stores the original
+// request, including raw-only samples and extensions, under its immutable hash.
+func (b DailyBatch) projectFact(raw json.RawMessage) (DailyFact, bool) {
+	var fields map[string]json.RawMessage
+	var f DailyFact
+	if json.Unmarshal(raw, &fields) != nil {
+		return f, false
+	}
+	for _, key := range []string{"uuid", "startUs", "endUs", "source"} {
+		if v := fields[key]; len(v) == 0 || string(v) == "null" {
+			return f, false
+		}
+	}
+	known := make(map[string]json.RawMessage, 7)
+	for _, key := range []string{"uuid", "startUs", "endUs", "source", "category", "quantity", "metadata"} {
+		if value, ok := fields[key]; ok {
+			known[key] = value
+		}
+	}
+	projected, err := json.Marshal(known)
+	if err != nil {
+		return f, false
+	}
+	d := json.NewDecoder(bytes.NewReader(projected))
+	d.UseNumber()
+	if d.Decode(&f) != nil {
+		return f, false
+	}
+	metadata := make(map[string]any, len(f.Metadata))
+	for key, value := range f.Metadata {
+		switch key {
+		case "HKMetadataKeySyncIdentifier", "HKMetadataKeySyncVersion":
+			continue
+		default:
+			if validateDailyMetadata(map[string]any{key: value}) == nil {
+				metadata[key] = value
+			} else if key == "HKWasUserEntered" {
+				return f, false
+			}
+		}
+	}
+	if id, ok := f.Metadata["HKMetadataKeySyncIdentifier"]; ok {
+		pair := map[string]any{"HKMetadataKeySyncIdentifier": id, "HKMetadataKeySyncVersion": f.Metadata["HKMetadataKeySyncVersion"]}
+		if validateDailyMetadata(pair) == nil {
+			maps.Copy(metadata, pair)
+		}
+	}
+	f.Metadata = metadata
+	return f, b.validateFact(f) == nil
 }
 
 func validateDailyMetadata(m map[string]any) error {
@@ -244,7 +339,7 @@ func validateDailyMetadata(m map[string]any) error {
 // Keep the shared immutable sample/hash/delete machinery. Reserved provenance
 // is part of the identity hash and change log, not a mutable supplement.
 func (b DailyBatch) Events() []Event {
-	events := make([]Event, 0, len(b.Facts)+len(b.DeletedUUIDs))
+	events := make([]Event, 0, b.FactCount()+len(b.DeletedUUIDs))
 	for _, f := range b.Facts {
 		m := make(map[string]any, len(f.Metadata)+1)
 		for k, v := range f.Metadata {

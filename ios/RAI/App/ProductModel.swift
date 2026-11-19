@@ -172,14 +172,14 @@ final class ProductModel {
   private var localAcceptanceNamespace: String?
   /// Uses an explicit, already-verified local handshake. Never loads or binds
   /// the normal session, its Keychain account, journal or home cache.
-  func configureLocalAcceptance(secret: ClientConfiguration.Secret, namespace: UUID, hello: JSON, expectedDatasetSHA256: String) async throws {
+  func configureLocalAcceptance(secret: ClientConfiguration.Secret, namespace: UUID, hello: JSON, expectedDatasetSHA256: String, session: URLSession = RAIAPIClient.defaultSession) async throws {
     guard hello.string("collectorEpoch") == secret.configuration.collectorEpoch,
       Wire.hash(Data(hello.string("datasetID").utf8)) == expectedDatasetSHA256 else {
       throw SyncFailure.invalid("local_acceptance_identity_mismatch")
     }
     let journalNamespace = "local-acceptance-" + namespace.uuidString.lowercased()
     localAcceptanceNamespace = journalNamespace
-    let client = RAIAPIClient(baseURL: secret.configuration.baseURL, token: secret.token)
+    let client = RAIAPIClient(baseURL: secret.configuration.baseURL, token: secret.token, session: session)
     try await bindProduct(secret: secret, api: ProductAPI(client: client), hello: hello, namespace: journalNamespace)
   }
   #endif
@@ -277,6 +277,14 @@ final class ProductModel {
     statistics = nil
     statisticsLoading = false
     statisticsError = nil
+    detailRequestID = nil
+    detailCache.removeAll()
+    workoutDetail = nil
+    workoutSeries = nil
+    workoutFreshness = nil
+    workoutDetailLoading = false
+    workoutDetailError = nil
+    paceAnalysisLoadingID = nil
     api = nil
     configured = false
     await refresh()
@@ -637,75 +645,92 @@ final class ProductModel {
   private func routeDiskCache() -> HomeRouteDiskCache? {
     cacheURL().map { HomeRouteDiskCache(url: $0.deletingPathExtension().appendingPathExtension("routes.json")) }
   }
-  private var openDetailID: String?
+  private var detailRequestID: UUID?
+  private var detailCacheWrite: Task<Void, Never>?
   func loadWorkoutDetail(_ id: String, refreshPace: Bool = true) async {
+    let request = UUID()
+    detailRequestID = request
+    workoutDetailError = nil
+    paceAnalysisLoadingID = nil
     guard let api else {
+      workoutDetailLoading = false
       workoutDetailError = "请先连接服务器。"
       return
     }
-    openDetailID = id
+    workoutDetailLoading = true
+    defer {
+      if detailRequestID == request {
+        workoutDetailLoading = false
+        paceAnalysisLoadingID = nil
+      }
+    }
+    var cached = detailCache[id]
     if workoutDetail?.workout.workoutID != id {
-      if let cached = detailCache[id] {
-        workoutDetail = cached.detail; workoutSeries = cached.series; workoutFreshness = cached.freshness
-      } else {
-        workoutDetail = nil; workoutSeries = nil; workoutFreshness = nil
-        if let disk = detailDiskCache(), let entry = await Task.detached(operation: { disk.load(id) }).value,
-          openDetailID == id, workoutDetail == nil
-        {
-          workoutDetail = entry.detail; workoutSeries = entry.series
-          detailCache[id] = (entry.detail, entry.series, nil)
+      workoutDetail = cached?.detail
+      workoutSeries = cached?.series
+      workoutFreshness = cached?.freshness
+      if cached == nil, let disk = detailDiskCache() {
+        let entry = await Task.detached { disk.load(id) }.value
+        guard detailRequestID == request, !Task.isCancelled else { return }
+        if let entry {
+          cached = (entry.detail, entry.series, nil)
+          workoutDetail = entry.detail
+          workoutSeries = entry.series
+          detailCache[id] = cached
         }
       }
-      workoutDetailError = nil
     }
-    workoutDetailLoading = true
-    defer { workoutDetailLoading = false }
-    // The three reads run in parallel, but the page paints as soon as the
-    // detail arrives; charts and freshness fill in when their own reads land.
+
     async let detailResult = Self.capture { try await api.workoutDetail(id) }
     async let seriesResult = Self.capture { try await api.workoutSeries(id) }
     async let freshnessResult = Self.capture { try await api.workoutFreshness(id) }
-    // The pace review replays the running-fitness state and is the slowest
-    // read; it fills its card when it lands, never blocking the page.
-    let knownPace = detailCache[id]?.detail.paceAnalysis
+    let knownPace = cached?.detail.paceAnalysis
     let fetchPace = refreshPace || knownPace == nil
     if fetchPace { paceAnalysisLoadingID = id }
     let paceTask = Task { fetchPace ? await Self.capture { try await api.workoutPaceAnalysis(id) } : nil }
     defer { paceTask.cancel() }
     do {
       var detail = try await detailResult.get()
+      guard detailRequestID == request, !Task.isCancelled else { return }
       guard detail.workout.workoutID == id else { throw SyncFailure.invalid("invalid_response") }
-      // Servers before 1.17.0 still embed the review; otherwise keep the last
-      // known one on screen until the new one arrives.
-      if detail.paceAnalysis == nil, let known = detailCache[id]?.detail.paceAnalysis ?? workoutDetail.flatMap({ $0.workout.workoutID == id ? $0.paceAnalysis : nil }) {
-        detail.paceAnalysis = known
-      }
+      detail.paceAnalysis = detail.paceAnalysis ?? knownPace
+      var series = cached?.series
+      var freshness = cached?.freshness
       workoutDetail = detail
-      workoutDetailError = nil
-      detailCache[id] = (detail, workoutSeries, workoutFreshness)
-      let (series, freshness) = await (seriesResult, freshnessResult)
-      // The user may have opened another Workout meanwhile.
-      guard workoutDetail?.workout.workoutID == id else { return }
-      if let value = try? series.get(), value.workoutID == id { workoutSeries = value }
-      if let value = try? freshness.get(), value.workoutID == id { workoutFreshness = value }
-      if case .success(let review)? = await paceTask.value, review.workoutID.lowercased() == id.lowercased(),
-        workoutDetail?.workout.workoutID == id
-      {
+      detailCache[id] = (detail, series, freshness)
+
+      let (seriesResponse, freshnessResponse) = await (seriesResult, freshnessResult)
+      guard detailRequestID == request, !Task.isCancelled else { return }
+      if let value = try? seriesResponse.get(), value.workoutID == id { series = value }
+      if let value = try? freshnessResponse.get(), value.workoutID == id { freshness = value }
+      workoutSeries = series
+      workoutFreshness = freshness
+      detailCache[id] = (detail, series, freshness)
+
+      let pace = await paceTask.value
+      guard detailRequestID == request, !Task.isCancelled else { return }
+      if case .success(let review)? = pace, review.workoutID.lowercased() == id.lowercased() {
         detail.paceAnalysis = review.paceAnalysis
         workoutDetail = detail
       }
-      if paceAnalysisLoadingID == id { paceAnalysisLoadingID = nil }
-      detailCache[id] = (detail, workoutSeries, workoutFreshness)
+      detailCache[id] = (detail, series, freshness)
       if let disk = detailDiskCache() {
-        let entry = WorkoutDetailDiskCache.Entry(detail: detail, series: workoutSeries)
-        Task.detached(priority: .utility) { disk.save(id, entry) }
+        let entry = WorkoutDetailDiskCache.Entry(detail: detail, series: series)
+        let previous = detailCacheWrite
+        let write = Task.detached(priority: .utility) {
+          await previous?.value
+          disk.save(id, entry)
+        }
+        detailCacheWrite = write
+        await write.value
       }
-    } catch let failure as UploadError {
-      if paceAnalysisLoadingID == id { paceAnalysisLoadingID = nil }
-      workoutDetailError = "跑步详情暂不可用：\(UserFacingText.error(failure.code))"
     } catch {
-      if paceAnalysisLoadingID == id { paceAnalysisLoadingID = nil }
-      workoutDetailError = "跑步详情暂不可用，请稍后重试。"
+      guard detailRequestID == request, !Task.isCancelled else { return }
+      if let failure = error as? UploadError {
+        workoutDetailError = "跑步详情暂不可用：\(UserFacingText.error(failure.code))"
+      } else {
+        workoutDetailError = "跑步详情暂不可用，请稍后重试。"
+      }
     }
   }
   /// Downsampled route of a Workout for the home thumbnail. Kept apart from
@@ -741,8 +766,10 @@ final class ProductModel {
   /// Polling only asks for freshness; the full detail is fetched again when the
   /// analysis state actually changes.
   func pollWorkoutFreshness(_ id: String) async -> Bool {
+    let request = detailRequestID
     guard let api, workoutDetail?.workout.workoutID == id,
-      let fresh = try? await api.workoutFreshness(id)
+      let fresh = try? await api.workoutFreshness(id), fresh.workoutID == id,
+      detailRequestID == request, !Task.isCancelled
     else { return false }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]

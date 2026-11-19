@@ -81,7 +81,7 @@ func (c Config) V2() bool { return c.Version == ConfigVersionV2 }
 // this build.
 const (
 	GeneratorRevision   = Generator + ".1"   // schema4 v3 HR reference
-	GeneratorV4Revision = GeneratorV4 + ".1" // budget cap, race-phase start, floor exit, next-week recovery, moved quality days
+	GeneratorV4Revision = GeneratorV4 + ".2" // preserve recovery bounds that exceed the forecast horizon
 )
 
 // GeneratorFor and ParameterVersionFor bind a plan to its generator lineage.
@@ -141,21 +141,30 @@ type ChangedFrom struct {
 	DurationS float64 `json:"durationS"`
 	Reason    string  `json:"reasonCode"`
 }
+type RecoveryWindow struct {
+	EvaluationAt int64   `json:"evaluationAtUs"`
+	LowHours     float64 `json:"lowHours"`
+	HighHours    float64 `json:"highHours"`
+	OverflowLow  bool    `json:"overflowLow"`
+	OverflowHigh bool    `json:"overflowHigh"`
+}
+
 type Signal struct {
-	Mode            string   `json:"mode,omitempty"`
-	EvidenceAt      *int64   `json:"evidenceAt,omitempty"`
-	ValidBefore     *int64   `json:"validBefore,omitempty"`
-	Confidence      *float64 `json:"confidence,omitempty"`
-	SensitivityLow  *float64 `json:"sensitivityLow,omitempty"`
-	SensitivityHigh *float64 `json:"sensitivityHigh,omitempty"`
-	RunID           string   `json:"runID"`
-	Generation      int64    `json:"generation"`
-	Day             string   `json:"day"`
-	Name            string   `json:"metric"`
-	Algorithm       string   `json:"algorithm"`
-	Version         string   `json:"algorithmVersion"`
-	Quality         string   `json:"quality"`
-	Value           *float64 `json:"value"`
+	RecoveryWindow  *RecoveryWindow `json:"recoveryWindow,omitempty"`
+	Mode            string          `json:"mode,omitempty"`
+	EvidenceAt      *int64          `json:"evidenceAt,omitempty"`
+	ValidBefore     *int64          `json:"validBefore,omitempty"`
+	Confidence      *float64        `json:"confidence,omitempty"`
+	SensitivityLow  *float64        `json:"sensitivityLow,omitempty"`
+	SensitivityHigh *float64        `json:"sensitivityHigh,omitempty"`
+	RunID           string          `json:"runID"`
+	Generation      int64           `json:"generation"`
+	Day             string          `json:"day"`
+	Name            string          `json:"metric"`
+	Algorithm       string          `json:"algorithm"`
+	Version         string          `json:"algorithmVersion"`
+	Quality         string          `json:"quality"`
+	Value           *float64        `json:"value"`
 }
 type Workout struct {
 	Metrics    []Signal `json:"metrics"`

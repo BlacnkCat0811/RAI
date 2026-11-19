@@ -65,6 +65,7 @@ actor SyncCoordinator {
         let key = key ?? type.identifier
         let flow = try await store.dailyFlow(key)
         let snapshot = await store.snapshot(), wakeGeneration = snapshot.dailyWakeGeneration ?? 0
+        let version = snapshot.dailyFactsVersion ?? 1
         guard flow.discoveryDue(wakeGeneration: wakeGeneration) else { return }
         guard flow.error != "invalid_healthkit_anchor" else { throw SyncFailure.localState("invalid_healthkit_anchor") }
         guard await store.snapshot().scope != nil else { return }
@@ -79,7 +80,7 @@ actor SyncCoordinator {
             #if DEBUG
             let queryMs = Date().timeIntervalSince(queryStarted) * 1000, normalizationStarted = Date()
             #endif
-            let facts = try page.samples.map { try DailyHealthNormalizer.fact($0) }
+            let facts = try page.samples.map { try DailyHealthNormalizer.fact($0, version: version) }
             #if DEBUG
             let normalizationMs = Date().timeIntervalSince(normalizationStarted) * 1000
             #endif
@@ -91,7 +92,7 @@ actor SyncCoordinator {
             }
             do {
                 try await store.stageDaily(type: key, previousAnchor: flow.anchor, candidateAnchor: page.anchor,
-                    facts: facts, deleted: page.deleted.map { $0.uuid.uuidString.lowercased() }, observedAt: Date(), hasMore: page.isFull, wakeGeneration: wakeGeneration)
+                    facts: facts, deleted: page.deleted.map { $0.uuid.uuidString.lowercased() }, observedAt: Date(), hasMore: page.isFull, wakeGeneration: wakeGeneration, version: version)
                 #if DEBUG
                 if DailyDeviceDiagnostics.enabled {
                     var sources: [String: Int] = [:], categories: [String: Int] = [:]
@@ -332,7 +333,10 @@ actor SyncCoordinator {
             await pacer.configure(perMinute: budget.perMinute, burst: budget.burst)
             let scope = Scope(serviceID: service, datasetID: dataset, datasetEpoch: epoch, collectorEpoch: secret.configuration.collectorEpoch)
             try await store.bind(scope)
-            if supportsDaily { try await store.setDailyMaxChanges(hello["capabilities"]["dailyMaxChanges"].integer.map { Int($0) }) }
+            if supportsDaily {
+                try await store.setDailyMaxChanges(hello["capabilities"]["dailyMaxChanges"].integer.map { Int($0) })
+                try await store.setDailyFactsMaxVersion(hello["capabilities"]["dailyFactsMaxVersion"].integer)
+            }
             return (api, scope)
         } catch { await cache.invalidate(key); throw error }
     }

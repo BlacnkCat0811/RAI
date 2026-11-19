@@ -71,7 +71,7 @@ func (s *Store) WorkoutDistanceDistributions(ctx context.Context, p syncing.Prin
   AND b.fact_generation=COALESCE(d.generation,0) AND b.policy=$5
  LEFT JOIN LATERAL (SELECT r.feature->'qualification' qualification,r.load FROM model_workout_results r
   WHERE r.dataset_id=w.dataset_id AND r.stack_id=`+productActiveStack+` AND r.workout_uuid=w.workout_uuid LIMIT 1) q ON true
- LEFT JOIN LATERAL (`+distributionHRReferenceSQL+`) h(id,effective_from,payload) ON true
+ LEFT JOIN LATERAL (`+distributionHRReferenceSQL+`) h(id,effective_from,payload) ON (q.load->'heartRateReference') IS NULL
  WHERE w.dataset_id=$1 AND w.activity_type=37 AND w.event_start>=$2 AND w.event_start<$3
  ORDER BY w.event_start,w.workout_uuid LIMIT $4`, p.DatasetID, from, to, MaxDistributionWorkouts+1, workoutdetail.DistanceBasePolicy)
 	if err != nil {
@@ -103,15 +103,14 @@ func (s *Store) WorkoutDistanceDistributions(ctx context.Context, p syncing.Prin
 	defer analysis.Mark(ctx, "distributions")
 	out := make([]WorkoutDistanceItem, 0, len(targets))
 	for _, x := range targets {
-		// The same HR reference precedence as the detail page: the published
-		// load's reference evidence, overridden by an explicit HR reference
-		// with a resting value effective at the Workout start.
+		// Use the published reference when present, including unavailable
+		// components. Only legacy rows fall back to an event-time setting.
 		refs := &workoutDetailData{ID: x.id}
 		if err := applyModelQualification(x.qualification, x.load, refs); err != nil {
 			return nil, err
 		}
 		rest, maxHR := refs.HistoricalRestHR, refs.HistoricalMaxHR
-		if x.refID != nil && x.refFrom != nil {
+		if refs.ReferenceEvidence == nil && x.refID != nil && x.refFrom != nil {
 			if ref := parseHRReference(*x.refID, *x.refFrom, x.refPayload); ref != nil && ref.RestingHR != nil {
 				rest, maxHR = *ref.RestingHR, ref.MaxHR
 			}

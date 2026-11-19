@@ -158,10 +158,6 @@ func loadSettling(state tl.StateResult, ready rd.Result) (diag.SettlingResult, b
 		return diag.SettlingResult{}, false
 	}
 	day := state.Days[len(state.Days)-1]
-	load := 0.0
-	if day.RecordedLoad != nil {
-		load = *day.RecordedLoad
-	}
 	baseline := 0.0
 	if day.Chronic.Value != nil {
 		baseline = *day.Chronic.Value
@@ -170,6 +166,6 @@ func loadSettling(state tl.StateResult, ready rd.Result) (diag.SettlingResult, b
 	if ready.Score != nil {
 		score = *ready.Score
 	}
-	result, err := diag.SettlingWindow(load, baseline, score, day.Quality == "complete", ready.Confidence)
+	result, err := diag.SettlingWindowForLoad(day.RecordedLoad, baseline, score, day.Quality == "complete", ready.Confidence)
 	return result, err == nil
 }

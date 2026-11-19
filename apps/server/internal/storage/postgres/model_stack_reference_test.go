@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -97,7 +98,7 @@ func TestDailyRHRFactsIncludeRunDayReadingBeforeStart(t *testing.T) {
 	in := &rc.Input{}
 	add := func(start int64) {
 		v := 52.0
-		in.Facts = append(in.Facts, rc.Fact{Type: rc.RHR, ID: fmt.Sprint("r", start), Hash: fmt.Sprint("h", start), Start: start, End: start, KnownAt: start, Value: &v})
+		in.Facts = append(in.Facts, rc.Fact{Type: rc.RHR, Epoch: "e", ID: fmt.Sprint("r", start), Hash: fmt.Sprint("h", start), Start: start, End: start, KnownAt: start, Value: &v})
 	}
 	for _, d := range []int{10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 24, 25} {
 		add(at(time.February, d, 7))
@@ -109,7 +110,7 @@ func TestDailyRHRFactsIncludeRunDayReadingBeforeStart(t *testing.T) {
 		HRMax: &hrref.Measurement{Value: 190, MeasuredAt: at(time.January, 1, 0), RecordedAt: at(time.January, 1, 0), Method: "user_entered", Unit: "bpm"}}
 	resolve := func() hrref.Snapshot {
 		t.Helper()
-		s, err := hrref.Resolve(hrref.Input{AsOf: at(time.March, 10, 12), WorkoutStart: run.UnixMicro(), SourceEpoch: "e", References: []hrref.Reference{maxOnly}, DailyRHR: dailyRHRFacts(in, run.UnixMicro(), "e", loc)})
+		s, err := hrref.Resolve(hrref.Input{AsOf: at(time.March, 10, 12), WorkoutStart: run.UnixMicro(), SourceEpoch: "e", References: []hrref.Reference{maxOnly}, DailyRHR: dailyRHRFacts(in, run.UnixMicro(), loc)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +127,7 @@ func TestDailyRHRFactsIncludeRunDayReadingBeforeStart(t *testing.T) {
 	// already include post-run heart rate: it never counts, even as the
 	// latest-known version of the day.
 	straddle := 49.0
-	in.Facts = append(in.Facts, rc.Fact{Type: rc.RHR, ID: "straddle", Hash: "hs", Start: at(time.March, 9, 0), End: run.Add(time.Hour).UnixMicro(), KnownAt: run.Add(2 * time.Hour).UnixMicro(), Value: &straddle})
+	in.Facts = append(in.Facts, rc.Fact{Type: rc.RHR, Epoch: "e", ID: "straddle", Hash: "hs", Start: at(time.March, 9, 0), End: run.Add(time.Hour).UnixMicro(), KnownAt: run.Add(2 * time.Hour).UnixMicro(), Value: &straddle})
 	if s := resolve(); s.RestingHR != nil {
 		t.Fatalf("a run-day sample ending after the start counted: %+v", s.RestingHR)
 	}
@@ -135,8 +136,41 @@ func TestDailyRHRFactsIncludeRunDayReadingBeforeStart(t *testing.T) {
 	if s.RestingHR == nil || !s.RestingHR.Baseline || doseReference(s) == nil {
 		t.Fatalf("run-day pre-start reading not counted: %+v %v", s.RestingHR, s.Reasons)
 	}
-	days := dailyRHRFacts(in, run.UnixMicro(), "e", loc)
+	days := dailyRHRFacts(in, run.UnixMicro(), loc)
 	if last := days[len(days)-1]; last.Date != "2026-03-09" || last.Start >= run.UnixMicro() {
 		t.Fatalf("unexpected last daily reading: %+v", last)
+	}
+}
+
+func TestWorkoutRestingBaselinePreservesSourcesAndIgnoresArrivalOrder(t *testing.T) {
+	loc := time.UTC
+	run := time.Date(2026, 11, 19, 8, 0, 0, 0, loc)
+	fact := func(day, hour int, id, epoch string, value float64, known int64) rc.Fact {
+		at := run.AddDate(0, 0, -day).Add(time.Duration(hour) * time.Hour).UnixMicro()
+		return rc.Fact{Type: rc.RHR, ID: id, Hash: id, Epoch: epoch, Value: &value, Start: at, End: at + 1, KnownAt: known}
+	}
+	facts := []rc.Fact{
+		fact(3, 0, "older", "watch-a", 50, 10),
+		fact(2, 0, "middle", "watch-b", 54, 20),
+		fact(1, 0, "earlier", "watch-b", 100, 50),
+		fact(1, 1, "chosen", "watch-c", 52, 5),
+		fact(1, 1, "a-tied", "watch-a", 110, 100),
+	}
+	for range 2 {
+		daily := dailyRHRFacts(&rc.Input{Facts: facts}, run.UnixMicro(), loc)
+		snapshot, result, err := hrref.ResolveSettings(nil, hrref.Input{AsOf: run.UnixMicro(), WorkoutStart: run.UnixMicro(), SourceEpoch: "run-watch", DailyRHR: daily}, "stack")
+		if err != nil || len(daily) != 3 || snapshot.RestingHR == nil || snapshot.RestingHR.Value != 52 ||
+			result.RestingHR.SampleDays != 3 || result.RestingHR.Source != "baseline_sparse" || len(result.RestingHR.DailySources) != 3 {
+			t.Fatalf("mixed-source baseline: %+v %v", result, err)
+		}
+		for i, source := range []string{"watch-a", "watch-b", "watch-c"} {
+			if result.RestingHR.DailySources[i].SourceEpoch != source {
+				t.Fatalf("sample %d attributed to %s", i, result.RestingHR.DailySources[i].SourceEpoch)
+			}
+		}
+		for i := range facts {
+			facts[i].KnownAt = -facts[i].KnownAt
+		}
+		slices.Reverse(facts)
 	}
 }

@@ -154,7 +154,7 @@ func emptyZones() Zones {
 // buildZones derives the six pace zones from long-term physical anchors.
 func buildZones(p Policy, st *State, a float64, c Curve, bSCal, v6Direct bool) Zones {
 	z := emptyZones()
-	z.ValidUntil = st.ValidUntil
+	z.ValidUntil = st.DailyValidUntil
 	V := func(r float64) float64 { return a * math.Pow(r/RefIntensity, p.Beta) }
 	bS := impliedBS(c)
 	b := []float64{V(.40), V(.55), V(.70), .95 * c.VT, 1.03 * c.VT, c.V6 * math.Pow(.5, 1/bS-1)}

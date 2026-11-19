@@ -305,3 +305,15 @@ func TestConditionHumidityFraction(t *testing.T) {
 		}
 	}
 }
+
+func TestTimeTrialEligibilityMatchesThirtyMinuteProtocol(t *testing.T) {
+	for _, seconds := range []int64{1679, 1680, 1920, 1921, 3600} {
+		w := timeTrial("tt", 18, 170)
+		w.TimeTrial.Start = w.TimeTrial.End - seconds*1e6
+		r := Calculate(input(anchor("prior_based"), w))
+		want := seconds >= 1680 && seconds <= 1920
+		if got := r.HeartRate.Definition == DefinitionFieldTT; got != want {
+			t.Fatalf("%d seconds: field definition=%v want %v", seconds, got, want)
+		}
+	}
+}

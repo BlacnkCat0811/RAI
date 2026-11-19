@@ -196,3 +196,23 @@ func TestPolicyVariantsKeepDefaultHash(t *testing.T) {
 }
 
 func betaName(b float64) string { return fmt.Sprintf("beta%.2f", b) }
+
+func TestBacktestNeedsCommonTrainingTargetsToRank(t *testing.T) {
+	ws := synth(t, SyntheticConfig{StartDay: "2026-01-05", Days: 28, Seed: 11, Athlete: athlete(1, constant(2.8)), Week: week()})
+	p := rf.DefaultPolicy()
+	empty := p
+	empty.MinSpeed = 10
+	report, err := Compare(p, []Candidate{{"default", p}, {"no_support", empty}}, ws, "2026-01-22")
+	if err != nil || report.CommonKeys != 0 || report.Best != "" || report.Candidates[0].Coverage <= 0 {
+		t.Fatalf("no common targets: %+v %v", report, err)
+	}
+	for _, c := range report.Candidates {
+		if c.Train.Workouts != 0 || c.Test.Workouts != 0 {
+			t.Fatalf("individual targets scored in common comparison: %+v", c)
+		}
+	}
+	report, err = Compare(p, []Candidate{{"first", p}, {"second", p}}, ws, "2026-01-05")
+	if err != nil || report.CommonKeys <= 0 || report.Best != "" || report.Candidates[0].Test.Workouts <= 0 {
+		t.Fatalf("test-only common targets: %+v %v", report, err)
+	}
+}

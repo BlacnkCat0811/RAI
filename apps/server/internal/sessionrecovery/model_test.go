@@ -116,3 +116,16 @@ func TestUnknownLoadIsBounded(t *testing.T) {
 		t.Fatal("an unknown run still dominates after four days", later.Residual, e)
 	}
 }
+
+func TestForecastDistinguishesOverrunningBounds(t *testing.T) {
+	at := int64(1790000000e6)
+	for _, c := range []struct {
+		low, high         float64
+		overLow, overHigh bool
+	}{{1, 2.5, false, false}, {1, 4, false, true}, {3, 4, true, true}} {
+		r := project(Result{Terms: []Term{{End: at, Pulse: Range{c.low, c.high}, Tau: Range{72, 72}}}}, at)
+		if r.OverflowLow != c.overLow || r.OverflowHigh != c.overHigh || (r.ReadyAfter == nil) != c.overHigh {
+			t.Fatalf("pulse %v–%v: unexpected overflow bounds: %+v", c.low, c.high, r)
+		}
+	}
+}

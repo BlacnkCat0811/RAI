@@ -517,22 +517,24 @@ func loadDetailReferences(ctx context.Context, tx pgx.Tx, p syncing.Principal, d
 	err := tx.QueryRow(ctx, `SELECT version,resting_hr,max_hr,coefficient_a,coefficient_b,provenance FROM analysis_parameter_sets WHERE dataset_id=$1 ORDER BY version DESC LIMIT 1`, p.DatasetID).Scan(&version, &rest, &maxHR, &a, &b, &provenance)
 	if err == nil {
 		d.Parameters = &analysis.Parameters{Version: version, RestHR: rest, MaxHR: maxHR, A: a, B: b, Provenance: provenance}
-		d.ZoneRestHR, d.ZoneMaxHR = rest, maxHR
+		if d.ReferenceEvidence == nil {
+			d.ZoneRestHR, d.ZoneMaxHR = rest, maxHR
+		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	// HR zones use the same HR reference as the model stack when one is
-	// effective at the Workout start; the legacy TRIMP set is only a fallback.
+	// Published evidence is authoritative, including unavailable components.
+	// Older results without evidence fall back to the event-time v2 setting.
+	if d.ReferenceEvidence != nil {
+		return nil
+	}
 	ref, err := hrReferenceAt(ctx, tx, p.DatasetID, d.Start)
 	if err != nil {
 		return err
 	}
-	if ref != nil {
-		d.ZoneMaxHR = ref.MaxHR
-		if ref.RestingHR != nil {
-			d.ZoneRestHR = *ref.RestingHR
-			d.HistoricalRestHR, d.HistoricalMaxHR = *ref.RestingHR, ref.MaxHR
-		}
+	if ref != nil && ref.RestingHR != nil {
+		d.ZoneRestHR, d.ZoneMaxHR = *ref.RestingHR, ref.MaxHR
+		d.HistoricalRestHR, d.HistoricalMaxHR = d.ZoneRestHR, d.ZoneMaxHR
 	}
 	return nil
 }
@@ -892,12 +894,13 @@ func loadModelQualification(ctx context.Context, tx pgx.Tx, p syncing.Principal,
 // effect and HR reference evidence from the active stack's Workout result
 // columns feature->'qualification' and load.
 func applyModelQualification(raw, loadJSON []byte, d *workoutDetailData) error {
-	if len(raw) == 0 || string(raw) == "null" {
+	if len(raw) > 0 && string(raw) != "null" {
+		var q wf.Qualifications
+		if json.Unmarshal(raw, &q) != nil {
+			return syncing.Fail(500, "workout_feature_invalid")
+		}
+	} else if len(loadJSON) == 0 || string(loadJSON) == "null" {
 		return nil
-	}
-	var q wf.Qualifications
-	if json.Unmarshal(raw, &q) != nil {
-		return syncing.Fail(500, "workout_feature_invalid")
 	}
 	load := workoutdetail.Qualification{Status: "pending", ReasonCodes: []string{}}
 	if len(loadJSON) > 0 && string(loadJSON) != "null" {

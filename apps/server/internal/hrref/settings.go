@@ -30,20 +30,26 @@ type Event struct {
 	Patch                Patch
 	Legacy               bool
 }
+type BaselineDaySource struct {
+	Day         string `json:"day"`
+	SourceEpoch string `json:"sourceEpoch"`
+}
+
 type ComponentEvidence struct {
-	Value             *float64   `json:"value"`
-	Source            string     `json:"source"`
-	Basis             string     `json:"basis"`
-	Status            string     `json:"status"`
-	ReferenceID       string     `json:"referenceID,omitempty"`
-	EffectiveFrom     *time.Time `json:"effectiveFrom,omitempty"`
-	MeasuredAt        *time.Time `json:"measuredAt"`
-	RecordedAt        *time.Time `json:"recordedAt,omitempty"`
-	AgeDays           *int64     `json:"ageDays"`
-	SampleDays        int        `json:"sampleDays"`
-	LatestSampleAt    *time.Time `json:"latestSampleAt,omitempty"`
-	ReviewRecommended bool       `json:"reviewRecommended"`
-	Reasons           []string   `json:"reasonCodes"`
+	DailySources      []BaselineDaySource `json:"dailySources,omitempty"`
+	Value             *float64            `json:"value"`
+	Source            string              `json:"source"`
+	Basis             string              `json:"basis"`
+	Status            string              `json:"status"`
+	ReferenceID       string              `json:"referenceID,omitempty"`
+	EffectiveFrom     *time.Time          `json:"effectiveFrom,omitempty"`
+	MeasuredAt        *time.Time          `json:"measuredAt"`
+	RecordedAt        *time.Time          `json:"recordedAt,omitempty"`
+	AgeDays           *int64              `json:"ageDays"`
+	SampleDays        int                 `json:"sampleDays"`
+	LatestSampleAt    *time.Time          `json:"latestSampleAt,omitempty"`
+	ReviewRecommended bool                `json:"reviewRecommended"`
+	Reasons           []string            `json:"reasonCodes"`
 }
 type Evidence struct {
 	Schema      string            `json:"schemaVersion"`
@@ -242,6 +248,11 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 		if v.Baseline {
 			c.Basis = "measured"
 			c.SampleDays = v.UsableDays
+			for _, obs := range v.Lineage {
+				if obs.SourceEpoch != "" {
+					c.DailySources = append(c.DailySources, BaselineDaySource{Day: obs.Day, SourceEpoch: obs.SourceEpoch})
+				}
+			}
 			t := time.UnixMicro(v.MeasuredAt)
 			c.LatestSampleAt = &t
 			c.MeasuredAt = &t

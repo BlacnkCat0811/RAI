@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"rai/server/internal/modelinput"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -99,12 +100,12 @@ func (s *Store) ExportRunFitness(ctx context.Context, dataset, stack, from, thro
 	if err = tx.QueryRow(ctx, `SELECT GREATEST(COALESCE(max(generation),1),1) FROM dirty_scopes WHERE dataset_id=$1`, dataset).Scan(&generation); err != nil {
 		return out, err
 	}
-	inputs, err := stackInputs(ctx, tx, dataset, captured)
+	inputs, err := stackInputs(ctx, tx, dataset, captured, stackInputQuery{from: captured, through: captured, schemas: []string{modelinput.SchemaOverlap}})
 	if err != nil {
 		return out, err
 	}
 	_, resolutions, _ := stackAnnotations(inputs, captured)
-	labels := stackEffortLabels(stackEfforts(inputs, captured))
+	labels := map[string]stackEffort{}
 	var all []stackPendingLoad
 	allAmbiguous := map[string]bool{}
 	for block := first; block.Before(last); block = block.AddDate(0, 0, runFitnessExportBlockDays) {
@@ -122,6 +123,13 @@ func (s *Store) ExportRunFitness(ctx context.Context, dataset, stack, from, thro
 			if w.end < blockEnd.UnixMicro() || blockEnd.Equal(last) {
 				kept = append(kept, w)
 			}
+		}
+		inputs, err := inputsForWorkouts(ctx, tx, dataset, captured, block, blockEnd, kept)
+		if err != nil {
+			return out, err
+		}
+		for id, label := range stackEffortLabels(stackEfforts(inputs, captured)) {
+			labels[id] = label
 		}
 		resting, err := stackRestingHRFacts(ctx, tx, dataset, block.AddDate(0, 0, -120), blockEnd, captured)
 		if err != nil {

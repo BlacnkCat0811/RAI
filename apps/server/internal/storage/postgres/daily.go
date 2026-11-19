@@ -94,8 +94,17 @@ func (s *Store) CommitDaily(ctx context.Context, p syncing.Principal, raw []byte
 			return nil, syncing.Fail(409, "stream_identity_conflict")
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO sync_batches(dataset_id,batch_id,stream_id,client_seq,dataset_epoch,envelope_sha256,payload_sha256,envelope,event_count)
- VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8)`, p.DatasetID, b.BatchID, b.StreamID, b.ClientSeq, b.DatasetEpoch, digest, raw, len(b.Facts)+len(b.DeletedUUIDs))
+	envelope := raw
+	if b.Version == syncing.DailyExtendedVersion {
+		// JSONB rules apply to the projection only. Extended fields may
+		// contain JSON values the database cannot represent in JSONB.
+		envelope, err = json.Marshal(b)
+		if err != nil {
+			return nil, err
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO sync_batches(dataset_id,batch_id,stream_id,client_seq,dataset_epoch,envelope_sha256,payload_sha256,envelope,event_count,raw_request)
+ VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)`, p.DatasetID, b.BatchID, b.StreamID, b.ClientSeq, b.DatasetEpoch, digest, envelope, b.FactCount()+len(b.DeletedUUIDs), raw)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +172,7 @@ func (s *Store) CommitDaily(ctx context.Context, p syncing.Principal, raw []byte
  last_fact_at_us=GREATEST(daily_health_coverage.last_fact_at_us,EXCLUDED.last_fact_at_us),
  bootstrap_complete=daily_health_coverage.bootstrap_complete OR EXCLUDED.bootstrap_complete,has_more=EXCLUDED.has_more,
  sample_count=EXCLUDED.sample_count,deleted_count=EXCLUDED.deleted_count,
- source_context=CASE WHEN EXCLUDED.source_context='[]'::jsonb THEN daily_health_coverage.source_context ELSE EXCLUDED.source_context END`, p.DatasetID, b.StreamID, b.BootstrapStartUs, b.ObservedAtUs, last, !b.HasMore, b.HasMore, len(b.Facts), len(b.DeletedUUIDs), sourceJSON, b.QueryEndUs)
+ source_context=CASE WHEN EXCLUDED.source_context='[]'::jsonb THEN daily_health_coverage.source_context ELSE EXCLUDED.source_context END`, p.DatasetID, b.StreamID, b.BootstrapStartUs, b.ObservedAtUs, last, !b.HasMore, b.HasMore, b.FactCount(), len(b.DeletedUUIDs), sourceJSON, b.QueryEndUs)
 	if err != nil {
 		return nil, err
 	}

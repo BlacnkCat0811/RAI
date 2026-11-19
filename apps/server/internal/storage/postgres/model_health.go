@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"rai/server/internal/analysis"
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	rf "rai/server/internal/runfitness"
 	"rai/server/internal/syncing"
@@ -240,7 +241,7 @@ func workoutHealth(ctx context.Context, tx pgx.Tx, out *ModelStackHealth, datase
 	if err != nil {
 		return err
 	}
-	inputs, err := stackInputs(ctx, tx, dataset, now)
+	inputs, err := stackInputs(ctx, tx, dataset, now, stackInputQuery{from: now, through: now, schemas: []string{modelinput.SchemaOverlap}})
 	if err != nil {
 		return err
 	}

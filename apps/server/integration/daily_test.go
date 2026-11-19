@@ -99,3 +99,56 @@ func TestDailyFullPageCommitsWithinTransactionBudget(t *testing.T) {
 	}
 	requireCode(t, err, "batch_too_large")
 }
+
+func TestDailyExtendedPageCommitsKnownFactsAndDeletes(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	start := time.Now().Add(-72 * time.Hour).UnixMicro()
+	first, id := dailyPage(t, f, syncing.NewID(), 1, nil, start, 1, []string{})
+	if _, _, err := commitDaily(t, f, first); err != nil {
+		t.Fatal(err)
+	}
+	var old syncing.DailyBatch
+	if err := json.Unmarshal(first, &old); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := dailyPage(t, f, old.StreamID, 2, &id, start, 3, []string{old.Facts[0].UUID})
+	var next syncing.DailyBatch
+	if err := json.Unmarshal(raw, &next); err != nil {
+		t.Fatal(err)
+	}
+	next.Version = syncing.DailyExtendedVersion
+	next.HasMore = false
+	next.Facts[1].Metadata["future"] = map[string]any{"value": 21, "opaque": "\x00"}
+	unknownStage := 99
+	next.Facts[2].Category = &unknownStage
+	raw, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append([]byte(`{"extension":{"value":1},`), raw[1:]...)
+	receipt, _, err := commitDaily(t, f, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r syncing.DailyReceipt
+	if err := json.Unmarshal(receipt, &r); err != nil || r.Version != 1 || r.Counts.Inserted != 2 || r.Counts.Deleted != 1 || r.RequestSHA256 != syncing.DailyDigest(raw) {
+		t.Fatalf("unexpected receipt %s: %v", receipt, err)
+	}
+	if retry, _, err := commitDaily(t, f, raw); err != nil || !bytes.Equal(retry, receipt) {
+		t.Fatalf("retry receipt changed: %v", err)
+	}
+	var stored []byte
+	if err := f.s.Pool.QueryRow(ctx, "SELECT raw_request FROM sync_batches WHERE dataset_id=$1 AND batch_id=$2", f.p.DatasetID, next.BatchID).Scan(&stored); err != nil || !bytes.Equal(stored, raw) {
+		t.Fatalf("raw bytes changed: %v", err)
+	}
+	var known int
+	if err := f.s.Pool.QueryRow(ctx, `SELECT count(*) FROM health_samples WHERE dataset_id=$1
+ AND sample_uuid::text=ANY($2::text[]) AND metadata->>'HKTimeZone'='Asia/Shanghai' AND NOT metadata ? 'future'`,
+		f.p.DatasetID, []string{next.Facts[0].UUID, next.Facts[1].UUID}).Scan(&known); err != nil || known != 2 {
+		t.Fatalf("known facts projected=%d: %v", known, err)
+	}
+	if count(t, f, "health_samples") != 2 || count(t, f, "entity_tombstones") != 1 {
+		t.Fatal("unknown category projected or tombstone missing")
+	}
+}
