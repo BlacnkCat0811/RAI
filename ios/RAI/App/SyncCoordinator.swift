@@ -35,6 +35,7 @@ actor SyncCoordinator {
     private var workoutBatchRunning = false
     private var dailyRunning = false
     private var supportsDaily = false
+    private var supportsDailyHistory = false
     private var vo2Running = false
     private var vo2Capabilities: JSON = .null
     /// Shared upload pacing for Daily and VO2, configured from each handshake.
@@ -58,8 +59,11 @@ actor SyncCoordinator {
         }
         try await discoverVO2()
     }
-    private func discoverDailyPage(_ type: HKSampleType) async throws {
-        let flow = try await store.dailyFlow(type.identifier)
+    /// `key` is the local flow: the type's forward flow by default, or its
+    /// history flow (a fixed window ending at the forward bootstrap).
+    private func discoverDailyPage(_ type: HKSampleType, key: String? = nil) async throws {
+        let key = key ?? type.identifier
+        let flow = try await store.dailyFlow(key)
         let snapshot = await store.snapshot(), wakeGeneration = snapshot.dailyWakeGeneration ?? 0
         guard flow.discoveryDue(wakeGeneration: wakeGeneration) else { return }
         guard flow.error != "invalid_healthkit_anchor" else { throw SyncFailure.localState("invalid_healthkit_anchor") }
@@ -70,7 +74,8 @@ actor SyncCoordinator {
             #if DEBUG
             let queryStarted = Date()
             #endif
-            let page = try await health.readDaily(type: type, anchor: flow.anchor, start: Date(timeIntervalSince1970: Double(flow.bootstrapStartUs) / 1_000_000), limit: limit)
+            let page = try await health.readDaily(type: type, anchor: flow.anchor, start: Date(timeIntervalSince1970: Double(flow.bootstrapStartUs) / 1_000_000),
+                end: flow.queryEndUs.map { Date(timeIntervalSince1970: Double($0) / 1_000_000) }, limit: limit)
             #if DEBUG
             let queryMs = Date().timeIntervalSince(queryStarted) * 1000, normalizationStarted = Date()
             #endif
@@ -81,11 +86,11 @@ actor SyncCoordinator {
             // Nothing new on a caught-up stream: keep the anchor and skip the
             // upload unless the coverage heartbeat is due.
             if page.samples.isEmpty, page.deleted.isEmpty, !page.isFull,
-               try await store.skipEmptyDaily(type: type.identifier, previousAnchor: flow.anchor, observedAt: Date(), wakeGeneration: wakeGeneration) {
+               try await store.skipEmptyDaily(type: key, previousAnchor: flow.anchor, observedAt: Date(), wakeGeneration: wakeGeneration) {
                 return
             }
             do {
-                try await store.stageDaily(type: type.identifier, previousAnchor: flow.anchor, candidateAnchor: page.anchor,
+                try await store.stageDaily(type: key, previousAnchor: flow.anchor, candidateAnchor: page.anchor,
                     facts: facts, deleted: page.deleted.map { $0.uuid.uuidString.lowercased() }, observedAt: Date(), hasMore: page.isFull, wakeGeneration: wakeGeneration)
                 #if DEBUG
                 if DailyDeviceDiagnostics.enabled {
@@ -95,7 +100,7 @@ actor SyncCoordinator {
                         let source = HealthSourcePolicy.classification(fact["source"]); sources[source, default: 0] += 1
                         if let category = fact["category"].integer, (0..<6).contains(category) { categories[names[Int(category)], default: 0] += 1 }
                     }
-                    try? await DailyDeviceDiagnostics.shared.event("query_staged", fields: ["type": .string(type.identifier),
+                    try? await DailyDeviceDiagnostics.shared.event("query_staged", fields: ["type": .string(key),
                         "additions": .int(Int64(page.samples.count)), "deletions": .int(Int64(page.deleted.count)), "hasMore": .bool(page.isFull),
                         "usedCommittedAnchor": .bool(flow.anchor != nil), "candidateAnchorProduced": .bool(!page.anchor.isEmpty),
                         "queryMs": .number(queryMs), "normalizationMs": .number(normalizationMs),
@@ -157,7 +162,11 @@ actor SyncCoordinator {
         let deadline = Date().addingTimeInterval(budget)
         if !supportsDaily { try await syncVO2(api: api, deadline: deadline); return }
         let delivery = DailyHealthDelivery(store: store, api: api)
+        // The resting-HR history flow starts only against a server that
+        // accepts it; an older server leaves it local and untouched.
+        if supportsDailyHistory { for type in DailyHealth.historyTypes { try await store.ensureDailyHistory(type) } }
         var active = Set(await store.healthDeliveryOrder())
+        if !supportsDailyHistory { active.subtract(DailyHealth.historyTypes.map(DailyHealth.historyKey)) }
         if !VO2Max.supported(vo2Capabilities) {
             try await store.vo2Failure(code: "unsupported_capability"); active.remove(VO2Max.type)
         }
@@ -168,8 +177,8 @@ actor SyncCoordinator {
                 let more: Bool
                 if name == VO2Max.type {
                     more = try await vo2Step(api: api, deadline: deadline)
-                } else if let type = HealthKitClient.dailyTypes.first(where: { $0.identifier == name }) {
-                    more = try await dailyStep(type, delivery: delivery, deadline: deadline)
+                } else if let identifier = DailyHealth.sampleType(forKey: name), let type = HealthKitClient.dailyTypes.first(where: { $0.identifier == identifier }) {
+                    more = try await dailyStep(type, key: name, delivery: delivery, deadline: deadline)
                 } else { more = false }
                 if !more { active.remove(name) }
             }
@@ -179,22 +188,22 @@ actor SyncCoordinator {
 
     /// One page of one Daily type. Returns whether the type still has work
     /// worth another turn in this round.
-    private func dailyStep(_ type: HKSampleType, delivery: DailyHealthDelivery, deadline: Date) async throws -> Bool {
+    private func dailyStep(_ type: HKSampleType, key: String, delivery: DailyHealthDelivery, deadline: Date) async throws -> Bool {
         do {
-            if try await store.dailyFlow(type.identifier).pending == nil { try await discoverDailyPage(type) }
-            guard let pending = try await store.dailyFlow(type.identifier).pending else { return false }
+            if try await store.dailyFlow(key).pending == nil { try await discoverDailyPage(type, key: key) }
+            guard let pending = try await store.dailyFlow(key).pending else { return false }
             guard try await waitForUploadSlot(notBefore: pending.nextAttempt, deadline: deadline) else { return false }
-            guard try await deliverDaily(delivery, type: type.identifier) else { return false }
-            return try await store.dailyFlow(type.identifier).hasMore
+            guard try await deliverDaily(delivery, type: key) else { return false }
+            return try await store.dailyFlow(key).hasMore
         } catch is CancellationError { throw CancellationError() }
         catch {
             await penalizeIfRateLimited(error)
-            if try await store.dailyFlow(type.identifier).error == nil {
+            if try await store.dailyFlow(key).error == nil {
                 let failure: String
                 switch error { case SyncFailure.invalid(let code), SyncFailure.localState(let code): failure = code; default: failure = (error as? UploadError)?.code ?? "daily_sync_failed" }
-                try await store.dailyFailure(type.identifier, code: failure)
+                try await store.dailyFailure(key, code: failure)
             }
-            let flow = try await store.dailyFlow(type.identifier)
+            let flow = try await store.dailyFlow(key)
             guard DailyHealth.isTransient(flow.error), let next = flow.pending?.nextAttempt else { return false }
             return next < deadline
         }
@@ -315,6 +324,9 @@ actor SyncCoordinator {
             }
             workoutConcurrency = min(2, max(1, Int(hello["limits"]["workoutUploads"].integer ?? 1)))
             supportsDaily = hello["capabilities"]["dailyFactsVersion"].integer == 1 && Set(hello["capabilities"]["dailyFactTypes"].list.compactMap(\.text)) == Set(DailyHealth.types)
+            supportsDailyHistory = supportsDaily && hello["capabilities"]["dailyHistoryVersion"].integer == 1
+                && Set(DailyHealth.historyTypes).isSubset(of: Set(hello["capabilities"]["dailyHistoryTypes"].list.compactMap(\.text)))
+                && (hello["capabilities"]["dailyHistoryLookbackDays"].integer ?? 0) >= Int64(DailyHealth.historyLookbackDays)
             vo2Capabilities = hello["capabilities"]
             let budget = UploadPacer.budget(handshake: hello)
             await pacer.configure(perMinute: budget.perMinute, burst: budget.burst)

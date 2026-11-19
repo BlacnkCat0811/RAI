@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 )
 
@@ -14,12 +15,23 @@ const (
 	MaxDailyChanges      = 500
 	MaxDailyBytes        = 512 << 10
 	MaxDailyLookbackDays = 180
-	DailyHRV             = "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
-	DailyRHR             = "HKQuantityTypeIdentifierRestingHeartRate"
-	DailySleep           = "HKCategoryTypeIdentifierSleepAnalysis"
+	// MaxDailyHistoryLookbackDays bounds a history stream's first page. The
+	// App starts the window 400 days back (the 365-day Workout backfill plus
+	// the 28-day resting baseline before its oldest run); the rest is margin
+	// for a first page uploaded weeks after the flow was created offline.
+	MaxDailyHistoryLookbackDays = 430
+	DailyHRV                    = "HKQuantityTypeIdentifierHeartRateVariabilitySDNN"
+	DailyRHR                    = "HKQuantityTypeIdentifierRestingHeartRate"
+	DailySleep                  = "HKCategoryTypeIdentifierSleepAnalysis"
 )
 
 var DailyTypes = []string{DailyHRV, DailyRHR, DailySleep}
+
+// DailyHistoryTypes may also be read through a bounded history stream. Only
+// resting HR: it is about one sample a day and feeds each Workout's 28-day
+// resting baseline, so Workouts older than the forward stream's bootstrap get
+// a measured baseline. HRV and sleep keep their forward stream only.
+var DailyHistoryTypes = []string{DailyRHR}
 
 // DailyFact is a source sample, never a day aggregate or a Workout child.
 type DailyFact struct {
@@ -33,26 +45,45 @@ type DailyFact struct {
 }
 
 type DailyBatch struct {
-	Version          int         `json:"version"`
-	DatasetID        string      `json:"datasetID"`
-	DatasetEpoch     string      `json:"datasetEpoch"`
-	CollectorEpoch   string      `json:"collectorEpoch"`
-	StreamID         string      `json:"streamID"`
-	BatchID          string      `json:"batchID"`
-	ClientSeq        int64       `json:"clientSeq"`
-	PreviousBatchID  *string     `json:"previousBatchID"`
-	SampleType       string      `json:"sampleType"`
-	QueryFingerprint string      `json:"queryFingerprint"`
-	BootstrapStartUs int64       `json:"bootstrapStartUs"`
-	ObservedAtUs     int64       `json:"observedAtUs"`
-	HasMore          bool        `json:"hasMore"`
-	Facts            []DailyFact `json:"facts"`
-	DeletedUUIDs     []string    `json:"deletedUUIDs"`
+	Version          int     `json:"version"`
+	DatasetID        string  `json:"datasetID"`
+	DatasetEpoch     string  `json:"datasetEpoch"`
+	CollectorEpoch   string  `json:"collectorEpoch"`
+	StreamID         string  `json:"streamID"`
+	BatchID          string  `json:"batchID"`
+	ClientSeq        int64   `json:"clientSeq"`
+	PreviousBatchID  *string `json:"previousBatchID"`
+	SampleType       string  `json:"sampleType"`
+	QueryFingerprint string  `json:"queryFingerprint"`
+	BootstrapStartUs int64   `json:"bootstrapStartUs"`
+	// QueryEndUs is present only on a history stream: the query reads the
+	// samples overlapping [BootstrapStartUs, QueryEndUs] (HealthKit's default
+	// predicate) and the window never moves.
+	QueryEndUs   *int64      `json:"queryEndUs,omitempty"`
+	ObservedAtUs int64       `json:"observedAtUs"`
+	HasMore      bool        `json:"hasMore"`
+	Facts        []DailyFact `json:"facts"`
+	DeletedUUIDs []string    `json:"deletedUUIDs"`
 }
 
 func DailyFingerprint(sampleType string, start int64) string {
 	return "sha256:" + DailyDigest([]byte(fmt.Sprintf("daily-v1|%s|%d", sampleType, start)))
 }
+
+// DailyHistoryFingerprint names a bounded history query; it can never equal a
+// forward stream's fingerprint, so the two are distinct sync streams.
+func DailyHistoryFingerprint(sampleType string, start, end int64) string {
+	return "sha256:" + DailyDigest([]byte(fmt.Sprintf("daily-history-v1|%s|%d|%d", sampleType, start, end)))
+}
+
+// Fingerprint is the query fingerprint this batch must carry.
+func (b DailyBatch) Fingerprint() string {
+	if b.QueryEndUs != nil {
+		return DailyHistoryFingerprint(b.SampleType, b.BootstrapStartUs, *b.QueryEndUs)
+	}
+	return DailyFingerprint(b.SampleType, b.BootstrapStartUs)
+}
+
 func DailyDigest(raw []byte) string { h := sha256.Sum256(raw); return hex.EncodeToString(h[:]) }
 
 func DecodeDailyBatch(raw []byte) (DailyBatch, error) {
@@ -70,6 +101,9 @@ func DecodeDailyBatch(raw []byte) (DailyBatch, error) {
 		if !ok || key != "previousBatchID" && string(v) == "null" {
 			return b, Fail(422, "invalid_payload")
 		}
+	}
+	if v, ok := fields["queryEndUs"]; ok && string(v) == "null" {
+		return b, Fail(422, "invalid_payload")
 	}
 	var facts []map[string]json.RawMessage
 	_ = json.Unmarshal(fields["facts"], &facts)
@@ -103,10 +137,20 @@ func (b DailyBatch) Validate() error {
 	if b.ClientSeq < 1 || (b.ClientSeq == 1) != (b.PreviousBatchID == nil) || b.PreviousBatchID != nil && !ValidID(*b.PreviousBatchID) {
 		return Fail(422, "invalid_payload")
 	}
-	if b.BootstrapStartUs < -62135596800000000 || b.ObservedAtUs > 253402300799999999 || b.ObservedAtUs < b.BootstrapStartUs || b.QueryFingerprint != DailyFingerprint(b.SampleType, b.BootstrapStartUs) {
+	lookback := MaxDailyLookbackDays
+	if b.QueryEndUs != nil {
+		if !slices.Contains(DailyHistoryTypes, b.SampleType) {
+			return Fail(422, "unsupported_type")
+		}
+		if *b.QueryEndUs <= b.BootstrapStartUs || *b.QueryEndUs > b.ObservedAtUs {
+			return Fail(422, "invalid_payload")
+		}
+		lookback = MaxDailyHistoryLookbackDays
+	}
+	if b.BootstrapStartUs < -62135596800000000 || b.ObservedAtUs > 253402300799999999 || b.ObservedAtUs < b.BootstrapStartUs || b.QueryFingerprint != b.Fingerprint() {
 		return Fail(422, "invalid_payload")
 	}
-	if b.ClientSeq == 1 && b.ObservedAtUs-b.BootstrapStartUs > int64(MaxDailyLookbackDays)*24*int64(time.Hour/time.Microsecond) {
+	if b.ClientSeq == 1 && b.ObservedAtUs-b.BootstrapStartUs > int64(lookback)*24*int64(time.Hour/time.Microsecond) {
 		return Fail(422, "invalid_payload")
 	}
 	if b.Facts == nil || b.DeletedUUIDs == nil {
@@ -121,7 +165,8 @@ func (b DailyBatch) Validate() error {
 		}
 	}
 	for _, f := range b.Facts {
-		if !ValidID(f.UUID) || f.StartUs < -62135596800000000 || f.EndUs > 253402300799999999 || f.EndUs < f.StartUs || f.EndUs < b.BootstrapStartUs {
+		if !ValidID(f.UUID) || f.StartUs < -62135596800000000 || f.EndUs > 253402300799999999 || f.EndUs < f.StartUs || f.EndUs < b.BootstrapStartUs ||
+			b.QueryEndUs != nil && f.StartUs > *b.QueryEndUs {
 			return Fail(422, "invalid_payload")
 		}
 		if f.Source.Validate() != nil {

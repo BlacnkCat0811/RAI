@@ -59,7 +59,7 @@ protocol HealthKitReading: Sendable {
     func observeWorkouts(_ handler: @escaping @Sendable () async -> Void) async throws
     func readVO2(anchor: Data?, start: Date, limit: Int) async throws -> HealthPage
     func observeVO2(_ handler: @escaping @Sendable () async -> Void) async throws
-    func readDaily(type: HKSampleType, anchor: Data?, start: Date, limit: Int) async throws -> HealthPage
+    func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage
     func observeDaily(_ handler: @escaping @Sendable () async -> Void) async throws
 }
 
@@ -67,7 +67,7 @@ extension HealthKitReading {
     // Test doubles only implement what they exercise.
     func readVO2(anchor: Data?, start: Date, limit: Int) async throws -> HealthPage { throw SyncFailure.invalid("healthkit_unavailable") }
     func observeVO2(_ handler: @escaping @Sendable () async -> Void) async throws {}
-    func readDaily(type: HKSampleType, anchor: Data?, start: Date, limit: Int) async throws -> HealthPage { throw SyncFailure.invalid("healthkit_unavailable") }
+    func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage { throw SyncFailure.invalid("healthkit_unavailable") }
     func observeDaily(_ handler: @escaping @Sendable () async -> Void) async throws { }
     func observeWorkouts(_ handler: @escaping @Sendable () async -> Void) async throws { }
     func recentWorkouts(limit: Int) async throws -> [HealthWorkoutSummary] { throw SyncFailure.invalid("healthkit_unavailable") }
@@ -243,12 +243,15 @@ actor HealthKitClient: HealthKitReading {
         let query = HKSampleQueryDescriptor(predicates: [.workout(HKQuery.predicateForObject(with: uuid))], sortDescriptors: [], limit: 1)
         return try await query.result(for: health).first
     }
-    func readDaily(type: HKSampleType, anchor: Data?, start: Date, limit: Int) async throws -> HealthPage {
+    func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage {
         guard Self.dailyTypes.contains(type), (1...DailyHealth.maxChanges).contains(limit) else { throw SyncFailure.invalid("unsupported_type") }
         let previous = try Self.decodeAnchor(anchor)
-        // The lower bound never rolls forward. Use the identical predicate on
-        // bootstrap and every hot query, including intervals crossing the bound.
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: nil, options: [])
+        // The bounds never move. Use the identical predicate on bootstrap and
+        // every hot query, including intervals crossing a bound. A forward
+        // flow is open-ended; a history flow ends at its fixed window end.
+        // A sample crossing that end may also arrive on the forward flow:
+        // the same UUID is unchanged on the server.
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
         let query = HKAnchoredObjectQueryDescriptor(predicates: [.sample(type: type, predicate: predicate)], anchor: previous, limit: limit)
         let result = try await query.result(for: health)
         return HealthPage(samples: result.addedSamples, deleted: result.deletedObjects,

@@ -44,11 +44,11 @@ func TestVO2Migration23ToLatestPreservesDailyCoverage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err = db.QueryRowContext(ctx, `SELECT (to_jsonb(c)-'flow_created_at_us'-'query_completed_at_us'-'anchor_present'-'source_summary'-'summary_observation_seq')::text FROM daily_health_coverage c`).Scan(&after); err != nil || before != after {
+	if err = db.QueryRowContext(ctx, `SELECT (to_jsonb(c)-'flow_created_at_us'-'query_completed_at_us'-'anchor_present'-'source_summary'-'summary_observation_seq'-'query_end_us')::text FROM daily_health_coverage c`).Scan(&after); err != nil || before != after {
 		t.Fatal("Daily coverage changed", err)
 	}
 	var nullable bool
-	if err = db.QueryRowContext(ctx, `SELECT flow_created_at_us IS NULL AND query_completed_at_us IS NULL AND anchor_present IS NULL AND source_summary IS NULL AND summary_observation_seq IS NULL FROM daily_health_coverage`).Scan(&nullable); err != nil || !nullable {
+	if err = db.QueryRowContext(ctx, `SELECT flow_created_at_us IS NULL AND query_completed_at_us IS NULL AND anchor_present IS NULL AND source_summary IS NULL AND summary_observation_seq IS NULL AND query_end_us IS NULL FROM daily_health_coverage`).Scan(&nullable); err != nil || !nullable {
 		t.Fatal("old row fabricated VO2 context", err)
 	}
 }

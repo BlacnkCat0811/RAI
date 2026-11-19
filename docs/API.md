@@ -13,7 +13,11 @@
 - `POST /v2/sync/workout-ingests/status` — 批量状态，body `{"workoutIDs":[…≤200]}`，返回 `items`（含 `not_found`）
 - `POST /v2/sync/daily-facts` / `GET /v2/sync/daily-facts/coverage` — HRV、静息心率、睡眠；每页新增+删除合计不超过握手
   `capabilities.dailyMaxChanges`（schema 54 起为 500，此前 128），请求体不超过 512 KiB。客户端保存最近一次握手的值，
-  未握手时按 128 分页。删除（`deletedUUIDs`）照常上传并写墓碑，是“不做删除同步”的例外
+  未握手时按 128 分页。删除（`deletedUUIDs`）照常上传并写墓碑，是“不做删除同步”的例外。
+  前向流首页回看不超过 180 天。握手 `dailyHistoryVersion=1` 时，静息心率（`dailyHistoryTypes`）还可走一条历史流：
+  请求带 `queryEndUs`，窗口 `[bootstrapStartUs, queryEndUs]` 固定，指纹 `daily-history-v1|类型|起点|终点`，首页回看不超过
+  `dailyHistoryLookbackDays`（430）天，事实 `startUs` 不得晚于 `queryEndUs`；其他类型 422 `unsupported_type`，续页窗口变化 409
+  `stream_identity_conflict`。历史流不计入 coverage 读取和恢复覆盖判断
 - `POST /v2/sync/vo2max-facts` / `GET /v2/sync/vo2max-facts/coverage` — 外部 VO2
 - 上传并发：同一设备同时最多两个 Workout 上传和一个日常健康（daily / VO2）上传，分别由握手
   `limits.workoutUploads=2` / `healthUploads=1` 公告；超过各自额度返回 `429 device_upload_capacity_exceeded`。

@@ -97,6 +97,60 @@ private func dailyFixture() async throws -> (OutboxStore, URL) {
         #expect(try await final.dailyFlow(type).anchor == Data([7]))
         #expect(try await final.dailyFlow(type).pending == nil)
     }
+    /// An existing install extends resting-HR history through a separate
+    /// bounded flow: the forward flow keeps its stream, anchor and sequence,
+    /// nothing is re-uploaded, and the history window is fixed at creation.
+    @Test func restingHRHistoryFlowExtendsWithoutTouchingForwardFlow() async throws {
+        let (store, directory) = try await dailyFixture(); defer { try? FileManager.default.removeItem(at: directory) }
+        let type = DailyHealth.rhr, created = Date().addingTimeInterval(-30 * 86_400)
+        _ = try await store.dailyFlow(type, now: created)
+        try await store.stageDaily(type: type, previousAnchor: nil, candidateAnchor: Data([7]), facts: [], deleted: [], observedAt: Date(), hasMore: false)
+        let page = try #require(try await store.dailyFlow(type).pending)
+        try await store.acknowledgeDaily(type: type, receipt: dailyACK(Data(contentsOf: await store.fileURL(page.file))))
+        // Reopen as an upgraded App would: the saved forward flow has no window end.
+        let reopened = try OutboxStore(directory: directory)
+        let forward = try await reopened.dailyFlow(type)
+        #expect(forward.queryEndUs == nil && !forward.isHistory && forward.anchor == Data([7]) && forward.sequence == 2)
+        let now = Date()
+        let key = try #require(try await reopened.ensureDailyHistory(type, now: now))
+        #expect(key == DailyHealth.historyKey(type) && DailyHealth.sampleType(forKey: key) == type)
+        let history = try await reopened.dailyFlow(key)
+        let expectedStart = Int64(now.timeIntervalSince1970 * 1_000_000) - Int64(DailyHealth.historyLookbackDays) * 86_400_000_000
+        #expect(history.queryEndUs == forward.bootstrapStartUs && abs(history.bootstrapStartUs - expectedStart) < 1_000_000)
+        #expect(history.anchor == nil && history.streamID != forward.streamID && history.fingerprint != forward.fingerprint)
+        #expect(history.fingerprint == DailyHealth.historyFingerprint(type: type, startUs: history.bootstrapStartUs, endUs: forward.bootstrapStartUs))
+        let after = try await reopened.dailyFlow(type)
+        #expect(after.streamID == forward.streamID && after.anchor == forward.anchor && after.sequence == forward.sequence && after.fingerprint == forward.fingerprint)
+        // Idempotent: a later sync keeps the same window and stream.
+        _ = try await reopened.ensureDailyHistory(type, now: now.addingTimeInterval(86_400))
+        let again = try await reopened.dailyFlow(key)
+        #expect(again.streamID == history.streamID && again.bootstrapStartUs == history.bootstrapStartUs)
+        #expect(await reopened.healthDeliveryOrder().contains(key))
+        // The page carries the window and its own chain.
+        try await reopened.stageDaily(type: key, previousAnchor: nil, candidateAnchor: Data([9]), facts: [], deleted: [], observedAt: now, hasMore: false)
+        let pending = try #require(try await reopened.dailyFlow(key).pending)
+        let raw = try Data(contentsOf: await reopened.fileURL(pending.file)), body = try JSON.decode(raw)
+        #expect(body["queryEndUs"].integer == forward.bootstrapStartUs && body["bootstrapStartUs"].integer == history.bootstrapStartUs)
+        #expect(body["sampleType"].text == type && body["streamID"].text == history.streamID && body["clientSeq"].integer == 1)
+        #expect(body["queryFingerprint"].text == history.fingerprint)
+        try await reopened.acknowledgeDaily(type: key, receipt: dailyACK(raw))
+        #expect(try await reopened.dailyFlow(key).anchor == Data([9]))
+        #expect(try await reopened.dailyFlow(type).anchor == Data([7]))
+        // A closed window needs no coverage heartbeat once caught up.
+        #expect(try await reopened.skipEmptyDaily(type: key, previousAnchor: Data([9]), observedAt: now.addingTimeInterval(DailyHealth.heartbeatInterval * 4), wakeGeneration: 0))
+        // A forward body never carries a window end.
+        try await reopened.stageDaily(type: type, previousAnchor: Data([7]), candidateAnchor: Data([8]), facts: [], deleted: [], observedAt: now, hasMore: false)
+        let forwardPage = try #require(try await reopened.dailyFlow(type).pending)
+        #expect(try JSON.decode(Data(contentsOf: await reopened.fileURL(forwardPage.file)))["queryEndUs"] == .null)
+    }
+    @Test func noHistoryFlowWhenForwardFlowAlreadyReachesBack() async throws {
+        let (store, directory) = try await dailyFixture(); defer { try? FileManager.default.removeItem(at: directory) }
+        _ = try await store.dailyFlow(DailyHealth.rhr, now: Date().addingTimeInterval(-Double(DailyHealth.historyLookbackDays) * 86_400))
+        #expect(try await store.ensureDailyHistory(DailyHealth.rhr) == nil)
+        #expect(await store.snapshot().daily?[DailyHealth.historyKey(DailyHealth.rhr)] == nil)
+        do { _ = try await store.ensureDailyHistory(DailyHealth.hrv); Issue.record("HRV history created") } catch { }
+        do { _ = try await store.dailyFlow(DailyHealth.historyKey(DailyHealth.rhr)); Issue.record("missing history flow created implicitly") } catch { }
+    }
     @Test func boundedBodyAndImmutablePending() async throws {
         let (store, directory) = try await dailyFixture(); defer { try? FileManager.default.removeItem(at: directory) }
         let type = DailyHealth.sleep, flow = try await store.dailyFlow(type)

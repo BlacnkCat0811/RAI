@@ -631,7 +631,7 @@ private actor SyntheticDailyHealth: HealthKitReading {
     func read(type: HKSampleType, anchor: Data?, workout: HKWorkout?) async throws -> HealthPage { throw SyncFailure.invalid("workout_channel_unexpected") }
     func route(_ route: HKWorkoutRoute, directory: URL) async throws -> PreparedRoute { throw SyncFailure.invalid("unused") }
     func series(_ sample: HKQuantitySample, scope: Scope, store: OutboxStore) async throws -> [OutboxOperation] { throw SyncFailure.invalid("unused") }
-    func readDaily(type: HKSampleType, anchor: Data?, start: Date, limit: Int) async throws -> HealthPage {
+    func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage {
         anchors[type.identifier, default: []].append(anchor)
         let date = Date(timeIntervalSince1970: 1_793_059_200)
         let samples: [HKSample]
@@ -1230,5 +1230,105 @@ extension NormalizerTests {
         await model.reconnect()
         XCTAssertFalse(model.configured)
         XCTAssertEqual(model.error, "本机验收连接已关闭，请重新打开验收页面。")
+    }
+}
+
+// Resting-HR history: against a server advertising dailyHistoryVersion=1 the
+// coordinator adds one bounded history flow behind the forward flow, queries
+// HealthKit with that fixed window and uploads it as its own stream; without
+// the capability nothing beyond the forward flows is created or sent.
+private class DailyHandshake: URLProtocol, @unchecked Sendable {
+    class var history: Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let s = CoordinatorReplies.identity
+        var capabilities: [String: JSON] = ["workoutPayloadVersion": .int(6), "workoutUUIDIngestVersion": .int(1),
+            "workoutUUIDIngestAccepting": .bool(true), "sampleTypes": .array(HealthKitClient.quantityTypes.map { .string($0.identifier) }),
+            "dailyFactsVersion": .int(1), "dailyFactTypes": .array(DailyHealth.types.map(JSON.string)), "dailyMaxChanges": .int(500), "dailyMaxBytes": .int(524288)]
+        if Self.history {
+            capabilities["dailyHistoryVersion"] = .int(1); capabilities["dailyHistoryTypes"] = .array([.string(DailyHealth.rhr)])
+            capabilities["dailyHistoryLookbackDays"] = .int(430)
+        }
+        let body: JSON = .object(["protocolVersion": .int(3), "serviceID": .string(s.serviceID), "datasetID": .string(s.datasetID), "datasetEpoch": .string(s.datasetEpoch),
+            "datasetStatus": .string("active"), "capabilities": .object(capabilities),
+            "limits": .object(["requests": .object(["upload": .object(["device": .object(["perMinute": .int(600), "burst": .int(20)])])])])])
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! body.data()); client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+private final class DailyHandshakeWithoutHistory: DailyHandshake, @unchecked Sendable {
+    override class var history: Bool { false }
+}
+private final class DailyBodyUploader: FileUploader, Sendable {
+    let bodies = Mutex<[JSON]>([])
+    func response(_ request: URLRequest, file: URL, identity: String) async throws -> UploadResponse {
+        let raw = try Data(contentsOf: file), body = try JSON.decode(raw)
+        bodies.withLock { $0.append(body) }
+        var fields = body.fields.filter { ["version", "batchID", "datasetID", "datasetEpoch", "collectorEpoch", "streamID", "clientSeq"].contains($0.key) }
+        fields["requestSHA256"] = .string(Wire.hash(raw)); fields["ingestStatus"] = .string("committed"); fields["commitRevision"] = .int(1)
+        fields["deleteStatus"] = .string("none"); fields["analysisStatus"] = .string("awaiting_model_implementation")
+        fields["counts"] = .object(["inserted": .int(1), "unchanged": .int(0), "deleted": .int(0), "tombstoned": .int(0), "suppressed": .int(0)])
+        return UploadResponse(data: try JSON.object(fields).data(), status: 200, contentType: "application/json")
+    }
+    func upload(_ request: URLRequest, file: URL, identity: String) async throws -> (Data, Int, TimeInterval?) { let r = try await response(request, file: file, identity: identity); return (r.data, r.status, r.retryAfter) }
+}
+private actor WindowedDailyHealth: HealthKitReading {
+    struct Call: Sendable { let type: String; let start: Date; let end: Date?; let anchored: Bool }
+    private(set) var calls: [Call] = []
+    func authorize() async throws { }
+    func workout(_ id: String) async throws -> HKWorkout? { nil }
+    func read(type: HKSampleType, anchor: Data?, workout: HKWorkout?) async throws -> HealthPage { throw SyncFailure.invalid("workout_channel_unexpected") }
+    func route(_ route: HKWorkoutRoute, directory: URL) async throws -> PreparedRoute { throw SyncFailure.invalid("unused") }
+    func series(_ sample: HKQuantitySample, scope: Scope, store: OutboxStore) async throws -> [OutboxOperation] { throw SyncFailure.invalid("unused") }
+    func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage {
+        calls.append(Call(type: type.identifier, start: start, end: end, anchored: anchor != nil))
+        // One sample inside the queried window on the first page.
+        let date = end.map { $0.addingTimeInterval(-10 * 86_400) } ?? start.addingTimeInterval(86_400)
+        var samples: [HKSample] = []
+        if anchor == nil {
+            if type.identifier == DailyHealth.sleep { samples = [HKCategorySample(type: HKCategoryType(.sleepAnalysis), value: 3, start: date, end: date.addingTimeInterval(3600))] }
+            else { let unit: HKUnit = type.identifier == DailyHealth.hrv ? .secondUnit(with: .milli) : .count().unitDivided(by: .minute()); samples = [HKQuantitySample(type: type as! HKQuantityType, quantity: HKQuantity(unit: unit, doubleValue: 50), start: date, end: date)] }
+        }
+        return HealthPage(samples: samples, deleted: [], anchor: try NSKeyedArchiver.archivedData(withRootObject: HKQueryAnchor(fromValue: calls.count), requiringSecureCoding: true), limit: limit)
+    }
+}
+extension NormalizerTests {
+    private func runDailySync(_ handshake: AnyClass) async throws -> (LocalState, [JSON], [WindowedDailyHealth.Call]) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rai-daily-history-" + Wire.id()); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try OutboxStore(directory: dir), health = WindowedDailyHealth(), uploader = DailyBodyUploader()
+        try await store.bind(CoordinatorReplies.identity)
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [handshake]
+        let coordinator = SyncCoordinator(store: store, health: health, session: URLSession(configuration: config))
+        let secret = ClientConfiguration.Secret(configuration: .init(baseURL: URL(string: "https://synthetic.invalid")!, collectorEpoch: CoordinatorReplies.identity.collectorEpoch), token: "synthetic")
+        try await coordinator.syncDaily(secret: secret, transfers: uploader)
+        return (await store.snapshot(), uploader.bodies.withLock { $0 }, await health.calls)
+    }
+    func testRestingHRHistoryFlowUploadsItsFixedWindow() async throws {
+        let (state, bodies, calls) = try await runDailySync(DailyHandshake.self)
+        let key = DailyHealth.historyKey(DailyHealth.rhr)
+        let forward = try XCTUnwrap(state.daily?[DailyHealth.rhr]), history = try XCTUnwrap(state.daily?[key])
+        XCTAssertEqual(history.queryEndUs, forward.bootstrapStartUs)
+        XCTAssertNotNil(history.anchor); XCTAssertNil(history.pending); XCTAssertEqual(history.sequence, 2); XCTAssertNil(history.error)
+        XCTAssertTrue(DailyHealth.types.allSatisfy { state.daily?[$0]?.anchor != nil && state.daily?[$0]?.queryEndUs == nil })
+        let historyBodies = bodies.filter { $0["queryEndUs"] != .null }
+        XCTAssertEqual(historyBodies.count, 1); XCTAssertEqual(bodies.count, 4)
+        let body = try XCTUnwrap(historyBodies.first)
+        XCTAssertEqual(body["sampleType"].text, DailyHealth.rhr); XCTAssertEqual(body["streamID"].text, history.streamID)
+        XCTAssertEqual(body["queryEndUs"].integer, forward.bootstrapStartUs); XCTAssertEqual(body["bootstrapStartUs"].integer, history.bootstrapStartUs)
+        XCTAssertEqual(body["queryFingerprint"].text, history.fingerprint); XCTAssertEqual(body["facts"].list.count, 1)
+        let fact = try XCTUnwrap(body["facts"].list.first)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(fact["startUs"].integer), forward.bootstrapStartUs)
+        let historyCall = try XCTUnwrap(calls.first { $0.type == DailyHealth.rhr && $0.end != nil })
+        XCTAssertEqual(Int64((historyCall.end!.timeIntervalSince1970 * 1_000_000).rounded()), forward.bootstrapStartUs)
+        XCTAssertEqual(calls.filter { $0.end != nil }.count, 1)
+        XCTAssertTrue(calls.filter { $0.end != nil }.allSatisfy { $0.type == DailyHealth.rhr })
+    }
+    func testOlderServerGetsNoHistoryFlow() async throws {
+        let (state, bodies, calls) = try await runDailySync(DailyHandshakeWithoutHistory.self)
+        XCTAssertNil(state.daily?[DailyHealth.historyKey(DailyHealth.rhr)])
+        XCTAssertEqual(bodies.count, 3); XCTAssertTrue(bodies.allSatisfy { $0["queryEndUs"] == .null })
+        XCTAssertTrue(calls.allSatisfy { $0.end == nil })
     }
 }

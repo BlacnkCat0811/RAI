@@ -149,8 +149,10 @@ extension OutboxStore {
         if let flow = state.vo2 { return flow }
         let flow = try VO2Flow(now: now); var next = state; next.vo2 = flow; try commit(next); return flow
     }
+    /// Forward daily types, any history flow that exists, then VO2.
     public func healthDeliveryOrder() -> [String] {
-        (DailyHealth.types + [VO2Max.type]).sorted { a, b in
+        let names = DailyHealth.types + DailyHealth.historyTypes.map(DailyHealth.historyKey).filter { state.daily?[$0] != nil } + [VO2Max.type]
+        return names.sorted { a, b in
             func rank(_ type: String) -> (Int, Date) {
                 if type == VO2Max.type { return (state.vo2?.pending != nil ? 0 : state.vo2?.hasMore != false ? 1 : 2, state.vo2?.lastSync ?? .distantPast) }
                 let flow = state.daily?[type]
@@ -158,7 +160,7 @@ extension OutboxStore {
             }
             let l = rank(a), r = rank(b)
             if l.0 != r.0 { return l.0 < r.0 }; if l.1 != r.1 { return l.1 < r.1 }
-            return (DailyHealth.types + [VO2Max.type]).firstIndex(of: a)! < (DailyHealth.types + [VO2Max.type]).firstIndex(of: b)!
+            return names.firstIndex(of: a)! < names.firstIndex(of: b)!
         }
     }
     static func deferVO2(_ next: inout LocalState, error: any Error, now: Date) {
