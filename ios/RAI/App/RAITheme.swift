@@ -39,26 +39,23 @@ enum RAIColors {
   static let ambientPearlSheen = Color.white.opacity(0.72)
   static let ambientSilverShade = Color(white: 0.76).opacity(0.42)
   static let surface = Color(white: 0.98)
+  static let cardGradient = LinearGradient(
+    colors: [.white, surface],
+    startPoint: .topLeading,
+    endPoint: .bottomTrailing
+  )
 
   static let glassHighlightTop = Color.white.opacity(0.92)
   static let glassHighlightMid = Color.white.opacity(0.32)
   static let glassEdgeBottom = primary.opacity(0.10)
   static let glassInteractiveEdge = primary.opacity(0.16)
 
-  // Frosted content surfaces and the material fallback on earlier systems.
+  // Highlights for small controls and the floating glass fallback.
   static let glassLevel1Top = Color.white.opacity(0.28)
-  static let glassLevel1Bottom = surfaceMuted.opacity(0.14)
   static let glassLevel2Top = Color.white.opacity(0.36)
-  static let glassLevel2Bottom = surfaceMuted.opacity(0.18)
-  static let glassLevel3Top = Color.white.opacity(0.44)
-  static let glassLevel3Bottom = surfaceMuted.opacity(0.24)
   static let glassLevel4Top = Color.white.opacity(0.56)
   static let glassLevel4Bottom = surfaceMuted.opacity(0.28)
 
-  static let glassFallbackLightTop = Color.white.opacity(0.68)
-  static let glassFallbackLightBottom = surfaceMuted.opacity(0.50)
-  static let glassFallbackStandardTop = Color.white.opacity(0.78)
-  static let glassFallbackStandardBottom = surfaceMuted.opacity(0.56)
   static let glassFallbackProminentTop = Color.white.opacity(0.90)
   static let glassFallbackProminentBottom = Color(white: 0.94).opacity(0.70)
 
@@ -68,7 +65,6 @@ enum RAIColors {
   static let darkGlassTint = Color(white: 0.13)
   static let darkGlassHighlight = Color.white.opacity(0.42)
   static let darkGlassEdge = Color.black.opacity(0.30)
-  static let formRowFallback = Color.white.opacity(0.72)
 
   static let statusNormalFill = primary.opacity(0.058)
   static let statusNormalBorder = primary.opacity(0.13)
@@ -259,8 +255,8 @@ struct AmbientBackground: View {
   }
 }
 
-/// Prominent cards and floating callouts use native glass. Dense content cards
-/// use a quieter frosted surface so labels and chart marks stay legible.
+/// Prominent cards and floating callouts use native glass where available.
+/// Content cards use a near-white surface with level-specific rims and shadows.
 struct RAIGlassSurface: ViewModifier {
   var level: RAIGlassLevel = .standard
   var radius: CGFloat = RAIRadius.card
@@ -298,13 +294,15 @@ struct RAIGlassSurface: ViewModifier {
   private func backdrop(shape: RoundedRectangle) -> some View {
     if reduceTransparency {
       shape.fill(RAIColors.surface)
+    } else if level != .floating {
+      shape.fill(RAIColors.cardGradient)
     } else if RAIRenderer.metalAvailable {
       shape
-        .fill(level == .prominent || level == .floating ? .thinMaterial : .ultraThinMaterial)
+        .fill(.thinMaterial)
         .overlay {
           shape.fill(
             LinearGradient(
-              colors: glazeColors,
+              colors: [RAIColors.glassLevel4Top, RAIColors.glassLevel4Bottom],
               startPoint: .topLeading,
               endPoint: .bottomTrailing
             )
@@ -313,7 +311,7 @@ struct RAIGlassSurface: ViewModifier {
     } else {
       shape.fill(
         LinearGradient(
-          colors: fallbackColors,
+          colors: [RAIColors.glassFallbackProminentTop, RAIColors.glassFallbackProminentBottom],
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
@@ -355,25 +353,6 @@ struct RAIGlassSurface: ViewModifier {
         ),
         lineWidth: level == .prominent || level == .floating ? 0.9 : 0.75
       )
-    }
-  }
-
-  private var glazeColors: [Color] {
-    switch level {
-    case .none: return [.clear]
-    case .light: return [RAIColors.glassLevel1Top, RAIColors.glassLevel1Bottom]
-    case .standard: return [RAIColors.glassLevel2Top, RAIColors.glassLevel2Bottom]
-    case .prominent: return [RAIColors.glassLevel3Top, RAIColors.glassLevel3Bottom]
-    case .floating: return [RAIColors.glassLevel4Top, RAIColors.glassLevel4Bottom]
-    }
-  }
-
-  private var fallbackColors: [Color] {
-    switch level {
-    case .none: return [.clear]
-    case .light: return [RAIColors.glassFallbackLightTop, RAIColors.glassFallbackLightBottom]
-    case .standard: return [RAIColors.glassFallbackStandardTop, RAIColors.glassFallbackStandardBottom]
-    case .prominent, .floating: return [RAIColors.glassFallbackProminentTop, RAIColors.glassFallbackProminentBottom]
     }
   }
 
@@ -590,30 +569,10 @@ struct RAIInnerSurface: ViewModifier {
   }
 }
 
-/// Level 1 translucent Form/List section backdrop matching Glass hierarchy.
+/// Near-white Form/List section backdrop matching content cards.
 struct RAIFormRowSurface: ViewModifier {
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   func body(content: Content) -> some View {
-    content.listRowBackground(rowBackdrop)
-  }
-
-  @ViewBuilder
-  private var rowBackdrop: some View {
-    if reduceTransparency {
-      RAIColors.surface
-    } else if RAIRenderer.metalAvailable {
-      Rectangle()
-        .fill(.ultraThinMaterial)
-        .overlay {
-          LinearGradient(
-            colors: [Color.white.opacity(0.30), Color.white.opacity(0.12)],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-          )
-        }
-    } else {
-      RAIColors.formRowFallback
-    }
+    content.listRowBackground(RAIColors.surface)
   }
 }
 
