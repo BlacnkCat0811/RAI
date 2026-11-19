@@ -215,6 +215,7 @@ type DailyHealthCoverage struct {
 	AnchorPresent         pgtype.Bool
 	SourceSummary         []byte
 	SummaryObservationSeq pgtype.Int8
+	QueryEndUs            pgtype.Int8
 }
 
 type Dataset struct {

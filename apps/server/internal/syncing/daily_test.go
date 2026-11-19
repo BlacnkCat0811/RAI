@@ -3,6 +3,7 @@ package syncing
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -65,5 +66,83 @@ func TestDailyStrictWireAndErrors(t *testing.T) {
 		if _, err := DecodeDailyBatch([]byte(bad)); err == nil {
 			t.Fatal("invalid shape accepted")
 		}
+	}
+}
+
+// A history stream reads one fixed older window of resting HR. Its first page
+// may look back 430 days (a forward stream 180), its fingerprint binds the
+// window, and no fact starts after the window end.
+func TestDailyHistoryStreamWindow(t *testing.T) {
+	const day = int64(24 * 3600 * 1_000_000)
+	observed := int64(1790000000000000)
+	history := func() DailyBatch {
+		b := dailyWireFixture()
+		b.SampleType = DailyRHR
+		b.BootstrapStartUs = observed - 400*day
+		end := observed - 90*day
+		b.QueryEndUs = &end
+		b.ObservedAtUs = observed
+		b.Facts[0].Quantity = &Quantity{Value: 52, Unit: "count/min"}
+		b.Facts[0].StartUs, b.Facts[0].EndUs = observed-200*day, observed-200*day
+		b.QueryFingerprint = b.Fingerprint()
+		return b
+	}
+	decode := func(b DailyBatch) error {
+		raw, _ := json.Marshal(b)
+		_, err := DecodeDailyBatch(raw)
+		return err
+	}
+	if err := decode(history()); err != nil {
+		t.Fatalf("valid history page: %v", err)
+	}
+	b := history()
+	if b.QueryFingerprint == DailyFingerprint(b.SampleType, b.BootstrapStartUs) {
+		t.Fatal("history and forward streams share a fingerprint")
+	}
+	forward := history()
+	forward.QueryEndUs = nil
+	forward.QueryFingerprint = forward.Fingerprint()
+	if err := decode(forward); err == nil {
+		t.Fatal("a forward stream looked back 400 days")
+	}
+	for _, tc := range []struct {
+		name, code string
+		mutate     func(*DailyBatch)
+	}{
+		{"hrv", "unsupported_type", func(b *DailyBatch) { b.SampleType = DailyHRV; b.Facts[0].Quantity.Unit = "ms" }},
+		{"lookback", "invalid_payload", func(b *DailyBatch) { b.BootstrapStartUs = observed - 431*day }},
+		{"empty_window", "invalid_payload", func(b *DailyBatch) { *b.QueryEndUs = b.BootstrapStartUs }},
+		{"future_end", "invalid_payload", func(b *DailyBatch) { *b.QueryEndUs = observed + 1 }},
+		{"fact_after_end", "invalid_payload", func(b *DailyBatch) { b.Facts[0].StartUs, b.Facts[0].EndUs = *b.QueryEndUs+1, *b.QueryEndUs+1 }},
+		{"fact_before_start", "invalid_payload", func(b *DailyBatch) {
+			b.Facts[0].StartUs, b.Facts[0].EndUs = b.BootstrapStartUs-day, b.BootstrapStartUs-day
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := history()
+			tc.mutate(&b)
+			b.QueryFingerprint = b.Fingerprint()
+			var e *Error
+			if err := decode(b); !errors.As(err, &e) || e.Code != tc.code {
+				t.Fatalf("code=%v expected=%s", err, tc.code)
+			}
+		})
+	}
+	// The fingerprint must name the window, not just the start.
+	b = history()
+	b.QueryFingerprint = DailyFingerprint(b.SampleType, b.BootstrapStartUs)
+	if err := decode(b); err == nil {
+		t.Fatal("forward fingerprint accepted on a history page")
+	}
+	raw, _ := json.Marshal(history())
+	if _, err := DecodeDailyBatch([]byte(strings.Replace(string(raw), `"queryEndUs":`+fmt.Sprint(observed-90*day), `"queryEndUs":null`, 1))); err == nil {
+		t.Fatal("null queryEndUs accepted")
+	}
+	// A later page of a history stream keeps the 400-day window.
+	b = history()
+	prev := NewID()
+	b.ClientSeq, b.PreviousBatchID = 2, &prev
+	if err := decode(b); err != nil {
+		t.Fatal(err)
 	}
 }

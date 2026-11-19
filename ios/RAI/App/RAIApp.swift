@@ -689,9 +689,9 @@ final class SyncModel {
         dailyProgress = Self.dailyProgress(snapshot)
     }
     static func dailyProgress(_ snapshot: LocalState) -> [String] {
-        let names = [DailyHealth.hrv: "心率变异性", DailyHealth.rhr: "静息心率", DailyHealth.sleep: "睡眠"]
+        let names = [DailyHealth.hrv: "心率变异性", DailyHealth.rhr: "静息心率", DailyHealth.sleep: "睡眠", DailyHealth.historyKey(DailyHealth.rhr): "更早的静息心率"]
         let time = Date.FormatStyle(date: .omitted, time: .shortened)
-        return DailyHealth.types.compactMap { type in
+        return DailyHealth.flowKeys.compactMap { type in
             guard let flow = snapshot.daily?[type], let name = names[type] else { return nil }
             let last = flow.lastSync.map { "，最近一页 " + $0.formatted(time) } ?? ""
             if flow.pending == nil && !flow.hasMore && flow.bootstrapComplete && flow.error == nil { return name + "：已同步" + last }

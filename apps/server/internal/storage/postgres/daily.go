@@ -81,13 +81,16 @@ func (s *Store) CommitDaily(ctx context.Context, p syncing.Principal, raw []byte
 	}
 	if b.ClientSeq > 1 {
 		var start int64
-		if err = tx.QueryRow(ctx, `SELECT bootstrap_start_us FROM daily_health_coverage WHERE dataset_id=$1 AND stream_id=$2`, p.DatasetID, b.StreamID).Scan(&start); err != nil {
+		var end *int64
+		if err = tx.QueryRow(ctx, `SELECT bootstrap_start_us,query_end_us FROM daily_health_coverage WHERE dataset_id=$1 AND stream_id=$2`, p.DatasetID, b.StreamID).Scan(&start, &end); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, syncing.Fail(409, "stale_batch")
 			}
 			return nil, err
 		}
-		if start != b.BootstrapStartUs {
+		// The fingerprint already binds the window; this guards a stream
+		// whose first page committed before the window column existed.
+		if start != b.BootstrapStartUs || (end == nil) != (b.QueryEndUs == nil) || end != nil && *end != *b.QueryEndUs {
 			return nil, syncing.Fail(409, "stream_identity_conflict")
 		}
 	}
@@ -154,13 +157,13 @@ func (s *Store) CommitDaily(ctx context.Context, p syncing.Principal, raw []byte
 	}
 	sort.Strings(contextSources)
 	sourceJSON, _ := json.Marshal(contextSources)
-	_, err = tx.Exec(ctx, `INSERT INTO daily_health_coverage(dataset_id,stream_id,bootstrap_start_us,last_discovery_at_us,last_fact_at_us,bootstrap_complete,has_more,sample_count,deleted_count,source_context)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+	_, err = tx.Exec(ctx, `INSERT INTO daily_health_coverage(dataset_id,stream_id,bootstrap_start_us,last_discovery_at_us,last_fact_at_us,bootstrap_complete,has_more,sample_count,deleted_count,source_context,query_end_us)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
  ON CONFLICT(dataset_id,stream_id) DO UPDATE SET last_discovery_at_us=EXCLUDED.last_discovery_at_us,last_sync_at=now(),
  last_fact_at_us=GREATEST(daily_health_coverage.last_fact_at_us,EXCLUDED.last_fact_at_us),
  bootstrap_complete=daily_health_coverage.bootstrap_complete OR EXCLUDED.bootstrap_complete,has_more=EXCLUDED.has_more,
  sample_count=EXCLUDED.sample_count,deleted_count=EXCLUDED.deleted_count,
- source_context=CASE WHEN EXCLUDED.source_context='[]'::jsonb THEN daily_health_coverage.source_context ELSE EXCLUDED.source_context END`, p.DatasetID, b.StreamID, b.BootstrapStartUs, b.ObservedAtUs, last, !b.HasMore, b.HasMore, len(b.Facts), len(b.DeletedUUIDs), sourceJSON)
+ source_context=CASE WHEN EXCLUDED.source_context='[]'::jsonb THEN daily_health_coverage.source_context ELSE EXCLUDED.source_context END`, p.DatasetID, b.StreamID, b.BootstrapStartUs, b.ObservedAtUs, last, !b.HasMore, b.HasMore, len(b.Facts), len(b.DeletedUUIDs), sourceJSON, b.QueryEndUs)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +215,7 @@ func (s *Store) DailyCoverage(ctx context.Context, p syncing.Principal) ([]synci
 		err = tx.QueryRow(ctx, `SELECT c.last_discovery_at_us,c.last_sync_at,c.last_fact_at_us,c.bootstrap_complete,c.has_more,c.sample_count,c.deleted_count,c.source_context
  FROM daily_health_coverage c JOIN sync_streams s ON s.dataset_id=c.dataset_id AND s.id=c.stream_id
  JOIN collector_leases l ON l.dataset_id=s.dataset_id AND l.collector_epoch=s.collector_epoch
- WHERE c.dataset_id=$1 AND s.sample_type=$2 ORDER BY c.last_sync_at DESC LIMIT 1`, p.DatasetID, kind).Scan(&c.LastDiscoveryAtUs, &c.LastSyncAt, &c.LastFactAtUs, &c.BootstrapComplete, &c.HasMore, &c.SampleCount, &c.DeletedCount, &c.SourceContext)
+ WHERE c.dataset_id=$1 AND s.sample_type=$2 AND c.query_end_us IS NULL ORDER BY c.last_sync_at DESC LIMIT 1`, p.DatasetID, kind).Scan(&c.LastDiscoveryAtUs, &c.LastSyncAt, &c.LastFactAtUs, &c.BootstrapComplete, &c.HasMore, &c.SampleCount, &c.DeletedCount, &c.SourceContext)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}

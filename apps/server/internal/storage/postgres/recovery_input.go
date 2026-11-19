@@ -140,7 +140,7 @@ func loadRecoveryFactsForConfig(ctx context.Context, tx pgx.Tx, l Lease, in *ana
 		input.Tombstones = append(input.Tombstones, x)
 	}
 	cov, err := tx.Query(ctx, `SELECT s.sample_type,s.id::text,s.query_fingerprint,c.bootstrap_start_us,c.bootstrap_complete AND NOT c.has_more,c.last_discovery_at_us
- FROM daily_health_coverage c JOIN sync_streams s ON s.dataset_id=c.dataset_id AND s.id=c.stream_id WHERE c.dataset_id=$1 AND s.collector_epoch::text=$2 AND s.sample_type=ANY($3::text[]) ORDER BY s.sample_type,s.id LIMIT 7`, l.DatasetID, collector, []string{rc.HRV, rc.RHR, rc.Sleep})
+ FROM daily_health_coverage c JOIN sync_streams s ON s.dataset_id=c.dataset_id AND s.id=c.stream_id WHERE c.dataset_id=$1 AND s.collector_epoch::text=$2 AND s.sample_type=ANY($3::text[]) AND c.query_end_us IS NULL ORDER BY s.sample_type,s.id LIMIT 7`, l.DatasetID, collector, []string{rc.HRV, rc.RHR, rc.Sleep})
 	if err != nil {
 		return err
 	}
