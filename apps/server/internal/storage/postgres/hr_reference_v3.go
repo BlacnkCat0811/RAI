@@ -12,8 +12,32 @@ import (
 )
 
 func referenceEvents(inputs []stackInput, target, asOf time.Time) []hrref.Event {
+	return referenceEventsOf(effectiveStackInputs(inputs, target, asOf))
+}
+
+// workoutReferenceEvents adds to the settings effective at a Workout the ones
+// that take effect after it, so hrref can evaluate a Workout before the first
+// HRmax setting with that setting (hrref.ResolveSettings decides which apply).
+// Revoked inputs and inputs not yet known at asOf are excluded.
+func workoutReferenceEvents(inputs []stackInput, target, asOf time.Time) []hrref.Event {
+	revoked := map[string]bool{}
+	for _, x := range inputs {
+		if x.Revokes != "" && !x.Known.After(asOf) {
+			revoked[x.Revokes] = true
+		}
+	}
+	var later []stackInput
+	for _, x := range inputs {
+		if x.Revokes == "" && !revoked[x.ID] && !x.Known.After(asOf) && x.From.After(target) {
+			later = append(later, x)
+		}
+	}
+	return append(referenceEvents(inputs, target, asOf), referenceEventsOf(later)...)
+}
+
+func referenceEventsOf(rows []stackInput) []hrref.Event {
 	var out []hrref.Event
-	for _, row := range effectiveStackInputs(inputs, target, asOf) {
+	for _, row := range rows {
 		if row.Kind != "hr_reference" {
 			continue
 		}

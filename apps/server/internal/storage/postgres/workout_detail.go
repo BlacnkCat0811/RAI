@@ -1370,7 +1370,7 @@ func loadPublishedWorkoutLoad(ctx context.Context, tx pgx.Tx, p syncing.Principa
  WHERE r.dataset_id=$1 AND r.workout_uuid=$2 AND r.load IS NOT NULL AND NOT $3`, p.DatasetID, id, failed).Scan(&loadJSON, &updated)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		d.AnalysisStatus = "pending"
+		d.AnalysisStatus = unanalyzedStatus(d.Start, time.Now())
 		if failed {
 			d.AnalysisStatus = "failed"
 		}

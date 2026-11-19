@@ -66,5 +66,7 @@
   "00065_workout_pace_reviews.sql": "799f745ac1ebb9416449c24f884ad634726435fe8dc7321fe5cd4e495adf55c9",
   "00066_model_stack_read_caches.sql": "40692ea7c3dc72c0f757e06af6c977caab48693f0d7bd38440b8f5104f0e0dcc",
   "00067_workout_distance_bases.sql": "bfa770c6b54c3648829db0461afde40b5ef2cf33b200ba4cc2013b373258874b",
-  "00068_training_feedback_evidence.sql": "930e92ce4ec4f3c6059b35782de895ab2a3ec9ac06db60aff75c37023801019c"
+  "00068_training_feedback_evidence.sql": "930e92ce4ec4f3c6059b35782de895ab2a3ec9ac06db60aff75c37023801019c",
+  "00069_first_hrmax_backfill_invalidation.sql": "85fc12f670454a87fb8945822a45906982b3c9838f336ba85a5a3826a5f87dde",
+  "00070_daily_history_streams.sql": "d52c7c945bdefe3c35e456d06f608af8f55fb463516085141b772f27d1ea4104"
 }

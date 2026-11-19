@@ -308,7 +308,7 @@ struct WorkoutDetail: View {
   }
 
   private func pollFreshness() async {
-    guard freshness?.completeness != "complete" else { return }
+    guard freshness?.completeness != "complete", freshness?.analysisState != "outside_analysis_window" else { return }
     if freshness?.analysisState == "published",
        (freshness?.series ?? []).allSatisfy({ $0.state != "not_seen_yet" }) {
       return
@@ -703,7 +703,7 @@ struct WorkoutDetail: View {
   }
 
   private func qualityPanel(_ detail: WorkoutDetailResponse) -> some View {
-    let pending = detail.workout.analysisStatus != "published"
+    let pending = detail.workout.analysisStatus == "pending"
     let failed = detail.workout.analysisStatus == "failed"
     return VStack(alignment: .leading, spacing: 10) {
       HStack {
@@ -872,6 +872,9 @@ enum DetailFreshnessBanner {
   static func make(detail: WorkoutDetailResponse, freshness: WorkoutFreshness?) -> Banner? {
     if freshness?.analysisState == "failed" || detail.workout.analysisStatus == "failed" {
       return Banner(title: "分析失败", detail: "跑步记录已保存，本次分析未能完成。刷新可查看最新状态。", icon: "exclamationmark.circle", emphasized: true)
+    }
+    if detail.workout.analysisStatus == "outside_analysis_window" {
+      return Banner(title: "超出计算范围", detail: "这次跑步早于近 365 天，不计算负荷和评分；记录、轨迹和心率照常显示。", icon: "calendar", emphasized: false)
     }
     if detail.workout.analysisStatus != "published" {
       return Banner(title: "分析中", detail: "记录已保存，分析完成后会自动补全评分和配速分析，通常需要 1–2 分钟。", icon: "hourglass", emphasized: false)

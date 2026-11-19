@@ -14,6 +14,21 @@ public enum DailyHealth {
     /// 90 days, not the recovery window: recovery history and the resting-HR
     /// fallback for older Workouts read beyond 30 days.
     public static let lookbackDays = 90
+    /// Resting HR is also read through one bounded history stream,
+    /// [now - historyLookbackDays, forward bootstrap start), so Workouts in
+    /// the 365-day backfill get a measured 28-day resting baseline. The
+    /// forward stream and its anchor are untouched; nothing is re-uploaded.
+    /// HRV and sleep stay at 90 days. The server accepts up to 430 days for
+    /// the first page, leaving margin for a flow created while offline.
+    public static let historyLookbackDays = 400
+    public static let historyTypes = [rhr]
+    public static func historyKey(_ type: String) -> String { "history:" + type }
+    /// Local flow keys: one forward flow per type plus the history flows.
+    public static let flowKeys = types + historyTypes.map(historyKey)
+    public static func sampleType(forKey key: String) -> String? {
+        if types.contains(key) { return key }
+        return historyTypes.first { historyKey($0) == key }
+    }
     /// An empty, fully caught-up query is uploaded only to keep server coverage
     /// fresh (recovery needs coverage within 24 h); between these heartbeats it
     /// is recorded locally and spends no upload budget.
@@ -33,6 +48,15 @@ public enum DailyHealth {
     public static func fingerprint(type: String, startUs: Int64) -> String {
         "sha256:" + Wire.hash(Data("daily-v1|\(type)|\(startUs)".utf8))
     }
+    public static func historyFingerprint(type: String, startUs: Int64, endUs: Int64) -> String {
+        "sha256:" + Wire.hash(Data("daily-history-v1|\(type)|\(startUs)|\(endUs)".utf8))
+    }
+    /// The history window behind a forward flow, or nil when the forward
+    /// flow already reaches back far enough.
+    public static func historyWindow(forwardStartUs: Int64, now: Date) -> (startUs: Int64, endUs: Int64)? {
+        let start = Int64((now.timeIntervalSince1970 * 1_000_000).rounded()) - Int64(historyLookbackDays) * 86_400_000_000
+        return start < forwardStartUs ? (start, forwardStartUs) : nil
+    }
 }
 
 public struct DailyPending: Codable, Sendable {
@@ -45,6 +69,8 @@ public struct DailyPending: Codable, Sendable {
 public struct DailyFlow: Codable, Sendable {
     public let streamID: String, type: String
     public let bootstrapStartUs: Int64
+    /// History flows only: the fixed exclusive end of the query window.
+    public let queryEndUs: Int64?
     public var anchor: Data?
     public var sequence: Int64 = 1
     public var previousBatchID: String?
@@ -68,10 +94,17 @@ public struct DailyFlow: Codable, Sendable {
         if let pending { return pending.nextAttempt }
         return discoveryDue(now: now, wakeGeneration: wakeGeneration) ? now.addingTimeInterval(2) : nil
     }
-    public var fingerprint: String { DailyHealth.fingerprint(type: type, startUs: bootstrapStartUs) }
+    public var fingerprint: String {
+        if let queryEndUs { return DailyHealth.historyFingerprint(type: type, startUs: bootstrapStartUs, endUs: queryEndUs) }
+        return DailyHealth.fingerprint(type: type, startUs: bootstrapStartUs)
+    }
+    public var isHistory: Bool { queryEndUs != nil }
     public init(type: String, now: Date) {
-        streamID = Wire.id(); self.type = type
+        streamID = Wire.id(); self.type = type; queryEndUs = nil
         bootstrapStartUs = Int64((now.timeIntervalSince1970 * 1_000_000).rounded()) - Int64(DailyHealth.lookbackDays) * 86_400_000_000
+    }
+    public init(historyOf type: String, startUs: Int64, endUs: Int64) {
+        streamID = Wire.id(); self.type = type; bootstrapStartUs = startUs; queryEndUs = endUs
     }
     public func body(scope: Scope, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, batchID: String, maxChanges: Int = DailyHealth.defaultMaxChanges) throws -> Data {
         guard DailyHealth.types.contains(type), facts.count + deleted.count <= min(maxChanges, DailyHealth.maxChanges) else { throw SyncFailure.invalid("batch_too_large") }
@@ -81,6 +114,7 @@ public struct DailyFlow: Codable, Sendable {
         fields["clientSeq"] = .int(sequence); fields["previousBatchID"] = previousBatchID.map(JSON.string) ?? .null
         fields["sampleType"] = .string(type); fields["queryFingerprint"] = .string(fingerprint)
         fields["bootstrapStartUs"] = .int(bootstrapStartUs)
+        if let queryEndUs { fields["queryEndUs"] = .int(queryEndUs) }
         fields["observedAtUs"] = .int(Int64((observedAt.timeIntervalSince1970 * 1_000_000).rounded()))
         fields["hasMore"] = .bool(hasMore); fields["facts"] = .array(facts); fields["deletedUUIDs"] = .array(deleted.map(JSON.string))
         let raw = try JSON.object(fields).data()
@@ -133,18 +167,37 @@ extension OutboxStore {
     /// last server ACK is younger than the heartbeat interval. The committed
     /// anchor stays; the next query simply starts from it again. Returns false
     /// when the page must be uploaded (bootstrap, more pages, or heartbeat due).
+    /// A closed history window carries no coverage, so it never uploads an
+    /// empty heartbeat page once caught up.
     public func skipEmptyDaily(type: String, previousAnchor: Data?, observedAt: Date, wakeGeneration: Int64) throws -> Bool {
         guard var flow = state.daily?[type], flow.anchor == previousAnchor, flow.pending == nil, flow.bootstrapComplete, !flow.hasMore,
-              let lastSync = flow.lastSync, observedAt.timeIntervalSince(lastSync) < DailyHealth.heartbeatInterval else { return false }
+              let lastSync = flow.lastSync, flow.isHistory || observedAt.timeIntervalSince(lastSync) < DailyHealth.heartbeatInterval else { return false }
         flow.lastDiscovery = observedAt; flow.discoveryGeneration = wakeGeneration; flow.error = nil
         var next = state; next.daily?[type] = flow; try commit(next); return true
     }
     public func dailyFlow(_ type: String, now: Date = Date()) throws -> DailyFlow {
-        guard DailyHealth.types.contains(type) else { throw SyncFailure.invalid("unsupported_type") }
+        guard DailyHealth.types.contains(type) else {
+            if DailyHealth.flowKeys.contains(type), let flow = state.daily?[type] { return flow }
+            throw SyncFailure.invalid("unsupported_type")
+        }
         if let flow = state.daily?[type] { return flow }
         var next = state
         if next.daily == nil { next.daily = [:] }
         let flow = DailyFlow(type: type, now: now); next.daily?[type] = flow; try commit(next); return flow
+    }
+    /// Creates the history flow behind the forward flow of `type` once, with
+    /// a window fixed at creation. Returns its key, or nil when the forward
+    /// flow already reaches back `historyLookbackDays`. Never touches the
+    /// forward flow's anchor or pages.
+    @discardableResult public func ensureDailyHistory(_ type: String, now: Date = Date()) throws -> String? {
+        guard DailyHealth.historyTypes.contains(type) else { throw SyncFailure.invalid("unsupported_type") }
+        let key = DailyHealth.historyKey(type)
+        if state.daily?[key] != nil { return key }
+        let forward = try dailyFlow(type, now: now)
+        guard let window = DailyHealth.historyWindow(forwardStartUs: forward.bootstrapStartUs, now: now) else { return nil }
+        var next = state
+        next.daily?[key] = DailyFlow(historyOf: type, startUs: window.startUs, endUs: window.endUs)
+        try commit(next); return key
     }
     /// Write immutable body before publishing the candidate anchor. A pending
     /// page blocks another query of this type; committed anchors never move here.

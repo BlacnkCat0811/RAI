@@ -93,6 +93,34 @@ func Selected(events []Event, target, asOf time.Time) (*Event, *Event) {
 	}
 	return max, rest
 }
+
+// ReasonHRMaxBackfilled marks a Workout that started before the first known
+// HRmax setting and is evaluated with that setting.
+const ReasonHRMaxBackfilled = "hrmax_first_reference_backfilled"
+
+// firstMaxHR returns the earliest HRmax setting known at asOf when target
+// precedes every known HRmax setting. HRmax barely changes and does not expire,
+// so a Workout before the first entry is evaluated with that entry instead of
+// staying without load forever (for example after a reinstall or a new
+// dataset). A target inside or after any setting's validity gets nil: an
+// explicit gap is never filled.
+func firstMaxHR(events []Event, target, asOf time.Time) *Event {
+	var first *Event
+	for i := range events {
+		e := &events[i]
+		if e.Patch.MaxHR == nil || e.Known.After(asOf) {
+			continue
+		}
+		if !e.From.After(target) {
+			return nil
+		}
+		if first == nil || e.From.Before(first.From) || e.From.Equal(first.From) && (e.Order > first.Order ||
+			e.Order == first.Order && (e.Known.After(first.Known) || e.Known.Equal(first.Known) && e.ID > first.ID)) {
+			first = e
+		}
+	}
+	return first
+}
 func Saved(events []Event, target, asOf time.Time) SavedSettings {
 	m, r := Selected(events, target, asOf)
 	s := SavedSettings{Schema: InputSchemaV3}
@@ -121,6 +149,12 @@ func ValidateSetting(s *Setting, now time.Time) bool {
 func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidence, error) {
 	target, asof := time.UnixMicro(in.WorkoutStart), time.UnixMicro(in.AsOf)
 	m, r := Selected(events, target, asof)
+	backfilled := false
+	if m == nil {
+		if m = firstMaxHR(events, target, asof); m != nil {
+			backfilled = true
+		}
+	}
 	conflict := func(top *Event, maximum bool) bool {
 		if top == nil {
 			return false
@@ -172,6 +206,13 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 		if e.Through != nil {
 			x := e.Through.UnixMicro()
 			ref.EffectiveThrough = &x
+		}
+		if max && backfilled {
+			// Evaluate the first setting as if it applied from this Workout on;
+			// the evidence keeps the setting's real effective date and marks
+			// the result estimated.
+			ref.EffectiveFrom, ref.EffectiveThrough = in.WorkoutStart, nil
+			v.MeasuredAt = min(v.MeasuredAt, in.WorkoutStart)
 		}
 		if max {
 			ref.HRMax = v
@@ -246,6 +287,10 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 	}
 	if e.RestingHR.Value == nil {
 		e.RestingHR.Reasons = append(e.RestingHR.Reasons, "rhr_observations_insufficient")
+	}
+	if backfilled && e.MaxHR.Value != nil {
+		e.MaxHR.Status = "estimated"
+		e.MaxHR.Reasons = append(e.MaxHR.Reasons, ReasonHRMaxBackfilled)
 	}
 	if e.MaxHR.AgeDays != nil && *e.MaxHR.AgeDays > HRMaxDays {
 		e.MaxHR.ReviewRecommended = true

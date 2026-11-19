@@ -314,7 +314,7 @@ struct ActivitiesView: View {
           NavigationLink {
             WorkoutDetail(model: model, workout: latest)
           } label: {
-            ActivityRow(workout: latest, pending: latest.raw.string("analysisStatus") != "published")
+            ActivityRow(workout: latest, pending: latest.raw.string("analysisStatus") == "pending")
               .padding(16)
               .frame(maxWidth: .infinity, alignment: .leading)
               .raiGlass(.standard, radius: RAIRadius.tile)
@@ -327,7 +327,7 @@ struct ActivitiesView: View {
               NavigationLink {
                 WorkoutDetail(model: model, workout: w)
               } label: {
-                ActivityRow(workout: w, pending: w.raw.string("analysisStatus") != "published")
+                ActivityRow(workout: w, pending: w.raw.string("analysisStatus") == "pending")
                   .padding(.horizontal, 16)
                   .padding(.vertical, 14)
                   .opacity(index >= 6 ? 0.86 : 1)

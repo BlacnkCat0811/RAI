@@ -323,10 +323,10 @@ func floatMedian(xs []float64) *float64 {
 }
 
 // optimizedStackOutputs computes structure, session fatigue and readiness.
-// Training effects are only needed where today's release records them on each
-// Workout (needEffects); a cached effect with the same input key is reused and
+// Training effects are only needed on Workouts whose load this release records
+// (needEffects, see ownsWorkoutLoad); a cached effect with the same input key is reused and
 // only the remaining Workouts load their effort points.
-func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, workouts []stackWorkout, pending []stackPendingLoad, prior *preRunReferences, loads []rd.WorkoutLoad, state tl.StateResult, recovery rc.V3Result, needEffects bool) ([]stackArtifact, map[string]te.Result, []workoutCacheRow, rd.V4Result, error) {
+func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, workouts []stackWorkout, pending []stackPendingLoad, prior *preRunReferences, loads []rd.WorkoutLoad, state tl.StateResult, recovery rc.V3Result, needEffects func(stackWorkout) bool) ([]stackArtifact, map[string]te.Result, []workoutCacheRow, rd.V4Result, error) {
 	var artifacts []stackArtifact
 	loc := date.Location()
 	type effectJob struct {
@@ -354,7 +354,7 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 		focus = append(focus, f)
 		// Training effect: this run's own facts plus pre-run references only,
 		// so later training never rewrites a historical score.
-		if needEffects {
+		if needEffects(w) {
 			effectInput := te.Input{WorkoutID: w.id, Start: w.start, LoadTier: r.load.QualityTier, Exposure: w.exposure,
 				Fitness: fitness, Level: trainingLevelInput(w, loads, byID, loc)}
 			if r.doseRef != nil {

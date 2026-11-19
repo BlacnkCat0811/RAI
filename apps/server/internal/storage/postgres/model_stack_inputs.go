@@ -483,7 +483,7 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	if err != nil {
 		return nil, err
 	}
-	from := date.AddDate(0, 0, -186)
+	from := date.AddDate(0, 0, -workoutLoadJobDays)
 	analysis.Mark(ctx, "inputs")
 	workouts, err := stackWorkouts(ctx, tx, l, stack, from, at, captured, revision)
 	if err != nil {
@@ -583,10 +583,11 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	threshold := stackLactateThreshold(l.DatasetID, generation, date, at, pending, ambiguous, fitness, fitnessInputs)
 	analysis.Mark(ctx, "fitness_threshold")
 	// Per-Workout results: newly computed features/exposures fill the cache,
-	// and today's release records each Workout's v2 load for product readers.
+	// and each Workout's v2 load is recorded for product readers by exactly
+	// one release (see ownsWorkoutLoad).
 	var results []stackArtifact
-	writeLoad := date.Format(time.DateOnly) == captured.In(loc).Format(time.DateOnly)
 	for _, p := range pending {
+		writeLoad := ownsWorkoutLoad(date, captured, p.w.end)
 		if p.r.failure != "" {
 			if writeLoad {
 				results = append(results, stackArtifact{key: workoutResultKey, value: workoutResultRow{
@@ -680,7 +681,9 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	if err != nil {
 		return nil, err
 	}
-	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, prior, loads, state, recovery, writeLoad)
+	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, prior, loads, state, recovery, func(w stackWorkout) bool {
+		return ownsWorkoutLoad(date, captured, w.end)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -741,6 +744,29 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	return artifacts, nil
 }
 
+// workoutLoadJobDays is how far back a day release reads Workouts.
+const workoutLoadJobDays = 186
+
+// ownsWorkoutLoad decides which release records a Workout's own v2 load.
+// Day jobs select Workouts by end time, so ownership uses the end too. Today's
+// release records every Workout of its window. A Workout that ended before
+// that window is recorded by the release of the local day it ended on (a run
+// across midnight belongs to the day that sees it), so history within the
+// backfill gets a per-Workout load and no Workout is written by two releases.
+// A Workout's load depends only on its facts and the revised HR reference,
+// not on the release that computes it.
+func ownsWorkoutLoad(date, captured time.Time, workoutEnd int64) bool {
+	loc := date.Location()
+	day := date.Format(time.DateOnly)
+	now := captured.In(loc)
+	if day == now.Format(time.DateOnly) {
+		return true
+	}
+	todayFrom := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -workoutLoadJobDays)
+	end := time.UnixMicro(workoutEnd).In(loc)
+	return end.Before(todayFrom) && end.Format(time.DateOnly) == day
+}
+
 type stackLoad struct {
 	load        tl.Result
 	ref         hrref.Snapshot
@@ -761,7 +787,7 @@ func stackWorkoutLoad(w stackWorkout, inputs []stackInput, captured time.Time, r
 	var err error
 	daily := dailyRHRFacts(restingHR, w.start, w.sourceEpoch, loc)
 	if stack == modelmanifest.StackID() {
-		ref, _, err = hrref.ResolveSettings(referenceEvents(inputs, time.UnixMicro(w.start), captured), hrref.Input{AsOf: captured.UnixMicro(), WorkoutStart: w.start, SourceEpoch: w.sourceEpoch, DailyRHR: daily}, stack)
+		ref, _, err = hrref.ResolveSettings(workoutReferenceEvents(inputs, time.UnixMicro(w.start), captured), hrref.Input{AsOf: captured.UnixMicro(), WorkoutStart: w.start, SourceEpoch: w.sourceEpoch, DailyRHR: daily}, stack)
 	} else {
 		ref, err = workoutReference(w, inputs, captured, daily)
 	}
@@ -967,7 +993,8 @@ func spanValue(s wf.Span, at int64) float64 {
 const workoutResultKey = "model_workout_result"
 
 // workoutResultRow is one model_workout_results write: feature/exposure only
-// when newly computed (cache fill), load only from today's release.
+// when newly computed (cache fill), load only from the release that owns it
+// (ownsWorkoutLoad).
 type workoutResultRow struct {
 	id, epoch  string
 	failure    string
@@ -987,8 +1014,9 @@ func writeWorkoutResult(ctx context.Context, tx pgx.Tx, dataset, stack string, r
 			dataset, stack, r.id, r.generation, r.failure)
 		return err
 	}
-	// Only today's load publication resolves a failure; a historical cache fill
-	// must not hide a failed current result before its replacement is published.
+	// Only the release owning the Workout's load resolves a failure; a cache fill
+	// by another release must not hide a failed current result before its
+	// replacement is published.
 	if r.load != nil {
 		if _, err := tx.Exec(ctx, `DELETE FROM model_workout_failures WHERE dataset_id=$1 AND stack_id=$2 AND workout_uuid=$3`, dataset, stack, r.id); err != nil {
 			return err
@@ -1015,7 +1043,7 @@ func writeWorkoutResult(ctx context.Context, tx pgx.Tx, dataset, stack string, r
 	return err
 }
 
-// writeWorkoutLoads records today's load of Workouts whose cached features
+// writeWorkoutLoads records the owned load of Workouts whose cached features
 // were reused. A load equal to the stored one is not rewritten, so an
 // unchanged Workout keeps its row, its updated_at and produces no dead tuple;
 // a published load also resolves an earlier failure of the Workout. The
