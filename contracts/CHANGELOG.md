@@ -1,3 +1,8 @@
+## 2026-11-19 — 历史跑步负荷与列表状态 / OpenAPI 1.21.0
+
+- `ProductWorkout.analysisStatus` 枚举补齐已在返回的 `failed`，新增 `outside_analysis_window`：没有负荷、且早于部署模型栈重算范围（365 天）的跑步不会再被记录负荷，不再显示为 `pending`。`/detail` 的 `analysisStatus` 同样返回该值。旧 App 把它当作非 `published` 处理，与之前一致。
+- 最大心率原因码新增 `hrmax_first_reference_backfilled`：跑步早于第一条最大心率设置时，用这条设置评估，状态为 `estimated`（负荷、训练效果、VO₂ 的参考质量随之为估计）。
+
 ## 2026-11-18 — 训练计划审查修复（OpenAPI 未变，仍为 1.20.0）
 
 - `update_config`／建计划：新设或更改的比赛日上限由“`startDate` 后 2 年”改为“今天后 2 年”；配置本身只要求比赛日不早于 `startDate`。

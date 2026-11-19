@@ -156,7 +156,7 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 		}
 		for _, a := range artifacts {
 			if r, ok := a.value.(workoutResultRow); ok {
-				// Cached Workouts only carry today's load: written in one batch below.
+				// Cached Workouts only carry their owned load: written in one batch below.
 				if r.failure == "" && r.feature == nil && r.load != nil {
 					loads = append(loads, r)
 					continue

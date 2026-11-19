@@ -44,7 +44,7 @@
         "inputSchema": "rai.running_fitness.input/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "running_fitness",
-        "configHash": "eb13780cc10cb6b5b98ab4fee6c7db07e4582acdeb188413b1726e031bae5254",
+        "configHash": "3a8e1fc61b847b8056a6735f53fa767b6f2dd2a8cfec5ca6ca91e38f1187d08a",
         "sourcePolicy": "recorded-running;stable-source-identity;hr-reference-at-event;effort-labels-known-at/v1",
         "annotationMode": "versioned-effort-annotation-known-at/v1",
         "consumerSchema": "rai.running_fitness/1"
@@ -197,13 +197,13 @@
         "schema": "rai.workout_pace_reviews/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "workout_pace_reviews",
-        "configHash": "a210d793392328e4a003267e9947b1b8ca7283ffe7245ae21f208417aaf1960b",
+        "configHash": "86c009fba79a2ad4ccab17a1a9cf41b1f88bd859cf7a759e71d10d8df4ec3ba8",
         "sourcePolicy": "recorded-running;running-fitness-replay-at-event;absolute-supported-signal/v1",
         "consumerSchema": "rai.workout_pace_analysis/1"
       }
     },
     "loadConfigHash": "aa62145c050f91a7263063bcc1492250b997f0feba999999c82a8980f293ad2b",
-    "abilityConfigHash": "eb13780cc10cb6b5b98ab4fee6c7db07e4582acdeb188413b1726e031bae5254",
+    "abilityConfigHash": "3a8e1fc61b847b8056a6735f53fa767b6f2dd2a8cfec5ca6ca91e38f1187d08a",
     "recoveryConfig": {
       "UnknownContextFactor": 0.7,
       "SupportDays": 21,
@@ -280,7 +280,7 @@
         "version": "v2",
         "schema": "rai.training_load/2",
         "inputSchema": "rai.training_load.input/2",
-        "configHash": "e91804889da296900e6ca9cc88330e7c9326b5e1597ba67f59cf354ba243b98f",
+        "configHash": "fdae51bc0255c0bb4d24bd5b0dcd4a4c1323284c87cb056c6fadf0d999ffeacf",
         "sourcePolicy": "recorded-running;reference-v2;stable-source-key/v2.1",
         "consumerSchema": "rai.training_load/2"
       },
@@ -462,7 +462,7 @@
         "consumerSchema": "rai.workout_pace_analysis/1"
       }
     },
-    "loadConfigHash": "aa62145c050f91a7263063bcc1492250b997f0feba999999c82a8980f293ad2b",
+    "loadConfigHash": "2e886eb42725db6698839142415750e836974150d11dbc15e1e3714f51601a98",
     "abilityConfigHash": "3a8e1fc61b847b8056a6735f53fa767b6f2dd2a8cfec5ca6ca91e38f1187d08a",
     "recoveryConfig": {
       "UnknownContextFactor": 0.7,

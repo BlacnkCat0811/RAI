@@ -72,7 +72,7 @@
   `/running-fitness/current`、`/running-fitness/history`、`/running-fitness/evidence`；`POST /running-fitness/reanalyses`、
   `GET /running-fitness/reanalyses/{operationID}`（见下方“跑力”）
   （旧链路的 `/v2/analysis/state`、`/history`、`/workouts/{id}` 已删除，返回 404）
-  - 运动列表的 `metrics` 只含 active stack 的 `workout_load`（单位 `RAI_AU`，`details.qualityTier`/`method`）；尚未产出结果时 `analysisStatus=pending`；当前事实代次的单条输入分析失败时为 `failed`，已发布为 `published`。失败不会作为等待状态展示，也不覆盖原始记录；成功重新分析会清除失败状态
+  - 运动列表的 `metrics` 只含 active stack 的 `workout_load`（单位 `RAI_AU`，`details.qualityTier`/`method`）；尚未产出结果时 `analysisStatus=pending`；当前事实代次的单条输入分析失败时为 `failed`，已发布为 `published`；没有负荷且早于模型栈重算范围（365 天）的跑步为 `outside_analysis_window`，不会再记录负荷，详情同样返回该值。失败不会作为等待状态展示，也不覆盖原始记录；成功重新分析会清除失败状态
   - 训练回执的 `analysisStatus=queued` 表示 v2 日模型栈已失效待算，`analysisJobIDs` 为空
   - `/parameters` 返回 `parameters`（旧 TRIMP 参数）、`hrReference`（当前生效的 `hr_reference`，用户本人录入值）与 `observedMaxHR`（近一年 30 秒心率中位数最大值，仅作建议）
   - `/vo2max-sources` 返回近一年的 Apple VO₂ 来源，每个设备/App 一项，`sourceEpoch` 即选择时提交的值；没有显式选择时外部 VO₂ 自动使用最近记录的来源（原因码 `source_auto_selected`），选择接口只在同一时刻多来源冲突时需要
@@ -289,7 +289,8 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   来源区分 `manual`／`manual_fallback`／`baseline_28d`／`baseline_sparse`／`unavailable`，
   状态区分 `complete`／`estimated`／`unavailable`；不能用“已保存”状态替代解析状态。
 - 新增精确原因码：`rhr_manual_review_due`、`rhr_measurement_date_unknown`、`rhr_sparse_baseline`、
-  `rhr_manual_fallback`、`rhr_observations_insufficient`、`legacy_date_semantics`、`historical_assumption`。
+  `rhr_manual_fallback`、`rhr_observations_insufficient`、`legacy_date_semantics`、`historical_assumption`、
+  `hrmax_first_reference_backfilled`（跑步早于第一条最大心率设置，用该设置评估，状态 `estimated`）。
   最大心率缺失和真实参考冲突仍独立返回。原因码是状态解释，不产生 0 分或默认健康值。
 - `trainingLoad`／`trainingEffect` 继续遵守缺失为 `null` 的规则，新增参考质量与原因的传递，
   不覆盖采样质量；有氧与无氧独立返回状态。旧栈中缺少解析对象不得由 App 猜测原因。

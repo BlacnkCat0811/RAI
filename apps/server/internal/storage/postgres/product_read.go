@@ -132,7 +132,7 @@ func (s *Store) queryProductWorkouts(ctx context.Context, where string, args ...
 		if e = json.Unmarshal(b, &v.Metrics); e != nil {
 			return nil, e
 		}
-		v.AnalysisStatus = "pending"
+		v.AnalysisStatus = unanalyzedStatus(t, time.Now())
 		if len(v.Metrics) > 0 {
 			v.AnalysisStatus = "published"
 		}
@@ -142,6 +142,20 @@ func (s *Store) queryProductWorkouts(ctx context.Context, where string, args ...
 		items = append(items, v)
 	}
 	return items, rows.Err()
+}
+
+// analysisOutsideWindow is the status of a Workout without a load that is
+// older than the history a deployed model stack recomputes: no release
+// records its load, so it is not waiting for anything.
+const analysisOutsideWindow = "outside_analysis_window"
+
+// unanalyzedStatus is the status of a Workout without a published load and
+// without a failure. One extra day covers the dataset calendar offset.
+func unanalyzedStatus(start, now time.Time) string {
+	if start.Before(now.AddDate(0, 0, -(historyBackfillDays + 1))) {
+		return analysisOutsideWindow
+	}
+	return "pending"
 }
 
 func (s *Store) ProductOverview(ctx context.Context, p syncing.Principal) (product.Overview, error) {
