@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.23.0
+  version: 1.24.0
   description: >-
     Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
     explicit sync performs one handshake, then per selected Workout one
@@ -467,7 +467,7 @@ paths:
   /v2/analysis/athlete/history:
     get: {"summary": "Read bounded model history from published results", "operationId": "getAthleteModelHistory", "responses": {"200": {"description": "Versioned dataset-scoped response", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AthleteModelHistoryV2"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "parameters": [{"name": "metric", "in": "query", "required": true, "schema": {"type": "string", "enum": ["trainingLoad", "runningAbility", "physiologicalRecovery", "trainingReadiness", "externalVO2Max", "raiVO2Max", "sessionRecovery", "loadFocus", "abilityEstimate", "runningFitness"]}}, {"name": "from", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "to", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 90, "default": 30}}, {"name": "cursor", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 1400}}, {"name": "view", "in": "query", "required": false, "schema": {"type": "string", "enum": ["revised", "as_known"], "default": "revised"}}], "description": "At most 366 calendar days. The cursor binds the active assignment, date range, metric and view. An unreconstructable as_known request returns 409 historical_input_unavailable."}
   /v2/analysis/running-fitness/current:
-    get: {"summary": "Read the published running-fitness state of the active schema4 stack", "operationId": "getRunningFitnessCurrent", "responses": {"200": {"description": "schemaVersion rai.running_fitness/1 with the runningFitness metric (overall, params, four dimensions, predictions, six zones, race paces, preparation, support, stability, single-run points). value.lactateThreshold (optional, rai.lactate_threshold/1) is the same-generation RAI working threshold: pace (the running-fitness vT, conservative training band) and heart rate with independent basis, range, freshness and reason codes; it is not a lab measurement and never derived from a maximum heart rate.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessCurrent"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
+    get: {"summary": "Read the published running-fitness state of the active schema4 stack", "operationId": "getRunningFitnessCurrent", "responses": {"200": {"description": "schemaVersion rai.running_fitness/1 with the runningFitness metric (overall, params, four dimensions, predictions, six zones, race paces, preparation, support, stability, single-run points). On stacks enabling pace-zones/4, value.paceProfile is the five-zone pace profile (see RunningFitnessPaceProfile). value.lactateThreshold (optional, rai.lactate_threshold/1) is the same-generation RAI working threshold: pace (the running-fitness vT, conservative training band) and heart rate with independent basis, range, freshness and reason codes; it is not a lab measurement and never derived from a maximum heart rate.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessCurrent"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/analysis/running-fitness/history:
     get: {"summary": "Read the daily running-fitness history", "operationId": "getRunningFitnessHistory", "parameters": [{"name": "from", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "to", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "view", "in": "query", "required": false, "schema": {"type": "string", "enum": ["revised", "published", "as_known"], "default": "revised"}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 90, "default": 30}}, {"name": "cursor", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 1400}}], "description": "revised is the current clean publication of each day; published is the last result published for each day before that day ended; as_known returns 409 historical_input_unavailable. At most 366 days; missing days are omitted, never interpolated.", "responses": {"200": {"description": "Daily points", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessHistory"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/analysis/running-fitness/evidence:
@@ -660,7 +660,7 @@ components:
         vo2maxMaxChanges: {const: 128}
         vo2maxMaxBytes: {const: 524288}
         dailyFactsVersion: {const: 1}
-        dailyFactsMaxVersion: {const: 2, description: When advertised, version 2 preserves extensions and unprojected facts in the raw request}
+        dailyFactsMaxVersion: {const: 2, description: "When advertised, version 2 preserves extensions and unprojected facts in the raw request"}
         dailyFactTypes:
           type: array
           items: {enum: [HKQuantityTypeIdentifierHeartRateVariabilitySDNN, HKQuantityTypeIdentifierRestingHeartRate, HKCategoryTypeIdentifierSleepAnalysis]}
@@ -750,7 +750,7 @@ components:
     TrainingConfig: {"type": "object", "additionalProperties": false, "required": ["startDate", "weeks", "goal", "availableDays", "longRunDay"], "properties": {"startDate": {"type": "string", "format": "date"}, "weeks": {"type": "integer", "minimum": 4, "maximum": 16}, "goal": {"$ref": "#/components/schemas/TrainingGoal"}, "availableDays": {"type": "array", "minItems": 2, "maxItems": 6, "uniqueItems": true, "items": {"type": "integer", "minimum": 1, "maximum": 7}}, "longRunDay": {"type": "integer", "minimum": 1, "maximum": 7}, "baselineWeeklyM": {"type": "number", "minimum": 3000, "maximum": 160000}, "previousLongM": {"type": "number", "minimum": 1000, "maximum": 50000}}}
     TrainingStep: {"type": "object", "additionalProperties": false, "required": ["kind", "durationS", "effort"], "properties": {"kind": {"enum": ["warmup", "work", "repeat", "cooldown"]}, "durationS": {"type": "integer"}, "effort": {"type": "integer"}, "repeats": {"type": "integer"}, "recoveryS": {"type": "integer"}}}
     TrainingManualSession: {"type": "object", "additionalProperties": false, "required": ["sessionID", "date", "type"], "properties": {"sessionID": {"$ref": "#/components/schemas/ID"}, "date": {"type": "string", "format": "date"}, "type": {"enum": ["REST", "EASY", "LONG", "TEMPO", "INTERVAL", "RECOVERY", "RACE"]}, "durationS": {"type": "number"}, "distanceM": {"type": "number"}, "effort": {"type": "integer", "minimum": 0, "maximum": 10}, "targetHR": {"type": ["number", "null"]}, "paceSPerKM": {"type": ["number", "null"]}, "notes": {"type": "string", "maxLength": 2000}, "steps": {"type": "array", "items": {"$ref": "#/components/schemas/TrainingStep"}}}}
-    TrainingSession: {"type": "object", "additionalProperties": false, "required": ["sessionID", "date", "type", "durationS", "distanceM", "effort", "notes", "slot", "origin", "status", "reasonCodes", "modifiedByUser"], "properties": {"sessionID": {"$ref": "#/components/schemas/ID"}, "date": {"type": "string", "format": "date"}, "type": {"enum": ["REST", "EASY", "LONG", "TEMPO", "INTERVAL", "RECOVERY", "RACE"]}, "durationS": {"type": "number"}, "distanceM": {"type": "number"}, "effort": {"type": "integer", "minimum": 0, "maximum": 10}, "targetHR": {"type": ["number", "null"]}, "paceSPerKM": {"type": ["number", "null"]}, "notes": {"type": "string", "maxLength": 2000}, "steps": {"type": "array", "items": {"$ref": "#/components/schemas/TrainingStep"}}, "slot": {"type": "integer"}, "origin": {"enum": ["generated", "user_added"]}, "status": {"enum": ["scheduled", "skipped", "cancelled"]}, "reasonCodes": {"type": "array", "items": {"type": "string"}}, "modifiedByUser": {"type": "boolean"}, "conflicts": {"type": "array", "items": {"type": "string"}}}}
+    TrainingSession: {"type": "object", "additionalProperties": false, "required": ["sessionID", "date", "type", "durationS", "distanceM", "effort", "notes", "slot", "origin", "status", "reasonCodes", "modifiedByUser"], "properties": {"sessionID": {"$ref": "#/components/schemas/ID"}, "date": {"type": "string", "format": "date"}, "type": {"enum": ["REST", "EASY", "LONG", "TEMPO", "INTERVAL", "RECOVERY", "RACE"]}, "durationS": {"type": "number"}, "distanceM": {"type": "number"}, "effort": {"type": "integer", "minimum": 0, "maximum": 10}, "targetHR": {"type": ["number", "null"]}, "paceSPerKM": {"type": ["number", "null"]}, "notes": {"type": "string", "maxLength": 2000}, "steps": {"type": "array", "items": {"$ref": "#/components/schemas/TrainingStep"}}, "slot": {"type": "integer"}, "origin": {"enum": ["generated", "user_added"]}, "status": {"enum": ["scheduled", "skipped", "cancelled"]}, "reasonCodes": {"type": "array", "items": {"type": "string"}, "description": "v4 plans generated on a training-pace/1 stack use pace_target_effort_based (recovery: HR/effort, no pace) and pace_target_unavailable (evidence insufficient: follow targetHR if present, otherwise effort) instead of pace_zone_unavailable_hr_only. paceSPerKM then means the main-segment reference for tempo/threshold/vo2max/race-specific sessions and the easy-section reference for aerobic, strides and long sessions; vo2max sessions omit a numeric targetHR."}, "modifiedByUser": {"type": "boolean"}, "conflicts": {"type": "array", "items": {"type": "string"}}}}
     TrainingBase: {"type": "object", "additionalProperties": false, "required": ["sessions", "recommendations"], "properties": {"sessions": {"type": "array", "items": {"$ref": "#/components/schemas/TrainingSession"}}, "recommendations": {"type": "array", "items": {"type": "string"}}}}
     TrainingEffective: {"type": "object", "additionalProperties": false, "required": ["effectiveVersionID", "version", "planID", "baseVersionID", "overrideRevision", "timezone", "sessions", "recommendations"], "properties": {"effectiveVersionID": {"$ref": "#/components/schemas/ID"}, "version": {"type": "integer"}, "planID": {"$ref": "#/components/schemas/ID"}, "baseVersionID": {"$ref": "#/components/schemas/ID"}, "overrideRevision": {"type": "integer"}, "timezone": {"type": "string"}, "sessions": {"type": "array", "items": {"$ref": "#/components/schemas/TrainingSession"}}, "recommendations": {"type": "array", "items": {"type": "string"}}, "mergeVersion": {"type": "string", "enum": ["training_merge/v1", "training_merge/v2"], "description": "Omitted in immutable pre-v2 versions means training_merge/v1; new projections record training_merge/v2."}}}
     TrainingPlan: {"type": "object", "additionalProperties": false, "required": ["planID", "active", "timezone", "configRevision", "overrideRevision", "config", "generation", "generationState", "status", "effective"], "properties": {"planID": {"$ref": "#/components/schemas/ID"}, "active": {"type": "boolean"}, "timezone": {"type": "string"}, "configRevision": {"type": "integer"}, "overrideRevision": {"type": "integer"}, "config": {"$ref": "#/components/schemas/TrainingConfig"}, "generation": {"type": "integer"}, "generationState": {"enum": ["pending", "queued", "running", "succeeded", "failed", "repair_required"]}, "lastErrorCode": {"type": "string"}, "status": {"enum": ["pending", "published"]}, "effective": {"oneOf": [{"$ref": "#/components/schemas/TrainingEffective"}, {"type": "null"}]}}}
@@ -881,7 +881,68 @@ components:
             purpose: {type: string, const: workout_review}
         personal: {$ref: '#/components/schemas/WorkoutZoneSummary'}
         absolute: {$ref: '#/components/schemas/WorkoutZoneSummary'}
+        fiveZoneReview: {$ref: '#/components/schemas/WorkoutFiveZoneReview'}
       description: Read-only review from bounded event-time evidence, independent of day publication. Personal uses pre-run evidence or explicitly labeled post-run estimation. Absolute uses the same supported signal and numeric pace bands, never physiological labels. Legacy zoneSummary is unchanged.
+
+    WorkoutFiveZoneReview:
+      type: object
+      additionalProperties: false
+      required: [policyVersion, summary, reference]
+      description: >-
+        Optional (API 1.24.0) pace-zones/4 personal review, present only when the active model stack enables it.
+        Five zones recovery/easy/steady/threshold/suprathreshold cut at 0.76/0.88/0.95/1.03 of the running-fitness
+        40-minute speed vT, classified in the speed domain, left-closed right-open (a speed equal to a cut enters the
+        faster zone); Z1 slow end and Z5 fast end are null. When present with a known policyVersion, summary is always
+        set, including failures (paceZoneStatus available, personal_evidence_insufficient, zone_anchor_conflict,
+        profile_expired, speed_unavailable, timing_unavailable or input_unavailable). With a valid reference and
+        classified seconds all five paceExposure rows are returned (zero means not observed); with a reference but no
+        speed the five bands stay and paceExposure is []; without a reference, reference is null and no rows are
+        returned. Failure explanationCodes are prefixed pre_run:/post_run: per cutoff. Clients that do not know the
+        policyVersion keep the six-zone personal view; clients that ignore the field are unaffected.
+      properties:
+        policyVersion: {type: string, const: pace-zones/4}
+        summary: {$ref: '#/components/schemas/WorkoutZoneSummary'}
+        reference:
+          type: [object, 'null']
+          additionalProperties: true
+          description: Own reference of the five-zone review. post_run_estimate is the evaluation cutoff; includesTargetWorkout is true only when this Workout actually contributed threshold evidence.
+          properties:
+            source: {type: string, enum: [pre_run, post_run_estimate]}
+            evidenceCutoffAtUs: {type: integer, format: int64}
+            latestEvidenceAtUs: {type: [integer, 'null'], format: int64}
+            includesTargetWorkout: {type: boolean}
+            freshness: {type: string}
+            policyHash: {type: string}
+            purpose: {type: string, const: workout_review}
+
+    RunningFitnessPaceProfile:
+      type: object
+      additionalProperties: false
+      required: [policyVersion, status, reasonCodes, zones]
+      description: >-
+        Optional runningFitness.value.paceProfile (API 1.24.0) on stacks enabling pace-zones/4, derived from the same
+        verified running-fitness release. status available carries exactly five zones with a uniform support
+        (supported or estimated); personal_evidence_insufficient, zone_anchor_conflict and profile_expired carry no
+        zones. Bounds follow WorkoutZoneSummary paceZones units (seconds/km, rounded to 0.1) and null open ends.
+        Legacy runningFitness zones stay for older Apps; statistics distance-zones/v1 remain fixed absolute bands.
+      properties:
+        policyVersion: {type: string, const: pace-zones/4}
+        status: {type: string, enum: [available, personal_evidence_insufficient, zone_anchor_conflict, profile_expired]}
+        validUntil: {type: string, format: date}
+        reasonCodes: {type: array, items: {type: string}}
+        zones:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            additionalProperties: false
+            required: [zone, label, fastPaceSecondsPerKm, slowPaceSecondsPerKm, support]
+            properties:
+              zone: {type: string, enum: [Z1, Z2, Z3, Z4, Z5]}
+              label: {type: string, enum: [recovery, easy, steady, threshold, suprathreshold]}
+              fastPaceSecondsPerKm: {type: [number, 'null']}
+              slowPaceSecondsPerKm: {type: [number, 'null']}
+              support: {type: string, enum: [supported, estimated]}
 
     WorkoutZoneSummary:
       type: [object, 'null']

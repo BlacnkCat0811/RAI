@@ -285,6 +285,7 @@ final class ProductModel {
     workoutDetailLoading = false
     workoutDetailError = nil
     paceAnalysisLoadingID = nil
+    paceAnalysisStaleID = nil
     api = nil
     configured = false
     await refresh()
@@ -633,6 +634,8 @@ final class ProductModel {
   var workoutDetailError: String?
   /// The Workout whose pace review is still being computed by the server.
   var paceAnalysisLoadingID: String?
+  /// The shown pace review is the last cached result because its refresh failed.
+  var paceAnalysisStaleID: String?
   var diagnostics: AthleteDiagnostics?
   var diagnosticsError: String?
   /// Last loaded detail per Workout, so going back and forth between records
@@ -712,6 +715,9 @@ final class ProductModel {
       if case .success(let review)? = pace, review.workoutID.lowercased() == id.lowercased() {
         detail.paceAnalysis = review.paceAnalysis
         workoutDetail = detail
+        paceAnalysisStaleID = nil
+      } else if case .failure? = pace {
+        paceAnalysisStaleID = detail.paceAnalysis == nil ? nil : id
       }
       detailCache[id] = (detail, series, freshness)
       if let disk = detailDiskCache() {
@@ -774,11 +780,11 @@ final class ProductModel {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let changed = (try? encoder.encode(fresh)) != workoutFreshness.flatMap { try? encoder.encode($0) }
-    // The pace review only depends on the published analysis; new samples
-    // alone refresh the detail and charts.
-    let analysisChanged = (try? encoder.encode(fresh.analysis)) != workoutFreshness.flatMap { try? encoder.encode($0.analysis) }
+    // The pace review reads this run's speed samples and earlier evidence, so
+    // any freshness change (new samples with an unchanged analysis state
+    // included) refetches it as well as the detail and charts.
     workoutFreshness = fresh
-    if changed { await loadWorkoutDetail(id, refreshPace: analysisChanged) }
+    if changed { await loadWorkoutDetail(id, refreshPace: true) }
     return changed
   }
   func loadAudit() async {

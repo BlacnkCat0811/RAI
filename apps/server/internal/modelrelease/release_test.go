@@ -24,6 +24,16 @@ func TestCurrentReleaseIsFrozenWithItsActualCalculationConfigs(t *testing.T) {
 		r.Manifest.TrainingEffect == nil || r.Manifest.TrainingEffect.ConfigHash != te.ConfigHash() {
 		t.Fatal("new pure-module configurations do not match the frozen manifest")
 	}
+	if !r.SupportsFiveZonePace() {
+		t.Fatal("current release must enable five-zone pace")
+	}
+	if len(releases) == 2 {
+		prevH, _ := modelmanifest.Hash(releases[0].Manifest)
+		prev, ok := Lookup("rai-v2-"+prevH[:16], prevH, "Asia/Shanghai")
+		if !ok || prev.SupportsFiveZonePace() {
+			t.Fatalf("previous rollback release must preserve v1 pace review without five-zone: ok=%v fiveZone=%v", ok, prev.SupportsFiveZonePace())
+		}
+	}
 }
 
 func TestRetainedReleaseIdentityAndConfigAreIndependentOfCurrentCode(t *testing.T) {

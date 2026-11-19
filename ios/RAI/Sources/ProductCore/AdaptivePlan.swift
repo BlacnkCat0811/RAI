@@ -103,6 +103,32 @@ public enum AdaptivePlanText {
       "race_sharpening": "赛前唤醒", "goal_event": "目标比赛",
     ][p] ?? ""
   }
+  /// Label of a session's single paceSPerKM value, from its final focus and
+  /// steps. A user-edited session or one whose structured steps were removed
+  /// shows a plain whole-session target instead of a segment instruction.
+  public static func paceLabel(focus: String, steps: [String], modifiedByUser: Bool) -> String {
+    if modifiedByUser { return "目标配速" }
+    let hasMain = steps.contains { $0 == "work" || $0 == "repeat" }
+    switch focus {
+    case "aerobic_base", "long_aerobic": return "轻松配速参考"
+    case "strides", "long_race_pace": return hasMain ? "轻松段参考" : "轻松配速参考"
+    case "tempo", "threshold", "vo2max", "race_pace", "race_wakeup": return hasMain ? "主段参考" : "目标配速"
+    default: return "目标配速"
+    }
+  }
+  /// How to run a session without a pace number (training-pace/1 codes);
+  /// nil when the session carries no such code.
+  public static func paceFallback(reasons: [String], hasHeartRate: Bool) -> String? {
+    if reasons.contains("pace_target_effort_based") {
+      return hasHeartRate ? "恢复课不设配速，按目标心率和体感轻松完成" : "恢复课不设配速，按体感轻松完成"
+    }
+    if reasons.contains("pace_target_unavailable") {
+      return hasHeartRate ? "暂无可靠配速目标，按目标心率执行" : "暂无可靠配速目标，按步骤自感用力执行"
+    }
+    return nil
+  }
+  public static let paceFallbackCodes: Set<String> = ["pace_target_effort_based", "pace_target_unavailable"]
+
   public static func focusTitle(_ focus: String) -> String? {
     [
       "recovery": "恢复跑", "aerobic_base": "轻松跑", "strides": "轻松跑 + 加速跑", "long_aerobic": "长距离跑",

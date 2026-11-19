@@ -87,6 +87,13 @@ func TestRunningFitnessV4HTTPNegotiationAndPublication(t *testing.T) {
 			s.RunningAbility.Value != nil || s.RunningAbility.Envelope.ModelStatus != "model_update_required") {
 			t.Fatal("schema4 fields missing or retired ability served")
 		}
+		if tc.schema == am.Schema4 {
+			pp := s.RunningFitness.Value.PaceProfile
+			if pp == nil || pp.PolicyVersion != rf.FiveZonePolicyVersion || pp.ReasonCodes == nil ||
+				pp.Status == rf.FiveZoneStatusAvailable && len(pp.Zones) != 5 || pp.Status != rf.FiveZoneStatusAvailable && len(pp.Zones) != 0 {
+				t.Fatalf("schema4 running fitness must carry the five-zone pace profile: %+v", pp)
+			}
+		}
 	}
 	if res := call("GET", "/v2/analysis/running-fitness/current", "", ""); res.Code != 200 || !strings.Contains(res.Body.String(), `"runningFitness"`) {
 		t.Fatalf("current %d %s", res.Code, res.Body.String())

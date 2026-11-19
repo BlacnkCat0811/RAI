@@ -1,3 +1,10 @@
+## 2026-11-19 — 五区配速复盘与课型配速目标 / OpenAPI 1.24.0
+
+- `GET /v2/workouts/{id}/pace-analysis` 的 `paceAnalysis` 新增可选 `fiveZoneReview`（`WorkoutFiveZoneReview`：`policyVersion=pace-zones/4`、`summary`、自身 `reference`）。仅启用该策略的模型栈返回；字段存在且版本已知时 `summary` 必填，失败也带具体状态。旧字段 `personal`／`reference`／`absolute`／`defaultView` 不变。
+- `runningFitness.value` 新增可选 `paceProfile`（`RunningFitnessPaceProfile`），旧 `zones` 不变。
+- v4 课表 `reasonCodes` 新增 `pace_target_effort_based`、`pace_target_unavailable`（`training-pace/1` 冻结上下文）；旧冻结上下文仍用 `pace_zone_unavailable_hr_only`。`Session` 字段不变。
+- 产物 `workout_pace_reviews` 新增 schema `rai.workout_pace_reviews/2`（迁移 72），v1 产物照常可读。
+
 ## 2026-11-19 — 日常健康扩展载荷与恢复排课 / OpenAPI 1.23.0
 
 - 握手新增 `dailyFactsMaxVersion=2`。版本 2 保留请求中的未知字段、元数据和暂不可投影的事实，已知事实与删除照常提交。流指纹和版本 1 回执兼容已暂存页，回执计数按事实投影和删除计算。

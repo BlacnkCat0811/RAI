@@ -51,6 +51,19 @@ func TestTrainingTargetsUseHRReferenceV3(t *testing.T) {
 			if in.Context.ObservedModelBinding == nil || in.Context.ObservedModelBinding.Adapter != "schema4-v1" {
 				t.Fatalf("binding %+v", in.Context.ObservedModelBinding)
 			}
+			// The current stack enables training-pace/1: the frozen context names
+			// the policy and its source verdict even with zero pace signals, and
+			// never carries legacy six-zone midpoints.
+			if in.Context.PaceTargetPolicy != training.PaceTargetPolicyV1 || in.Context.PaceTargetPolicyHash == "" ||
+				in.Context.PaceTargetSource == nil || in.Context.PaceTargetSource.EvaluationDate != in.Context.AsOf {
+				t.Fatalf("pace target policy not frozen: %q %+v", in.Context.PaceTargetPolicy, in.Context.PaceTargetSource)
+			}
+			for _, s := range in.Context.Signals {
+				if len(s.Name) > 6 && s.Name[:6] == "pace_z" {
+					t.Fatalf("legacy zone midpoint leaked into training-pace/1 context: %s", s.Name)
+				}
+			}
+			t.Logf("pace target source %+v", *in.Context.PaceTargetSource)
 			got := map[string]training.Signal{}
 			for _, s := range in.Context.Signals {
 				if s.Algorithm == "hr_reference" {

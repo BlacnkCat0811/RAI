@@ -32,6 +32,10 @@ func TestCurrentManifestIsCanonicalAndVersioned(t *testing.T) {
 	if m.TrainingEffect == nil || m.TrainingEffect.ModelID != "rai.training_effect" || m.TrainingEffect.ConfigHash != te.ConfigHash() {
 		t.Fatal("training effect component missing from the current manifest")
 	}
+	if m.PaceReview == nil || m.PaceReview.Version != "v2" || m.PaceReview.Schema != "rai.workout_pace_reviews/2" || len(m.PaceReview.ConfigHash) != 64 {
+		t.Fatalf("pace review v2 component missing or invalid: %+v", m.PaceReview)
+	}
+	t.Logf("current stack=%s manifest=%s paceReviewConfigHash=%s", StackID(), h1, m.PaceReview.ConfigHash)
 	s3 := schema3Manifest()
 	if h, _ := Hash(s3); h == h1 || s3.Validate() != nil {
 		t.Fatal("schema3 manifest must remain valid and distinct")

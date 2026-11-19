@@ -238,7 +238,7 @@ func (s *Store) LoadTraining(ctx context.Context, l Lease, at time.Time) (out tr
 		}
 		c.Signals = append(c.Signals, signals...)
 		step = "targets"
-		signals, err = loadTrainingTargetSignals(ctx, tx, l.DatasetID, binding.Assignment, p.Timezone, c.AsOf, at)
+		signals, err = loadTrainingTargetSignals(ctx, tx, l.DatasetID, binding.Assignment, binding.ManifestSHA, p.Timezone, c.AsOf, at, p.Config.V2(), &c)
 		if err != nil {
 			return out, err
 		}
@@ -342,16 +342,84 @@ JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_p
 	return nil, nil
 }
 
-// loadTrainingTargetSignals supplies session targets: the schedulable
-// running-fitness zone paces of the newest clean day state (the plan's frozen
-// PacePrescriptionSnapshot) and the HR reference effective at the plan day.
-// A zone that may not be scheduled emits nothing; sessions then carry only
-// an HR target, never a pace from another zone or a retired v60 formula.
-func loadTrainingTargetSignals(ctx context.Context, q pgx.Tx, dataset, stack, tz, day string, at time.Time) ([]training.Signal, error) {
+// loadTrainingTargetSignals supplies session targets: on releases enabling
+// training-pace/1, v4 plans resolve the newest clean running-fitness state
+// within the bounded 42-day local calendar lookback, re-evaluate freshness and
+// direct evidence windows on day, and freeze policy + source publication
+// identity on Context. Legacy v3 plans and previous releases keep six-zone
+// midpoint signals untouched.
+func loadTrainingTargetSignals(ctx context.Context, q pgx.Tx, dataset, stack, manifestSHA, tz, day string, at time.Time, v4 bool, c *training.Context) ([]training.Signal, error) {
 	out := []training.Signal{}
-	scope := modelmanifest.DayScope(stack, day)
-	var a publishedModelArtifact
-	err := q.QueryRow(ctx, `WITH selected AS MATERIALIZED (SELECT p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,r.lineage
+	release, supported := modelrelease.Lookup(stack, manifestSHA, tz)
+	useFocusPolicy := v4 && supported && release.SupportsFiveZonePace()
+
+	if useFocusPolicy {
+		if c != nil {
+			c.PaceTargetPolicy = rf.TrainingPacePolicyVersion
+			c.PaceTargetPolicyHash = rf.TrainingPacePolicyHash()
+		}
+		evalDate, err := time.Parse(time.DateOnly, day)
+		if err != nil {
+			return nil, training.ErrInvalid
+		}
+		lookback := rf.DefaultTrainingPacePolicy().LookbackDays
+		scopes := make([]string, 0, lookback)
+		for i := 0; i < lookback; i++ {
+			scopes = append(scopes, modelmanifest.DayScope(stack, evalDate.AddDate(0, 0, -i).Format(time.DateOnly)))
+		}
+		var pubDay string
+		var a publishedModelArtifact
+		err = q.QueryRow(ctx, `WITH selected AS MATERIALIZED (
+ SELECT p.day,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,COALESCE(r.lineage->>'manifestSHA256','') AS manifest
+ FROM analysis_publications p
+ JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation AND r.status='SUCCEEDED'
+ JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
+ WHERE p.dataset_id=$1 AND p.scope_key=ANY($2) AND p.day<=$3::date AND p.metric_family='model_product_v2/'||$4
+ ORDER BY p.day DESC LIMIT 1)
+SELECT s.day::text,a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_name,s.algorithm_version,s.target_generation,s.id::text,s.manifest
+FROM selected s
+JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_artifacts a
+ WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key=$4 OFFSET 0) a ON true`,
+			dataset, scopes, day, rf.ArtifactKey).Scan(&pubDay, &a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if c != nil {
+				c.PaceTargetSource = &training.PaceTargetSource{
+					EvaluationDate: day,
+					StackID:        stack,
+					ManifestSHA:    manifestSHA,
+					Status:         "missing",
+				}
+			}
+		} else if err != nil {
+			return nil, err
+		} else {
+			var r rf.State
+			if !validHistoryArtifactForRelease("runningFitness", dataset, tz, a, release) || json.Unmarshal(a.Payload, &r) != nil || r.Date != pubDay {
+				return nil, syncing.Fail(503, "running_fitness_invalid")
+			}
+			res := rf.DeriveTrainingPaceTargets(r, day)
+			if c != nil {
+				c.PaceTargetSource = &training.PaceTargetSource{
+					PublishedDate:  pubDay,
+					EvaluationDate: day,
+					RunID:          a.RunID,
+					Generation:     a.Generation,
+					StackID:        stack,
+					ManifestSHA:    a.ManifestSHA,
+					Status:         res.Status,
+					Freshness:      res.Freshness,
+					ReasonCodes:    res.ReasonCodes,
+				}
+			}
+			for _, s := range trainingFocusPaceSignals(r, res, day) {
+				s.RunID, s.Generation, s.Day = a.RunID, a.Generation, pubDay
+				out = append(out, s)
+			}
+		}
+	} else {
+		scope := modelmanifest.DayScope(stack, day)
+		var a publishedModelArtifact
+		err := q.QueryRow(ctx, `WITH selected AS MATERIALIZED (SELECT p.dataset_id,p.published_run_id,r.algorithm_name,r.algorithm_version,r.target_generation,r.id,r.lineage
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.clean_generation=p.generation
@@ -360,15 +428,16 @@ SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.algorithm_nam
 FROM selected s
 JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_published_artifacts a
  WHERE a.dataset_id=$1 AND a.run_id=s.published_run_id AND a.artifact_key=$4 OFFSET 0) a ON true`, dataset, scope, day, rf.ArtifactKey).Scan(&a.Payload, &a.ContentHash, &a.Schema, &a.Algorithm, &a.Version, &a.Generation, &a.RunID, &a.ManifestSHA)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if err == nil && validHistoryArtifactForStack("runningFitness", dataset, tz, stack, a) {
-		var r rf.State
-		if json.Unmarshal(a.Payload, &r) == nil {
-			for _, s := range trainingPaceSignals(rf.Freshen(r, day)) {
-				s.RunID, s.Generation, s.Day = a.RunID, a.Generation, day
-				out = append(out, s)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && validHistoryArtifactForStack("runningFitness", dataset, tz, stack, a) {
+			var r rf.State
+			if json.Unmarshal(a.Payload, &r) == nil {
+				for _, s := range trainingPaceSignals(rf.Freshen(r, day)) {
+					s.RunID, s.Generation, s.Day = a.RunID, a.Generation, day
+					out = append(out, s)
+				}
 			}
 		}
 	}
@@ -461,6 +530,26 @@ func trainingPaceSignals(r rf.State) []training.Signal {
 	// Race predictions eligible as targets (direct or calibrated support)
 	// let a v4 race plan assess its goal; v3 ignores them.
 	for _, p := range r.Predictions {
+		if p.TargetEligible && p.Status == "available" && p.Seconds != nil && *p.Seconds > 0 {
+			signal("predict_"+p.Distance, *p.Seconds, p.Support)
+		}
+	}
+	return out
+}
+
+// trainingFocusPaceSignals maps training-pace/1 focus candidates and eligible
+// race predictions into frozen Context signals.
+func trainingFocusPaceSignals(r rf.State, res rf.TrainingPaceResult, evalDay string) []training.Signal {
+	var out []training.Signal
+	signal := func(name string, value float64, support string) {
+		v := value
+		out = append(out, training.Signal{Name: name, Algorithm: training.PaceAlgorithm, Version: rf.Version, Quality: "complete", Mode: support, Value: &v})
+	}
+	for _, t := range res.Targets {
+		signal("pace_target_"+t.Key, t.PaceSecKm, t.Support)
+	}
+	freshened := rf.Freshen(r, evalDay)
+	for _, p := range freshened.Predictions {
 		if p.TargetEligible && p.Status == "available" && p.Seconds != nil && *p.Seconds > 0 {
 			signal("predict_"+p.Distance, *p.Seconds, p.Support)
 		}

@@ -19,6 +19,7 @@ import (
 	rf "rai/server/internal/runfitness"
 	"rai/server/internal/storage/postgres"
 	"rai/server/internal/syncing"
+	"rai/server/internal/workoutdetail"
 )
 
 // resetDetailCache drops cached detail facts so a read measures the cold path.
@@ -62,8 +63,21 @@ func TestModelPerfRealistic(t *testing.T) {
 			minutes = 45
 		}
 		acceptIngest(t, f, f.p, realisticRun(f, id, at, minutes, d))
-		if o := processIngest(t, f.s); o.Status != "committed" {
-			t.Fatalf("synthetic ingestion failed: %+v", o)
+		// Like the worker, retry a transient processing_timeout (local disk
+		// fsync stalls can exceed the ingest budget); only a terminal failure
+		// or repeated timeouts fail the seed.
+		for attempt := 1; ; attempt++ {
+			o := processIngest(t, f.s)
+			if o.Status == "committed" {
+				break
+			}
+			if o.Status != "retry" || attempt >= 3 {
+				t.Fatalf("synthetic ingestion failed after %d attempts: %+v", attempt, o)
+			}
+			t.Logf("SEED_RETRY workout=%d attempt=%d code=%s", runs, attempt, o.ErrorCode)
+			if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET next_attempt_at=clock_timestamp() WHERE dataset_id=$1 AND workout_uuid=$2`, f.p.DatasetID, id); err != nil {
+				t.Fatal(err)
+			}
 		}
 		latest = id
 		if d%15 == 0 && d > 0 && d <= 90 {
@@ -180,13 +194,33 @@ func TestModelPerfRealistic(t *testing.T) {
 		return e
 	})
 	read("athlete", 10, func() error { _, e := f.s.ReadAthleteProduct(ctx, f.p, time.Now().UTC()); return e })
-	read("pace_published", 10, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
+	// Path identity: a published hit builds no speed signal or fitness state;
+	// a replay builds the target's speed signal once and at most one fitness
+	// state per needed cutoff (pre-run, post-run).
+	pacePath := func(label string, n int) {
+		sig0, st0 := workoutdetail.PaceSignalBuildCount(), postgres.PaceStateBuildCount()
+		read(label, n, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
+		calls := int64(n + 1)
+		sig, st := workoutdetail.PaceSignalBuildCount()-sig0, postgres.PaceStateBuildCount()-st0
+		t.Logf("READ_PATH %s calls=%d signal_builds=%d state_builds=%d", label, calls, sig, st)
+		switch label {
+		case "pace_published", "pace_today_dirty":
+			if sig != 0 || st != 0 {
+				t.Fatalf("%s must be served from the published review: signal=%d state=%d", label, sig, st)
+			}
+		case "pace_replay":
+			if sig != calls || st < calls || st > 2*calls {
+				t.Fatalf("%s must build one signal and one state per needed cutoff: signal=%d state=%d calls=%d", label, sig, st, calls)
+			}
+		}
+	}
+	pacePath("pace_published", 10)
 	// A later sync makes today dirty again: the review of a run that ended
 	// before the new fact must not need a 90-day replay.
 	if _, e := f.s.Pool.Exec(ctx, `SELECT rai_model_stack_invalidate($1,clock_timestamp(),clock_timestamp(),NULL)`, f.p.DatasetID); e != nil {
 		t.Fatal(e)
 	}
-	read("pace_today_dirty", 5, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
+	pacePath("pace_today_dirty", 5)
 	read("athlete_today_dirty", 5, func() error { _, e := f.s.ReadAthleteProduct(ctx, f.p, time.Now().UTC()); return e })
 	// A change before the run ended (as right after the run's own upload)
 	// leaves no usable published review: the read replays 90 days.
@@ -197,7 +231,7 @@ func TestModelPerfRealistic(t *testing.T) {
 	if _, e := f.s.Pool.Exec(ctx, `SELECT rai_model_stack_invalidate($1,$2,$2,NULL)`, f.p.DatasetID, latestStart); e != nil {
 		t.Fatal(e)
 	}
-	read("pace_replay", 5, func() error { _, e := f.s.WorkoutPaceAnalysis(ctx, f.p, latest); return e })
+	pacePath("pace_replay", 5)
 	// Prepare confirmed tests whose before-state has no daily publication.
 	// The guide only needs the published retest verdicts, even on this cold path.
 	for _, id := range testIDs {

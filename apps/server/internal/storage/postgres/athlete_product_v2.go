@@ -324,6 +324,10 @@ ORDER BY a.artifact_key,p.day DESC,p.published_run_id`
 		if validHistoryArtifactForRelease("runningFitness", dataset, c.timezone, a, release) && json.Unmarshal(a.Payload, &r) == nil {
 			fresh := rf.Freshen(r, day)
 			m = am.ProjectRunningFitness(fresh, a.RunID, a.PublishedAt.UnixMicro(), at.UnixMicro())
+			if release.SupportsFiveZonePace() && m.Value != nil {
+				p := rf.DeriveFiveZoneProfile(fresh, day)
+				m.Value.PaceProfile = &p
+			}
 			stampArtifact(&m, a)
 			m.Envelope.MappingVersion = am.MappingVersion4
 			// The threshold is served only from the same day release (same

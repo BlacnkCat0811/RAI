@@ -101,6 +101,15 @@ func stackRunFitness(dataset string, generation int64, date, at time.Time, pendi
 	return state
 }
 
+func stackRunFitnessWithContributors(dataset string, generation int64, date, at time.Time, pending []stackPendingLoad, efforts []stackEffort, source string, ambiguous map[string]bool) (rf.State, map[string]bool) {
+	label := stackEffortLabels(efforts)
+	source = stackFitnessSource(pending, source, ambiguous)
+	obs := stackFitnessObservations(date, at, pending, source, ambiguous, func(p stackPendingLoad) rf.SingleResult { return stackSingle(p, label, date.Location()) })
+	state, contrib := rf.CalculateStateWithThresholdContributors(rf.StateInput{DatasetID: dataset, Date: date.Format(time.DateOnly), AsOf: at.UnixMicro(), View: "revised", Observations: obs})
+	state.Generation = generation
+	return state, contrib
+}
+
 // fitnessDetail carries what the lactate threshold needs from the same
 // running-fitness computation: the single results, the source the state was
 // computed for, and the effective effort labels.

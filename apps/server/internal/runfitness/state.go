@@ -209,9 +209,23 @@ func raisesCurve(full, base FitResult) bool {
 // CalculateState rebuilds one evaluation day from its bounded evidence.
 func CalculateState(in StateInput) State { return CalculateStateWithPolicy(DefaultPolicy(), in) }
 
+// CalculateStateWithThresholdContributors runs CalculateState and also reports
+// the exact set of Workout IDs that actually contributed five-zone threshold
+// evidence to the fitted state (after deduplication and restricted-evidence
+// filtering).
+func CalculateStateWithThresholdContributors(in StateInput) (State, map[string]bool) {
+	return calculateStateWithPolicy(DefaultPolicy(), in)
+}
+
 // CalculateStateWithPolicy is CalculateState under an explicit policy, for
 // offline parameter backtests. Its ConfigHash is the policy's own hash.
 func CalculateStateWithPolicy(p Policy, in StateInput) State {
+	out, _ := calculateStateWithPolicy(p, in)
+	return out
+}
+
+func calculateStateWithPolicy(p Policy, in StateInput) (State, map[string]bool) {
+	contributors := map[string]bool{}
 	out := State{Schema: Schema, Algorithm: Algorithm, Version: Version, ConfigHash: digest(p), RatingPolicy: RatingPolicy, DatasetID: in.DatasetID,
 		Date: in.Date, AsOf: in.AsOf, Status: "insufficient_evidence", Freshness: "expired", Reasons: []string{}, Evidence: []EvidenceRef{}, Observations: []SingleBrief{},
 		Predictions: []Prediction{}, RacePaces: []RacePace{}, Singles: []SingleResult{}, Overall: Overall{Basis: "none"}, InputHash: Hash(in)}
@@ -225,7 +239,7 @@ func CalculateStateWithPolicy(p Policy, in StateInput) State {
 	today, ok := dayIndex(in.Date)
 	if !ok {
 		out.Reasons = []string{"invalid_date"}
-		return out
+		return out, contributors
 	}
 	obs := append([]SingleResult(nil), in.Observations...)
 	sort.SliceStable(obs, func(i, j int) bool {
@@ -447,7 +461,7 @@ func CalculateStateWithPolicy(p Policy, in StateInput) State {
 			out.Reasons = append(out.Reasons, "fit_unidentified")
 		}
 		finishReasons(&out)
-		return out
+		return out, contributors
 	}
 	// Leave-one-day-out sensitivity on established models.
 	if out.Status == "established" {
@@ -502,8 +516,17 @@ func CalculateStateWithPolicy(p Policy, in StateInput) State {
 		}
 	}
 	applyEstimate(p, &out, est, obs, ageOf)
+	if est.ok && out.Status != "conflict" {
+		for _, it := range est.items {
+			if it.race && it.o.duration >= 720 && it.o.duration <= 5400 {
+				contributors[it.o.workout] = true
+			} else if out.Status != "race_only" && it.o.kind == obsA && it.o.w > 0 {
+				contributors[it.o.workout] = true
+			}
+		}
+	}
 	finishReasons(&out)
-	return out
+	return out, contributors
 }
 
 func raceDimension(t float64) string {

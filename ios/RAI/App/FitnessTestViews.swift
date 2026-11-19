@@ -448,9 +448,9 @@ struct FieldTestResultView: View {
       line("5K 预测", entry.before.map { RunningFitnessText.raceTime($0.prediction("5k")?.seconds) }, entry.after.map { RunningFitnessText.raceTime($0.prediction("5k")?.seconds) })
       line("10K 预测", entry.before.map { RunningFitnessText.raceTime($0.prediction("10k")?.seconds) }, entry.after.map { RunningFitnessText.raceTime($0.prediction("10k")?.seconds) })
       if entry.protocol == FieldTestProtocol.speed6 {
-        line("Z5 区间", entry.before.map { RunningFitnessText.zonePace($0.z5) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z5) ?? "--" })
+        line("六区 Z5（旧口径）", entry.before.map { RunningFitnessText.zonePace($0.z5) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z5) ?? "--" })
       } else {
-        line("Z4 区间", entry.before.map { RunningFitnessText.zonePace($0.z4) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z4) ?? "--" })
+        line("六区 Z4（旧口径）", entry.before.map { RunningFitnessText.zonePace($0.z4) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z4) ?? "--" })
       }
       Text("测前取开跑前一天结束时的状态，测后取完跑当天的状态。" + (entry.before?.replayed == true ? "开跑前一天没有已发布结果，测前按当时的数据重新计算，不含阈值心率。" : ""))
         .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)

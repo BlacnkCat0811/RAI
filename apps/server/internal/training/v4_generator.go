@@ -42,6 +42,7 @@ type v4Signals struct {
 	acute, chronic     *float64
 	hrMax, hrRest      *float64
 	paces              PaceTargets
+	focusPaces         PaceTargets
 	predictions        map[string]float64
 	readyAfter         *float64
 	recoveryWindow     *RecoveryWindow
@@ -189,18 +190,27 @@ func (g *v4) parseSignals() {
 	v2 := adapter == "schema2-v2" || adapter == "schema3-v1" || adapter == "schema4-v1"
 	newAdapter := adapter == "schema3-v1" || adapter == "schema4-v1"
 	g.sig.paces = PaceTargets{}
+	g.sig.focusPaces = PaceTargets{}
 	g.sig.predictions = map[string]float64{}
+	pacePolicy := g.in.PaceTargetPolicy
 	for _, s := range g.in.Signals {
 		if s.Name == "readiness" && (newAdapter && s.Version != "v4" || !newAdapter && s.Version == "v4") {
 			continue
 		}
 		if s.Algorithm == PaceAlgorithm && s.Version == "v1" && adapter == "schema4-v1" {
 			if s.Value != nil && Finite(*s.Value) && s.Quality == "complete" {
-				if zone, ok := strings.CutPrefix(s.Name, "pace_"); ok {
-					g.sig.paces[zone] = *s.Value
-				} else if d, ok := strings.CutPrefix(s.Name, "predict_"); ok && *s.Value > 0 {
+				if d, ok := strings.CutPrefix(s.Name, "predict_"); ok && *s.Value > 0 {
 					g.sig.predictions[d] = *s.Value
+				} else if pacePolicy == "" {
+					if zone, ok := strings.CutPrefix(s.Name, "pace_"); ok && !strings.HasPrefix(s.Name, "pace_target_") {
+						g.sig.paces[zone] = *s.Value
+					}
+				} else if pacePolicy == PaceTargetPolicyV1 {
+					if key, ok := strings.CutPrefix(s.Name, "pace_target_"); ok {
+						g.sig.focusPaces[key] = *s.Value
+					}
 				}
+				// Any unknown non-empty pacePolicy deliberately disables automatic focus paces.
 			}
 			continue
 		}
@@ -1533,7 +1543,7 @@ func (g *v4) run() (Base, error) {
 				if g.goal != nil {
 					rp = g.goal.racePace
 				}
-				targetsV4(x, g.sig.paces, rp, g.sig.hrMax, g.sig.hrRest)
+				targetsV4(x, g.in.PaceTargetPolicy, g.sig.focusPaces, g.sig.paces, rp, g.sig.hrMax, g.sig.hrRest)
 			}
 			x.Outcome = ""
 			if i < g.today || (i == g.today && g.runN[i] > 0) {

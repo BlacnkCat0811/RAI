@@ -82,3 +82,10 @@ var hrSettingsStacks = func() map[string]bool {
 
 // UsesHRSettings reports whether the retained release uses independent HR settings.
 func UsesHRSettings(stack string) bool { return hrSettingsStacks[stack] }
+
+// SupportsFiveZonePace reports whether this release enables five-zone pace
+// review (pace-zones/4), runningFitness.paceProfile, and workout-focus
+// training pace targets (training-pace/1).
+func (r Release) SupportsFiveZonePace() bool {
+	return r.Manifest.PaceReview != nil && r.Manifest.PaceReview.Version == "v2"
+}

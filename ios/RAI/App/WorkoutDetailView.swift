@@ -61,7 +61,7 @@ struct WorkoutDetail: View {
               }
               if metric == .pace {
                 if let analysis = detail.paceAnalysis {
-                  WorkoutPaceAnalysisCard(analysis: analysis)
+                  WorkoutPaceAnalysisCard(analysis: analysis, stale: model.paceAnalysisStaleID == workout.id)
                 } else if model.paceAnalysisLoadingID == workout.id {
                   HStack(spacing: 8) { ProgressView(); Text("正在计算个人配速区间…") }
                     .font(.caption).foregroundStyle(RAIColors.secondary)
@@ -1092,6 +1092,8 @@ struct WorkoutZoneCard: View {
 /// Pace exposure against the running-fitness zones published before this run.
 struct WorkoutPaceZoneCard: View {
   let zones: WorkoutZoneSummary
+  /// pace-zones/4 reviews use five zone names and their own reference.
+  var fiveZone = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -1120,8 +1122,9 @@ struct WorkoutPaceZoneCard: View {
   }
 
   private func label(_ zone: String) -> String {
-    let name = "\(zone) \(RunningFitnessText.zoneName(zone))"
-    guard let band = zones.paceBand(zone) else { return name }
+    let band = zones.paceBand(zone)
+    let name = fiveZone ? "\(zone) \(FiveZoneText.name(zone: zone, label: band?.label ?? ""))" : "\(zone) \(RunningFitnessText.zoneName(zone))"
+    guard let band else { return name }
     if !band.canClassify { return name + " · 数据还不够" }
     switch (band.fastPaceSecondsPerKm, band.slowPaceSecondsPerKm) {
     case let (fast?, slow?): return "\(name) \(paceText(fast))–\(paceText(slow))"
@@ -1137,7 +1140,7 @@ struct WorkoutPaceZoneCard: View {
   }
 
   private var footnote: String {
-    var parts = ["按 \(zones.paceZoneProfileDate ?? "训练前") 的跑力配速区间划分", "实际速度，未做坡度修正"]
+    var parts = [fiveZone ? "按个人阈值速度五区划分" : "按 \(zones.paceZoneProfileDate ?? "训练前") 的跑力配速区间划分", "实际速度，未做坡度修正"]
     if zones.explanationCodes.contains("pace_zones_not_fully_supported") { parts.append("部分区间仍是估计") }
     parts.append("占比按已分类时长计算")
     if let seconds = zones.paceReconstructedSeconds, seconds > 0 { parts.append("包含短间隔速度插值") }
@@ -1148,7 +1151,7 @@ struct WorkoutPaceZoneCard: View {
 
   private var unavailableText: String {
     switch zones.paceZoneStatus {
-    case "personal_evidence_insufficient": return "个人区间依据不足，暂不划分"
+    case "personal_evidence_insufficient": return fiveZone ? "阈值依据不足，暂无个人配速区间" : "个人区间依据不足，暂不划分"
     case "model_version_unsupported": return "当前服务模型不支持个人区间"
     case "zone_anchor_conflict": return "个人跑力配速区间依据互相矛盾，暂不划分"
     case "input_unavailable": return "速度分析输入暂不可用，请刷新详情后重试"
@@ -1187,14 +1190,27 @@ struct WorkoutStatLine: View {
 
 private struct WorkoutPaceAnalysisCard: View {
   let analysis: WorkoutPaceAnalysis
+  var stale = false
   var body: some View {
+    let selection = analysis.selection
     VStack(alignment: .leading, spacing: 8) {
-      if analysis.reference?.source == "post_run_estimate" {
-        Text("根据本次及此前记录估计，仅供本次复盘").font(.caption)
-      } else if analysis.reference != nil {
-        Text("按训练前个人跑力划分").font(.caption)
+      if stale {
+        Text("刷新失败，显示上次结果").font(.caption2).foregroundStyle(RAIColors.secondary)
+          .accessibilityIdentifier("workout.zones.pace.stale")
       }
-      WorkoutPaceZoneCard(zones: analysis.personal)
+      if let note = selection.referenceNote {
+        Text(note).font(.caption)
+      }
+      switch selection {
+      case .fiveZone(let summary, _):
+        WorkoutPaceZoneCard(zones: summary, fiveZone: true)
+      case .sixZone(let summary, _):
+        WorkoutPaceZoneCard(zones: summary)
+      case .unsupportedVersion:
+        Text("这一版配速复盘暂不支持，请更新 App 后查看")
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
+          .accessibilityIdentifier("workout.zones.pace")
+      }
     }
   }
 }

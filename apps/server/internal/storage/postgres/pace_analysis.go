@@ -3,6 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,11 +19,20 @@ import (
 	wf "rai/server/internal/workoutfeatures"
 )
 
+var paceStateBuilds atomic.Int64
+
+// PaceStateBuildCount returns the process-wide count of running-fitness state
+// evaluations performed during pace analysis, for single-cutoff-fit assertions.
+func PaceStateBuildCount() int64 { return paceStateBuilds.Load() }
+
 // paceRelease is the model stack a pace review replays.
-type paceRelease struct{ stack, tz, manifest string }
+type paceRelease struct {
+	stack, tz, manifest string
+	fiveZone            bool
+}
 
 // paceInputs are stack inputs a day release has already loaded. The workouts
-// must cover [end-90 local days, end] like the live query.
+// must cover [start-90 local days, end] like the live query.
 type paceInputs struct {
 	inputs   []stackInput
 	workouts []stackWorkout
@@ -36,7 +48,7 @@ func loadPaceAnalysis(ctx context.Context, tx pgx.Tx, p syncing.Principal, id st
 	var rel *paceRelease
 	act, relErr := activeFitnessRelease(ctx, tx, p.DatasetID)
 	if relErr == nil {
-		rel = &paceRelease{stack: act.stack, tz: act.tz, manifest: act.manifest}
+		rel = &paceRelease{stack: act.stack, tz: act.tz, manifest: act.manifest, fiveZone: act.release.SupportsFiveZonePace()}
 	}
 	a, err := computePaceAnalysis(ctx, tx, p.DatasetID, id, d.Start, d.End, generation, time.Now().UTC(), rel, relErr, nil)
 	if err != nil {
@@ -46,13 +58,49 @@ func loadPaceAnalysis(ctx context.Context, tx pgx.Tx, p syncing.Principal, id st
 	return nil
 }
 
+type fiveZoneCutoffFailure struct {
+	status  string
+	reasons []string
+}
+
+func primaryFiveZoneFailureStatus(pre, post string) string {
+	for _, want := range []string{rf.FiveZoneStatusZoneAnchorConflict, rf.FiveZoneStatusProfileExpired, rf.FiveZoneStatusEvidenceInsufficient} {
+		if pre == want || post == want {
+			return want
+		}
+	}
+	return rf.FiveZoneStatusEvidenceInsufficient
+}
+
+func combineFiveZoneFailureCodes(pre, post []string) []string {
+	var out []string
+	for _, r := range pre {
+		if r != "" {
+			code := "pre_run:" + r
+			if !slices.Contains(out, code) {
+				out = append(out, code)
+			}
+		}
+	}
+	for _, r := range post {
+		if r != "" {
+			code := "post_run:" + r
+			if !slices.Contains(out, code) {
+				out = append(out, code)
+			}
+		}
+	}
+	return out
+}
+
 // computePaceAnalysis replays the running-fitness state at the Workout start
-// (pre-run) and, when that has no bands, at its end (post-run estimate).
-// Errors of this Workout's own inputs become explicit statuses; only storage
-// errors are returned. relErr is the outcome of resolving rel.
+// (pre-run) and, when a review still needs a reference, at its end (post-run
+// estimate). Six-zone and five-zone share one pause/speed signal build and at
+// most one running-fitness state build per actually needed cutoff.
 func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, start, end time.Time, generation int64, captured time.Time,
 	rel *paceRelease, relErr error, pre *paceInputs) (*workoutdetail.PaceAnalysis, error) {
 	a := workoutdetail.NewPaceAnalysis()
+	enableFive := rel != nil && rel.fiveZone
 	fail := func(err error) (*workoutdetail.PaceAnalysis, error) {
 		var f *analysis.Failure
 		if !errors.As(err, &f) {
@@ -63,6 +111,21 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 		}
 		a.Personal.PaceZoneStatus = "input_unavailable"
 		a.Personal.ExplanationCodes = append(a.Personal.ExplanationCodes, f.Code)
+		if enableFive {
+			fs := workoutdetail.NewZoneSummary()
+			workoutdetail.AttachPaceZones(fs, workoutdetail.PaceZoneResult{
+				PolicyVersion: workoutdetail.PaceZonePolicyV4,
+				Status:        "input_unavailable",
+				Bands:         []workoutdetail.PaceZoneBand{},
+				Exposure:      []workoutdetail.ZoneExposure{},
+				Codes:         []string{f.Code},
+			})
+			a.FiveZoneReview = &workoutdetail.FiveZoneReview{
+				PolicyVersion: workoutdetail.PaceZonePolicyV4,
+				Summary:       fs,
+				Reference:     nil,
+			}
+		}
 		return a, nil
 	}
 	var raw *wf.RawWorkoutSnapshot
@@ -76,7 +139,9 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	if err != nil {
 		return fail(err)
 	}
-	a.Absolute = workoutdetail.BuildAbsolutePace(*raw)
+	// Shared pause parse and speed support signal for absolute, six-zone and five-zone.
+	ps := workoutdetail.BuildPaceSignal(*raw)
+	a.Absolute = workoutdetail.BuildAbsolutePaceFromSignal(ps)
 	if a.Absolute.PaceZoneStatus == "available" {
 		a.DefaultView = "absolute"
 	}
@@ -91,7 +156,7 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	if err != nil {
 		return nil, err
 	}
-	from := end.In(loc).AddDate(0, 0, -90)
+	from := start.In(loc).AddDate(0, 0, -90)
 	var inputs []stackInput
 	var workouts []stackWorkout
 	var resting *rc.Input
@@ -111,18 +176,45 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 		if inputs, err = inputsForWorkouts(ctx, tx, dataset, captured, from, end, workouts); err != nil {
 			return fail(err)
 		}
-		if resting, err = stackRestingHRFacts(ctx, tx, dataset, end.In(loc).AddDate(0, 0, -120), end, captured); err != nil {
+		if resting, err = stackRestingHRFacts(ctx, tx, dataset, start.In(loc).AddDate(0, 0, -120), end, captured); err != nil {
 			return fail(err)
 		}
 	}
+
+	needSix := true
+	needFive := enableFive
+	if needFive && ps.TimingAmbiguous {
+		fs := workoutdetail.NewZoneSummary()
+		workoutdetail.AttachPaceZones(fs, workoutdetail.PaceZoneResult{
+			PolicyVersion: workoutdetail.PaceZonePolicyV4,
+			Status:        "timing_unavailable",
+			Bands:         []workoutdetail.PaceZoneBand{},
+			Exposure:      []workoutdetail.ZoneExposure{},
+			Codes:         []string{"active_time_uncertain"},
+		})
+		a.FiveZoneReview = &workoutdetail.FiveZoneReview{
+			PolicyVersion: workoutdetail.PaceZonePolicyV4,
+			Summary:       fs,
+			Reference:     nil,
+		}
+		needFive = false
+	}
+
+	var preFiveFail, postFiveFail fiveZoneCutoffFailure
+	targetLower := strings.ToLower(id)
+	efforts := stackEfforts(inputs, captured)
+
 	for _, post := range []bool{false, true} {
+		if !needSix && !needFive {
+			break
+		}
 		cutoff := start
 		if post {
 			cutoff = end
 		}
 		selected := []stackWorkout{}
 		for _, w := range workouts {
-			if w.end > cutoff.UnixMicro() || !post && (w.id == id || w.end == cutoff.UnixMicro()) {
+			if w.end > cutoff.UnixMicro() || !post && (strings.ToLower(w.id) == targetLower || w.end == cutoff.UnixMicro()) {
 				continue
 			}
 			selected = append(selected, w)
@@ -137,24 +229,99 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 			r := stackWorkoutLoad(w, inputs, captured, resting, loc, rel.stack, 0, ambiguous[w.id])
 			pending = append(pending, stackPendingLoad{w, r})
 		}
-		state := stackRunFitness(dataset, 0, cutoff.In(loc), cutoff, pending, stackEfforts(inputs, captured), source, ambiguous)
-		profile := &workoutdetail.PaceZoneProfile{Date: state.LatestEvidenceDay, Zones: state.Zones}
-		result := workoutdetail.BuildSupportedPaceZones(*raw, profile)
-		result.PolicyVersion = "pace-zones/3"
-		if len(result.Bands) == 0 {
-			continue
+		paceStateBuilds.Add(1)
+		cutoffLocal := cutoff.In(loc)
+		evalDay := cutoffLocal.Format(time.DateOnly)
+		state, contributors := stackRunFitnessWithContributors(dataset, 0, cutoffLocal, cutoff, pending, efforts, source, ambiguous)
+
+		if needSix {
+			profile := &workoutdetail.PaceZoneProfile{Date: state.LatestEvidenceDay, Zones: state.Zones}
+			result := workoutdetail.BuildSupportedPaceZonesFromSignal(ps, profile)
+			result.PolicyVersion = "pace-zones/3"
+			if len(result.Bands) > 0 {
+				sourceName := "pre_run"
+				if post {
+					sourceName = "post_run_estimate"
+				}
+				a.Reference = &workoutdetail.PaceReference{
+					View: "revised", Freshness: state.Freshness, ManifestSHA256: rel.manifest, PolicyHash: rf.ConfigHash(),
+					Source: sourceName, EvidenceCutoffAtUs: cutoff.UnixMicro(), LatestEvidenceAtUs: state.EvidenceAt,
+					IncludesTargetWorkout: post, InputHash: state.InputHash, ProfileID: rf.Hash(state),
+					StackID: rel.stack, Purpose: "workout_review",
+				}
+				workoutdetail.AttachPaceZones(a.Personal, result)
+				if result.Status == "available" {
+					a.DefaultView = "personal"
+				}
+				needSix = false
+			}
 		}
-		sourceName := "pre_run"
-		if post {
-			sourceName = "post_run_estimate"
+
+		if needFive {
+			fiveProfile := rf.DeriveFiveZoneProfile(state, evalDay)
+			if fiveProfile.Status == rf.FiveZoneStatusAvailable {
+				result := workoutdetail.BuildFiveZonePaceFromSignal(ps, fiveProfile, state.LatestEvidenceDay)
+				if len(result.Bands) == 5 {
+					sourceName := "pre_run"
+					includesTarget := false
+					if post {
+						sourceName = "post_run_estimate"
+						includesTarget = contributors[targetLower]
+					}
+					ref := &workoutdetail.PaceReference{
+						View: "revised", Freshness: fiveProfile.Freshness, ManifestSHA256: rel.manifest,
+						PolicyHash: rf.FiveZonePolicyHash(), Source: sourceName, EvidenceCutoffAtUs: cutoff.UnixMicro(),
+						LatestEvidenceAtUs: state.EvidenceAt, IncludesTargetWorkout: includesTarget,
+						InputHash: state.InputHash, ProfileID: rf.Hash(fiveProfile),
+						StackID: rel.stack, Purpose: "workout_review",
+					}
+					fs := workoutdetail.NewZoneSummary()
+					workoutdetail.AttachPaceZones(fs, result)
+					a.FiveZoneReview = &workoutdetail.FiveZoneReview{
+						PolicyVersion: workoutdetail.PaceZonePolicyV4,
+						Summary:       fs,
+						Reference:     ref,
+					}
+					needFive = false
+				} else {
+					f := fiveZoneCutoffFailure{status: result.Status, reasons: result.Codes}
+					if !post {
+						preFiveFail = f
+					} else {
+						postFiveFail = f
+					}
+				}
+			} else {
+				f := fiveZoneCutoffFailure{status: fiveProfile.Status, reasons: fiveProfile.ReasonCodes}
+				if !post {
+					preFiveFail = f
+				} else {
+					postFiveFail = f
+				}
+			}
 		}
-		a.Reference = &workoutdetail.PaceReference{View: "revised", Freshness: state.Freshness, ManifestSHA256: rel.manifest, PolicyHash: rf.ConfigHash(), Source: sourceName, EvidenceCutoffAtUs: cutoff.UnixMicro(), LatestEvidenceAtUs: state.EvidenceAt, IncludesTargetWorkout: post, InputHash: state.InputHash, ProfileID: rf.Hash(state), StackID: rel.stack, Purpose: "workout_review"}
-		workoutdetail.AttachPaceZones(a.Personal, result)
-		if result.Status == "available" {
-			a.DefaultView = "personal"
-		}
-		return a, nil
 	}
-	a.Personal.PaceZoneStatus = "personal_evidence_insufficient"
+
+	if needSix {
+		a.Personal.PaceZoneStatus = "personal_evidence_insufficient"
+	}
+	if enableFive && needFive {
+		status := primaryFiveZoneFailureStatus(preFiveFail.status, postFiveFail.status)
+		codes := combineFiveZoneFailureCodes(preFiveFail.reasons, postFiveFail.reasons)
+		fs := workoutdetail.NewZoneSummary()
+		workoutdetail.AttachPaceZones(fs, workoutdetail.PaceZoneResult{
+			PolicyVersion:     workoutdetail.PaceZonePolicyV4,
+			Status:            status,
+			AnalyzableSeconds: ps.AnalyzableSeconds,
+			Bands:             []workoutdetail.PaceZoneBand{},
+			Exposure:          []workoutdetail.ZoneExposure{},
+			Codes:             codes,
+		})
+		a.FiveZoneReview = &workoutdetail.FiveZoneReview{
+			PolicyVersion: workoutdetail.PaceZonePolicyV4,
+			Summary:       fs,
+			Reference:     nil,
+		}
+	}
 	return a, nil
 }
