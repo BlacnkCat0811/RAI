@@ -26,6 +26,10 @@ const (
 	PaceReviewsSchema   = "rai.workout_pace_reviews/1"
 	PaceReviewAlgorithm = "rai.workout_pace_review"
 	PaceReviewVersion   = "v1"
+
+	PaceReviewsFamilyV2 = "model_pace_review_v2/workout_pace_reviews"
+	PaceReviewsSchemaV2 = "rai.workout_pace_reviews/2"
+	PaceReviewVersionV2 = "v2"
 )
 
 type PaceReviews struct {
@@ -34,17 +38,27 @@ type PaceReviews struct {
 	Generation    int64                    `json:"generation"`
 	Date          string                   `json:"date"`
 	StackID       string                   `json:"stackID"`
+	ManifestSHA   string                   `json:"manifestSHA256,omitempty"`
+	ConfigHash    string                   `json:"configHash,omitempty"`
 	Reviews       map[string]*PaceAnalysis `json:"reviews"`
+}
+
+// FiveZoneReview carries the pace-zones/4 review result and its own reference.
+type FiveZoneReview struct {
+	PolicyVersion string         `json:"policyVersion"`
+	Summary       *ZoneSummary   `json:"summary"`
+	Reference     *PaceReference `json:"reference"`
 }
 
 // PaceAnalysis is a read-only review projection, never a training prescription.
 type PaceAnalysis struct {
-	SchemaVersion string         `json:"schemaVersion"`
-	PolicyVersion string         `json:"policyVersion"`
-	DefaultView   string         `json:"defaultView"`
-	Reference     *PaceReference `json:"reference"`
-	Personal      *ZoneSummary   `json:"personal"`
-	Absolute      *ZoneSummary   `json:"absolute"`
+	SchemaVersion  string          `json:"schemaVersion"`
+	PolicyVersion  string          `json:"policyVersion"`
+	DefaultView    string          `json:"defaultView"`
+	Reference      *PaceReference  `json:"reference"`
+	Personal       *ZoneSummary    `json:"personal"`
+	Absolute       *ZoneSummary    `json:"absolute"`
+	FiveZoneReview *FiveZoneReview `json:"fiveZoneReview,omitempty"`
 }
 type PaceReference struct {
 	View                  string `json:"view"`
@@ -68,18 +82,21 @@ func NewPaceAnalysis() *PaceAnalysis {
 // BuildAbsolutePace uses the same supported signal as personal zones. Values
 // are descriptive seconds/km, never physiological zone labels.
 func BuildAbsolutePace(raw wf.RawWorkoutSnapshot) *ZoneSummary {
+	return BuildAbsolutePaceFromSignal(BuildPaceSignal(raw))
+}
+
+// BuildAbsolutePaceFromSignal builds the absolute pace bands from a shared
+// pause parse and speed support signal, preserving absolute boundary equality.
+func BuildAbsolutePaceFromSignal(ps PaceSignal) *ZoneSummary {
 	z := NewZoneSummary()
 	r := PaceZoneResult{PolicyVersion: "absolute-pace-support/1", Status: PaceZonesSpeedUnavailable, SpeedEvaluated: true, Bands: []PaceZoneBand{}, Exposure: []ZoneExposure{}}
-	pause := wf.BuildPause(raw)
-	if pause.Timing.State == wf.Ambiguous {
+	if ps.TimingAmbiguous {
 		r.Status = "timing_unavailable"
 		AttachPaceZones(z, r)
 		return z
 	}
-	for _, iv := range pause.Active {
-		r.AnalyzableSeconds += float64(iv.End-iv.Start) / 1e6
-	}
-	signal := wf.BuildSignal(raw, pause, wf.Speed)
+	r.AnalyzableSeconds = ps.AnalyzableSeconds
+	signal := ps.Signal
 	for _, reason := range signal.Summary.Reasons {
 		r.Codes = appendOnce(r.Codes, string(reason))
 	}

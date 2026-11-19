@@ -165,10 +165,20 @@ func Current() Manifest {
 	// family; the pace is the running-fitness vT, never a second curve.
 	m.LactateThreshold = &Component{Name: "lactate_threshold", ModelID: lt.Algorithm, Version: lt.Version, Schema: lt.Schema, JobKind: StackJobKind, ArtifactKey: lt.ArtifactKey,
 		ConfigHash: lt.ConfigHash(), SourcePolicy: "recorded-running;running-fitness-vt-anchor;same-source-as-fitness;hr-reference-diagnostic-only;effort-main-segment/v1", ConsumerSchema: lt.Schema}
-	// The day release precomputes the read-time pace review (pace-zones/3) of
-	// each Workout starting that day; the review itself is unchanged.
-	m.PaceReview = &Component{Name: "workout_pace_review", ModelID: "rai.workout_pace_review", Version: "v1", Schema: "rai.workout_pace_reviews/1", JobKind: StackJobKind, ArtifactKey: "workout_pace_reviews",
-		ConfigHash: digest("pace-zones/3;pre-run-then-post-run-estimate;window90;start-day-release;" + rf.ConfigHash()), SourcePolicy: "recorded-running;running-fitness-replay-at-event;absolute-supported-signal/v1", ConsumerSchema: "rai.workout_pace_analysis/1"}
+	// The day release precomputes the read-time pace review (pace-zones/3 +
+	// pace-zones/4) of each Workout starting that day; the manifest pins both
+	// five-zone review and training-pace/1 policy versions and hashes.
+	m.PaceReview = &Component{
+		Name:           "workout_pace_review",
+		ModelID:        "rai.workout_pace_review",
+		Version:        "v2",
+		Schema:         "rai.workout_pace_reviews/2",
+		JobKind:        StackJobKind,
+		ArtifactKey:    "workout_pace_reviews",
+		ConfigHash:     digest("pace-zones/3;" + rf.FiveZonePolicyVersion + ":" + rf.FiveZonePolicyHash() + ";" + rf.TrainingPacePolicyVersion + ":" + rf.TrainingPacePolicyHash() + ";pre-run-then-post-run-estimate;window90;start-day-release;" + rf.ConfigHash()),
+		SourcePolicy:   "recorded-running;running-fitness-replay-at-event;absolute-supported-signal;five-zone-vt-review/v2",
+		ConsumerSchema: "rai.workout_pace_analysis/1",
+	}
 	// RAI VO2 revised view: evidence known to the computation snapshot counts
 	// on its event day; critical speed and the durability/efficiency trends
 	// window by event time, not upload time.

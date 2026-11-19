@@ -34,6 +34,10 @@ type RunningFitnessValue struct {
 	Stability           rf.Stability     `json:"stability"`
 	Observations        []rf.SingleBrief `json:"singleRuns"`
 	ReasonCodes         []string         `json:"reasonCodes"`
+	// PaceProfile is the five-zone pace review profile (pace-zones/4) derived
+	// from the same verified running-fitness State on stacks enabling v2 pace
+	// review. Absent on previous stacks.
+	PaceProfile *rf.PaceProfile `json:"paceProfile,omitempty"`
 	// LactateThreshold is the same-generation lactate threshold v1 release
 	// (rai.lactate_threshold/1). Absent for releases without the component.
 	LactateThreshold *LactateThresholdValue `json:"lactateThreshold,omitempty"`

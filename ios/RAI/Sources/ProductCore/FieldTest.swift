@@ -311,7 +311,7 @@ public enum FieldTestText {
   }
   public static func intro(_ id: String) -> String {
     id == FieldTestProtocol.speed6
-      ? "热身后全力、均匀地跑 6 分钟。以最快的连续 6 分钟计速度能力（v6），校准 Z5 区间与 5K 预测。建议每 8–12 周做一次，恢复良好时进行。"
+      ? "热身后全力、均匀地跑 6 分钟。以最快的连续 6 分钟计速度能力（v6），作为间歇配速目标与 5K 预测的直接依据。建议每 8–12 周做一次，恢复良好时进行。"
       : "热身后全力、均匀地跑满 30 分钟。主段校准阈值配速，后 20 分钟的平均心率作为阈值心率的现场估计。建议每 6–8 周做一次，恢复良好时进行。"
   }
   public static func minutes(_ seconds: Double) -> String { "\(Int((seconds / 60).rounded())) 分钟" }

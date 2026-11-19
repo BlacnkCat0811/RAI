@@ -1469,6 +1469,7 @@ func (s *Store) WorkoutPaceAnalysis(ctx context.Context, p syncing.Principal, id
 	}
 	analysis.Mark(ctx, "published_review")
 	if ok {
+		analysis.Mark(ctx, "pace_hit")
 		return workoutdetail.PaceAnalysisResponse{WorkoutID: id, PaceAnalysis: review}, tx.Commit(ctx)
 	}
 	// Not precomputed yet (its day is being recomputed, is outside the
@@ -1481,12 +1482,15 @@ func (s *Store) WorkoutPaceAnalysis(ctx context.Context, p syncing.Principal, id
 }
 
 // publishedPaceReview reads the review the active stack's clean release of
-// the Workout's start day precomputed. ok=false means there is none to serve.
+// the Workout's start day precomputed, selecting family/schema/version from
+// the release's PaceReview component and validating its signing identity and
+// content hash. ok=false means there is none to serve safely (replay instead).
 //
 // While the day is recomputed after a later change, the last clean review is
-// still served when every change since that publication happened after the
-// Workout ended (stale_from, trusted only when stale_mark matches the
-// generation): the review reads only evidence up to the Workout's end.
+// still served when every change since that publication happened strictly
+// after the Workout ended (stale_from > end, trusted only when stale_mark
+// matches the generation): the review reads only evidence up to the Workout's
+// end.
 func publishedPaceReview(ctx context.Context, tx pgx.Tx, dataset, id string, start, end time.Time) (*workoutdetail.PaceAnalysis, bool, error) {
 	act, err := activeFitnessRelease(ctx, tx, dataset)
 	if errors.Is(err, am.ErrNotActivated) || errors.Is(err, am.ErrUnsupportedRelease) {
@@ -1495,22 +1499,37 @@ func publishedPaceReview(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	if err != nil {
 		return nil, false, err
 	}
+	comp := act.release.Manifest.PaceReview
+	if comp == nil {
+		return nil, false, nil
+	}
 	loc, err := time.LoadLocation(act.tz)
 	if err != nil {
 		return nil, false, nil
 	}
 	day := start.In(loc).Format(time.DateOnly)
+	// Cross-midnight runs end after their start day's release cutoff and must
+	// replay with each cutoff evaluated on its own local day.
+	if end.In(loc).Format(time.DateOnly) != day {
+		return nil, false, nil
+	}
+	family := workoutdetail.PaceReviewsFamily
+	isV2 := comp.Version == workoutdetail.PaceReviewVersionV2
+	if isV2 {
+		family = workoutdetail.PaceReviewsFamilyV2
+	}
 	var payload []byte
+	var contentHash, schema, algorithm, version, runManifest string
 	var generation int64
 	err = tx.QueryRow(ctx, `WITH s AS MATERIALIZED (
- SELECT r.id AS run,r.target_generation
+ SELECT r.id AS run,r.target_generation,r.algorithm_name,r.algorithm_version,COALESCE(r.lineage->>'manifestSHA256','') AS manifest
  FROM analysis_publications p
  JOIN analysis_runs r ON r.dataset_id=p.dataset_id AND r.id=p.published_run_id AND r.scope_key=p.scope_key AND r.target_generation=p.generation AND r.status='SUCCEEDED'
  JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.clean_generation=p.generation
   AND (d.generation=p.generation OR d.stale_mark=d.generation AND d.stale_from>$6)
  WHERE p.dataset_id=$1 AND p.scope_key=$2 AND p.day=$3::date AND p.metric_family=$5)
-SELECT a.payload,s.target_generation FROM s `+publishedArtifactLateral("s.run", "$4"),
-		dataset, modelmanifest.DayScope(act.stack, day), day, workoutdetail.PaceReviewsArtifactKey, workoutdetail.PaceReviewsFamily, end).Scan(&payload, &generation)
+SELECT a.payload,encode(a.content_sha256,'hex'),a.schema_version,s.target_generation,s.algorithm_name,s.algorithm_version,s.manifest FROM s `+publishedArtifactLateral("s.run", "$4"),
+		dataset, modelmanifest.DayScope(act.stack, day), day, comp.ArtifactKey, family, end).Scan(&payload, &contentHash, &schema, &generation, &algorithm, &version, &runManifest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -1518,13 +1537,26 @@ SELECT a.payload,s.target_generation FROM s `+publishedArtifactLateral("s.run", 
 		return nil, false, err
 	}
 	var r workoutdetail.PaceReviews
-	if json.Unmarshal(payload, &r) != nil || r.SchemaVersion != workoutdetail.PaceReviewsSchema || r.DatasetID != dataset ||
-		r.Date != day || r.StackID != act.stack || r.Generation != generation {
+	if schema != comp.Schema || algorithm != comp.ModelID || version != comp.Version || runManifest != act.manifest ||
+		json.Unmarshal(payload, &r) != nil || r.SchemaVersion != comp.Schema || r.DatasetID != dataset ||
+		r.Date != day || r.StackID != act.stack || r.Generation != generation || tl.Hash(r) != contentHash {
+		return nil, false, syncing.Fail(500, "workout_pace_review_invalid")
+	}
+	if isV2 && (r.ManifestSHA != act.manifest || r.ConfigHash != comp.ConfigHash) {
 		return nil, false, syncing.Fail(500, "workout_pace_review_invalid")
 	}
 	review := r.Reviews[strings.ToLower(id)]
 	if review == nil {
 		return nil, false, nil
+	}
+	if isV2 {
+		if review.FiveZoneReview == nil || review.FiveZoneReview.Summary == nil ||
+			review.FiveZoneReview.PolicyVersion != workoutdetail.PaceZonePolicyV4 ||
+			review.FiveZoneReview.Summary.PaceZonePolicyVersion != workoutdetail.PaceZonePolicyV4 {
+			return nil, false, syncing.Fail(500, "workout_pace_review_invalid")
+		}
+	} else if review.FiveZoneReview != nil {
+		return nil, false, syncing.Fail(500, "workout_pace_review_invalid")
 	}
 	return review, true, nil
 }

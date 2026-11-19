@@ -464,7 +464,15 @@ struct SessionDetail: View {
             Text("目标心率 \(ProductFormat.decimal(hr)) 次/分").foregroundStyle(RAIColors.primary)
           }
           if let pace = current.raw.number("paceSPerKM") {
-            Text("目标配速 \(ProductFormat.duration(pace))/公里").foregroundStyle(RAIColors.primary)
+            let label = current.focus.isEmpty ? "目标配速" : AdaptivePlanText.paceLabel(
+              focus: current.focus, steps: current.raw["steps"].list.map { $0.string("kind") },
+              modifiedByUser: current.raw["modifiedByUser"].flag)
+            Text("\(label) \(ProductFormat.duration(pace))/公里").foregroundStyle(RAIColors.primary)
+              .accessibilityIdentifier("session.pace")
+          } else if let fallback = AdaptivePlanText.paceFallback(
+            reasons: current.raw["reasonCodes"].list.compactMap(\.text), hasHeartRate: current.raw.number("targetHR") != nil) {
+            Text(fallback).font(.subheadline).foregroundStyle(RAIColors.secondary)
+              .accessibilityIdentifier("session.pace.fallback")
           }
           ForEach(Array(current.raw["steps"].list.enumerated()), id: \.offset) { _, step in
             HStack(alignment: .firstTextBaseline) {
@@ -487,7 +495,8 @@ struct SessionDetail: View {
           if !current.raw.string("notes").isEmpty {
             Text(current.raw.string("notes")).foregroundStyle(RAIColors.primary)
           }
-          let reasons = current.raw["reasonCodes"].list.compactMap(\.text).map(reasonText).filter { !$0.isEmpty }
+          let reasons = current.raw["reasonCodes"].list.compactMap(\.text)
+            .filter { !AdaptivePlanText.paceFallbackCodes.contains($0) }.map(reasonText).filter { !$0.isEmpty }
           if !reasons.isEmpty {
             Divider().overlay(RAIColors.divider)
             Text("为什么这样安排").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.secondary)

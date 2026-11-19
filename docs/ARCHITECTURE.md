@@ -239,6 +239,18 @@ RAI VO2、外部 VO2、生理恢复 v4、训练准备度 v4、课次恢复 v1、
   - **六区间**：B0–B2 为 `A×(r/0.70)` 在 0.40/0.55/0.70，B3/B4 为 0.95/1.03×vT，B5 为 3 分钟等效速度，B6 为 v90s；
     B3≤B2 时 Z3 返回 `zone_anchor_conflict` 留空；Z5 三级（直接证据+已识别形状 supported、直接证据+先验 estimated 取慢端、
     由 vT 先验推出 prior_based 不排课）；Z6 需直接冲刺证据且不用于自动排课。比赛配速参考取各距离预测，只有 direct/calibrated 可排课。
+  - **五区复盘 `pace-zones/4`（`pace_zones_v4.go`）**：纯函数从已验跑力 `State` 与同一时区评价日派生，只读 vT、状态、有效期与阈值证据；
+    切点 0.76／0.88／0.95／1.03 vT，速度域左闭右开，首尾开放。判断顺序：曲线冲突 → 已知参考过期（日常查 `DailyValidUntil`、
+    `race_only` 查 `RaceValidUntil`，含截止日，缺失或不可解析日期不视为永久有效，空历史报缺依据）→ vT 数值与证据资格
+    （supported；`hrr_prior` 估计；比赛支持的 `race_only` 估计）。v6、v90s、旧六区的 `zone_anchor_conflict` 不参与。
+    `workoutdetail` 的 N 区分类器按版本读取内边界；五区、旧六区与绝对档共用一次暂停解析与速度信号（`BuildPaceSignal`），
+    每个实际需要的截点只构建一次跑力状态（`CalculateStateWithThresholdContributors` 同时给出实际贡献阈值证据的训练）。
+    日栈 `workout_pace_review` v2 产物（`rai.workout_pace_reviews/2`，family `model_pace_review_v2/workout_pace_reviews`）
+    同时含六区与五区结果，并记录 manifest 与组件配置哈希；读路径按 active release 的组件版本选择 family／schema 并校验。
+    `runningFitness.value.paceProfile` 由产品读取时对同一发布派生。
+  - **课型配速 `training-pace/1`（`training_pace.go`）**：独立策略与哈希，从生成日及以前 42 个本地日内最近干净跑力发布在生成日重评，
+    输出 easy／long／tempo／threshold／vo2max_180s／vo2max_240s 候选；训练适配器把策略、哈希与来源发布身份冻结进 `Context`，
+    `v4_library.targetsV4` 在课型与步骤定稿后按策略应用（`training_plan/v4.3`）。无策略的旧上下文仍按六区中点回放。
   - **发布**：单次结果、长期状态、四维、预测、区间写在同一 `running_fitness` 产物，与当天其他产物同一 generation。参数、窗口均为
     待验证的 RAI v1 设计参数，未经人体数据校准。
   - **离线参数回测（`internal/runfitness/backtest`）**：纯 Go 研究工具，不被 API／Worker／存储导入（依赖边界检查强制），

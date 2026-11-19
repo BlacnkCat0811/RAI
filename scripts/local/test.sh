@@ -6,7 +6,7 @@ umask 077
 
 usage() {
   cat <<'USAGE'
-usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|simulator|training-ui|simupload|e2e|perf] [test arguments]
+usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|simulator|training-ui|simupload|e2e|perf|modelperf] [test arguments]
   quick        cached Go unit tests, vet and dependency boundaries (default)
   gate         cached Go race, vet and boundaries plus isolated PG admin migration tests
   unit         Go unit tests; accepts -run and package arguments
@@ -19,6 +19,7 @@ usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|si
                local Go API + isolated PG18. Starts and stops that stack itself;
                add --drop to remove the database and credential afterwards.
   e2e          Simulator -> local Go HTTP -> disposable local PG18 (R3 v2)
+  modelperf    realistic model-stack/read timings (TestModelPerfRealistic), no -race
   perf         synthetic 1/10/100/500-Workout local HTTP/PG throughput
   syncperf     R0 optimized (no -race) build, real loopback TCP HTTP -> production
                handler -> isolated PG18 with default budgets and durability.
@@ -184,6 +185,14 @@ case "$rai_profile" in
     rai_syncperf_status=$?
     rai_syncperf_machine after
     exit "$rai_syncperf_status"
+    ;;
+  modelperf)
+    # Timing run of TestModelPerfRealistic. Never under -race: the detector
+    # slows a day's in-transaction computation past the pool's 5s
+    # idle_in_transaction_session_timeout and the release is cut off.
+    rai_require_toolchain
+    "$rai_root/scripts/test-postgres.sh" go test -count=1 -tags=integration,modelperf -timeout=40m \
+      -run '^TestModelPerfRealistic$' -v "$@" ./integration
     ;;
   perf)
     rai_require_toolchain

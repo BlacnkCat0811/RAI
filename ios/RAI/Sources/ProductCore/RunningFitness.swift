@@ -142,6 +142,77 @@ public struct RunningFitnessValue: Codable, Equatable, Sendable {
   /// Same-generation lactate threshold v1 (rai.lactate_threshold/1); absent
   /// for older releases.
   public var lactateThreshold: LactateThresholdValue?
+  /// Five-zone pace profile (pace-zones/4); absent on older stacks, where the
+  /// legacy six zones remain the only reference.
+  public var paceProfile: FitnessPaceProfile?
+}
+
+/// runningFitness.value.paceProfile (pace-zones/4). Bounds are seconds/km;
+/// a nil bound is an open end (Z1 slow end, Z5 fast end).
+public struct FitnessPaceProfile: Codable, Equatable, Sendable {
+  public static let supportedPolicy = "pace-zones/4"
+  public var policyVersion: String
+  public var status: String
+  public var validUntil: String?
+  public var reasonCodes: [String]
+  public var zones: [FitnessPaceProfileZone]
+
+  public init(policyVersion: String, status: String, validUntil: String?, reasonCodes: [String], zones: [FitnessPaceProfileZone]) {
+    self.policyVersion = policyVersion
+    self.status = status
+    self.validUntil = validUntil
+    self.reasonCodes = reasonCodes
+    self.zones = zones
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    policyVersion = (try? c.decode(String.self, forKey: .policyVersion)) ?? ""
+    status = (try? c.decode(String.self, forKey: .status)) ?? ""
+    validUntil = try? c.decodeIfPresent(String.self, forKey: .validUntil)
+    reasonCodes = (try? c.decodeIfPresent([String].self, forKey: .reasonCodes)) ?? []
+    zones = (try? c.decodeIfPresent([FitnessPaceProfileZone].self, forKey: .zones)) ?? []
+  }
+
+  public var isSupported: Bool { policyVersion == Self.supportedPolicy }
+  public var isAvailable: Bool { isSupported && status == "available" && zones.count == 5 }
+  public var isEstimated: Bool { isAvailable && zones.contains { $0.support != "supported" } }
+}
+
+public struct FitnessPaceProfileZone: Codable, Equatable, Sendable, Identifiable {
+  public var id: String { zone }
+  public var zone: String, label: String
+  public var fastPaceSecondsPerKm: Double?, slowPaceSecondsPerKm: Double?
+  public var support: String
+
+  public init(zone: String, label: String, fastPaceSecondsPerKm: Double?, slowPaceSecondsPerKm: Double?, support: String) {
+    self.zone = zone
+    self.label = label
+    self.fastPaceSecondsPerKm = fastPaceSecondsPerKm
+    self.slowPaceSecondsPerKm = slowPaceSecondsPerKm
+    self.support = support
+  }
+}
+
+public enum FitnessPaceProfileText {
+  /// "4′28″–4′50″ /km", "慢于 5′36″ /km" or "4′08″ 或更快 /km".
+  public static func range(_ z: FitnessPaceProfileZone) -> String {
+    switch (z.fastPaceSecondsPerKm, z.slowPaceSecondsPerKm) {
+    case let (fast?, slow?): return RunningFitnessText.pace(fast) + "–" + RunningFitnessText.pace(slow) + " /km"
+    case let (fast?, nil): return "慢于 " + RunningFitnessText.pace(fast) + " /km"
+    case let (nil, slow?): return RunningFitnessText.pace(slow) + " 或更快 /km"
+    default: return "--"
+    }
+  }
+  public static func status(_ p: FitnessPaceProfile) -> String {
+    guard p.isSupported else { return "这一版配速区间暂不支持，请更新 App" }
+    switch p.status {
+    case "available": return p.isEstimated ? "估计" : "按阈值速度划分"
+    case "zone_anchor_conflict": return "跑力曲线依据互相矛盾，暂无个人配速区间"
+    case "profile_expired": return "跑力参考已过期，完成新的跑步后更新"
+    default: return "阈值依据不足，暂无个人配速区间"
+    }
+  }
 }
 public typealias RunningFitnessMetric = AthleteMetric<RunningFitnessValue>
 

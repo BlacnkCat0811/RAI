@@ -789,13 +789,16 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 		}
 	}
 	artifacts = append(artifacts, stackArtifact{key: workoutCacheKey, value: workoutCaches{vo2: vo2Rows, effect: effectRows, copies: copies}})
-	reviews, err := stackPaceReviews(ctx, tx, l.DatasetID, stack, date, generation, captured, inputs, workouts, restingHR)
+	reviews, err := stackPaceReviews(ctx, tx, l.DatasetID, stack, date, at, generation, captured, inputs, workouts, restingHR)
 	if err != nil {
 		return nil, err
 	}
 	analysis.Mark(ctx, "pace_reviews")
-	artifacts = append(artifacts, stackArtifact{key: workoutdetail.PaceReviewsArtifactKey, family: workoutdetail.PaceReviewsFamily, schema: workoutdetail.PaceReviewsSchema,
-		algorithm: workoutdetail.PaceReviewAlgorithm, version: workoutdetail.PaceReviewVersion, value: reviews, inputHash: featureHash(reviews)})
+	paceComp := modelmanifest.Current().PaceReview
+	artifacts = append(artifacts, stackArtifact{
+		key: paceComp.ArtifactKey, family: workoutdetail.PaceReviewsFamilyV2, schema: paceComp.Schema,
+		algorithm: paceComp.ModelID, version: paceComp.Version, value: reviews, inputHash: featureHash(reviews),
+	})
 	if date.Format(time.DateOnly) == captured.In(date.Location()).Format(time.DateOnly) {
 		for _, w := range workouts {
 			if w.failure != "" {
@@ -1160,20 +1163,24 @@ func previousLoadCheckpoint(ctx context.Context, tx pgx.Tx, dataset, stack, day 
 // The day scope is invalidated by every fact or input the review reads (each
 // invalidation runs from its own time to now), so a clean publication of
 // this day carries reviews of the current facts.
-func stackPaceReviews(ctx context.Context, tx pgx.Tx, dataset, stack string, date time.Time, generation int64, captured time.Time,
+func stackPaceReviews(ctx context.Context, tx pgx.Tx, dataset, stack string, date, at time.Time, generation int64, captured time.Time,
 	inputs []stackInput, workouts []stackWorkout, resting *rc.Input) (workoutdetail.PaceReviews, error) {
 	day := date.Format(time.DateOnly)
-	out := workoutdetail.PaceReviews{SchemaVersion: workoutdetail.PaceReviewsSchema, DatasetID: dataset, Generation: generation, Date: day, StackID: stack,
-		Reviews: map[string]*workoutdetail.PaceAnalysis{}}
+	paceComp := modelmanifest.Current().PaceReview
 	manifest, err := modelmanifest.CurrentHash()
 	if err != nil {
-		return out, err
+		return workoutdetail.PaceReviews{}, err
 	}
-	rel := &paceRelease{stack: stack, tz: date.Location().String(), manifest: manifest}
+	out := workoutdetail.PaceReviews{
+		SchemaVersion: paceComp.Schema, DatasetID: dataset, Generation: generation, Date: day, StackID: stack,
+		ManifestSHA: manifest, ConfigHash: paceComp.ConfigHash,
+		Reviews: map[string]*workoutdetail.PaceAnalysis{},
+	}
+	rel := &paceRelease{stack: stack, tz: date.Location().String(), manifest: manifest, fiveZone: true}
 	pre := &paceInputs{inputs: inputs, workouts: workouts, resting: resting}
 	for _, w := range workouts {
 		start := time.UnixMicro(w.start)
-		if start.In(date.Location()).Format(time.DateOnly) != day {
+		if start.In(date.Location()).Format(time.DateOnly) != day || w.end > at.UnixMicro() {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

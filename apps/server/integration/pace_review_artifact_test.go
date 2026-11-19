@@ -60,6 +60,20 @@ func TestPaceReviewPrecomputedByDayReleaseMatchesReplay(t *testing.T) {
 	if stored.Reviews[target].Reference == nil || stored.Reviews[target].Reference.Source != "pre_run" {
 		t.Fatalf("precomputed review lost its pre-run reference: %s", payload)
 	}
+	// The candidate stack publishes v2 reviews carrying the pace-zones/4
+	// five-zone review with its own reference, next to the six-zone review.
+	five := stored.Reviews[target].FiveZoneReview
+	if stored.SchemaVersion != workoutdetail.PaceReviewsSchemaV2 || stored.ManifestSHA != hash || five == nil ||
+		five.PolicyVersion != workoutdetail.PaceZonePolicyV4 || five.Summary == nil || five.Summary.PaceZonePolicyVersion != workoutdetail.PaceZonePolicyV4 {
+		t.Fatalf("v2 review must carry a pace-zones/4 summary: %s", payload)
+	}
+	if five.Reference != nil && (five.Reference.Source != "pre_run" || five.Reference.IncludesTargetWorkout) {
+		t.Fatalf("five-zone pre-run reference must exclude the target Workout: %s", payload)
+	}
+	if five.Summary.PaceZoneStatus == "available" && len(five.Summary.PaceZones) != 5 {
+		t.Fatalf("available five-zone review must hold exactly five bands: %s", payload)
+	}
+	t.Logf("five-zone status=%s codes=%v", five.Summary.PaceZoneStatus, five.Summary.ExplanationCodes)
 	served, err := f.s.WorkoutPaceAnalysis(ctx, f.p, target)
 	if err != nil {
 		t.Fatal(err)

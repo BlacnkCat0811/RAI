@@ -1326,7 +1326,7 @@ struct RunningFitnessDetailView: View {
   private func dimensions(_ value: RunningFitnessValue) -> some View {
     VStack(alignment: .leading, spacing: 18) {
       CardHeading(title: "能力分析", icon: "chart.bar.doc.horizontal")
-      Text("当前跑力下，四类能力对应的训练配速区间。")
+      Text(value.paceProfile != nil ? "当前跑力下，四类能力与个人配速五区的对应。" : "当前跑力下，四类能力对应的训练配速区间。")
         .font(.caption).foregroundStyle(RAIColors.secondary)
       ForEach(value.dimensions.ordered, id: \.key) { item in
         if item.key == "threshold", value.zones.zone(item.value.zone) == nil {
@@ -1334,12 +1334,12 @@ struct RunningFitnessDetailView: View {
             FieldTestCenterView(model: model)
           } label: {
             VStack(alignment: .leading, spacing: 8) {
-              FitnessAbilityRow(key: item.key, dimension: item.value, zone: nil)
+              FitnessAbilityRow(key: item.key, dimension: item.value, zone: nil, profile: value.paceProfile)
               Label("去测试", systemImage: "stopwatch").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
             }
           }.buttonStyle(.plain).accessibilityIdentifier("runningFitness.threshold.test")
         } else {
-          FitnessAbilityRow(key: item.key, dimension: item.value, zone: value.zones.zone(item.value.zone))
+          FitnessAbilityRow(key: item.key, dimension: item.value, zone: value.zones.zone(item.value.zone), profile: value.paceProfile)
         }
         if item.key != "sprint" { Divider().overlay(RAIColors.divider) }
       }
@@ -1374,10 +1374,31 @@ struct RunningFitnessDetailView: View {
       .accessibilityIdentifier("runningFitness.predictions")
   }
 
+  @ViewBuilder private func fiveZoneRows(_ profile: FitnessPaceProfile) -> some View {
+    Text(FitnessPaceProfileText.status(profile)).font(.caption2).foregroundStyle(RAIColors.secondary)
+      .accessibilityIdentifier("runningFitness.paceProfile.status")
+    if profile.isAvailable {
+      ForEach(profile.zones) { zone in
+        HStack(spacing: 10) {
+          Text(zone.zone).font(.caption.bold()).frame(width: 34, height: 26)
+            .background(RAIColors.statusNormalFill, in: Capsule())
+            .foregroundStyle(RAIColors.primary)
+          Text(FiveZoneText.name(zone: zone.zone, label: zone.label)).font(.subheadline.weight(.semibold))
+            .foregroundStyle(RAIColors.primary)
+          Spacer(minLength: 4)
+          Text(FitnessPaceProfileText.range(zone)).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
+        }
+      }
+      Text("用于跑后复盘；课表按课型另给目标" + (profile.validUntil.map { "，有效至 \($0)" } ?? ""))
+        .font(.caption2).foregroundStyle(RAIColors.secondary)
+    }
+  }
+
   private func zones(_ value: RunningFitnessValue) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      CardHeading(title: "训练配速", icon: "speedometer")
-      ForEach(value.zones.zones) { zone in
+      CardHeading(title: value.paceProfile != nil ? "个人配速区间" : "训练配速", icon: "speedometer")
+      if let profile = value.paceProfile { fiveZoneRows(profile) }
+      ForEach(value.paceProfile == nil ? value.zones.zones : []) { zone in
         let available = zone.slowPaceSecondsPerKm != nil
         HStack(spacing: 10) {
           Text(zone.name).font(.caption.bold()).frame(width: 34, height: 26)

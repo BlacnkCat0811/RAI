@@ -69,5 +69,6 @@
   "00068_training_feedback_evidence.sql": "930e92ce4ec4f3c6059b35782de895ab2a3ec9ac06db60aff75c37023801019c",
   "00069_first_hrmax_backfill_invalidation.sql": "85fc12f670454a87fb8945822a45906982b3c9838f336ba85a5a3826a5f87dde",
   "00070_daily_history_streams.sql": "d52c7c945bdefe3c35e456d06f608af8f55fb463516085141b772f27d1ea4104",
-  "00071_daily_raw_requests.sql": "ea18bf14bfc5073a3cdcd8120f192c21399edcc140c8c3fb51812ed589c0bd29"
+  "00071_daily_raw_requests.sql": "ea18bf14bfc5073a3cdcd8120f192c21399edcc140c8c3fb51812ed589c0bd29",
+  "00072_workout_pace_reviews_v2.sql": "0e6337f641819cb337cf8b84ab6388b073fb4f783c76e35b8766cd21ac02723e"
 }

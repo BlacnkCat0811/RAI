@@ -235,6 +235,14 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   （无模型信号）；已生成的计划保留生成时的适配器（含旧的 `schema2-v2`／`schema3-v1`）以便回放。
   生成器 `training_plan/v3`：轻松跑→Z2、长跑→Z2、恢复跑→Z1、节奏跑→Z4、间歇→Z5，取区间中点配速；区间不可排课时该课只给心率目标并在
   `reasons` 记 `pace_zone_unavailable_hr_only`，不回退到其他区间或旧公式。旧栈不再提供配速目标。负荷焦点在 v3 中只作事实描述
+  - 启用 `training-pace/1` 的栈（`workout_pace_review` v2）上新生成的 v4 计划不再取六区中点，冻结上下文写入 `paceTargetPolicy`、
+    `paceTargetPolicyHash` 与 `paceTargetSource`（跑力实际发布日、run ID、generation、栈、manifest、计划评价日、状态、新鲜度与原因），
+    即使零条配速信号也写入。来源是生成日及以前 42 个本地日内同栈最近一次干净发布，在生成日按日历重评新鲜度与直接证据窗口；
+    最近干净发布为冲突、缺证或过期时采用该结论，不再向前搜索。按课型给 `paceSPerKM`：恢复课不给配速（`pace_target_effort_based`）；
+    轻松／跨步取 `min(A, 0.84·vT)`，长跑与专项长跑的轻松段取 `min(A, 0.82·vT)`（低于 `0.76·vT` 不给）；节奏 `0.91·vT`、阈值 `0.98·vT`
+    （需 `established` 且阈值维度 supported）；间歇按主组 180／240 秒取 `min(v(600|720), 1.12·vT)`，需直接 `v6` 证据且严格大于
+    `1.03·vT`，不给数字心率；比赛配速课沿用比赛评估。依据不足记 `pace_target_unavailable`，按 `targetHR`（若有）或体感执行。
+    无 `paceTargetPolicy` 的旧冻结上下文按原中点语义回放；未知非空策略停用自动配速。
 - 自适应计划：`POST /v2/training/plans` 的 `config` 带 `"version":"training_config/v2"` 时必填 `startDate`（本周周一）、
   `availableDays`（2–7 天）、`longRunDay`；`goal`（`type/date/distanceM`，可选 `targetTimeS`）与 `baselineWeeklyS` 可选，不接受
   `weeks`、`baselineWeeklyM`、`previousLongM`。由 `training_plan/v4` + `coach_parameters/v3` 生成。
@@ -313,6 +321,20 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
 - `absolute.paceZonePolicyVersion=absolute-pace-support/1`；采用与个人区间相同的完整速度支持策略，固定分组 `under_4`、`4_to_5`、`5_to_6`、`6_to_7`、`over_7`，秒/公里边界 `[0,240)`、`[240,300)`、`[300,360)`、`[360,420)`、`[420,+∞)`。服务端可以按慢到快返回；客户端以标识和边界解释，不依赖数组索引。
 - 两个结果均返回逐段时间、积分距离、占比和覆盖；占比分母为各自成功分类时长，覆盖分母为有效活动时间。受限插值、暂停、来源冲突和异常策略同现有基础。暂停时长冲突返回 `timing_unavailable`，该状态下旧共用类型中的数值占位不表示测得零，客户端不展示分区或覆盖。无速度时不以平均值补轨迹。
 - 数据库错误正常向上传播；受预算限制的分析失败返回 `input_unavailable` 和具体原因。个人计算失败保留独立算出的实际配速分布。GET 不写库或创建任务。
+
+### 五区复盘 `fiveZoneReview`（OpenAPI 1.24.0，可选）
+
+启用 `pace-zones/4` 的栈在 `paceAnalysis` 内增加 `fiveZoneReview {policyVersion, summary, reference}`，旧字段不变；未启用的栈不返回该字段。
+五区为恢复、轻松、稳态、阈值、超阈，以跑力 40 分钟速度 `vT` 的 0.76／0.88／0.95／1.03 在速度域切分，左闭右开（等于切点进入较快一档），
+Z1 慢端与 Z5 快端为 null。参考按开跑时回放（排除本次及同时结束的训练），无可用参考时按结束时回放（`post_run_estimate`）；
+`includesTargetWorkout` 只在本次实际贡献阈值证据时为真。参考依据：阈值 supported（有待确认变化或 stale 时标估计）、`hrr_prior` 估计、
+或 `race_only` 下比赛支持的阈值（估计）；否则 `personal_evidence_insufficient`、`zone_anchor_conflict`（曲线冲突）或 `profile_expired`。
+两个截点都失败时主状态按冲突、过期、缺依据择一，原因码前缀 `pre_run:`／`post_run:`。有参考且有分类时长时五行全返回；有参考但无速度时
+保留五条边界、`paceExposure=[]`；无参考时 `reference=null`。日发布产物 `rai.workout_pace_reviews/2`（迁移 72）在内容哈希、manifest、
+组件配置哈希与签发栈校验后服务；跨午夜跑步、缺产物时同版读时回放，产物损坏返回 500 `workout_pace_review_invalid`。
+
+`runningFitness.value.paceProfile`（可选）由同一已验跑力发布在评价日派生，字段 `policyVersion`、`status`、`validUntil`、`reasonCodes`、`zones`；
+`available` 时恰为五条且统一 `supported` 或 `estimated`，其余状态区间为空。旧 `zones` 继续服务旧 App。
 
 原生 iOS 跑步详情仅展示 `paceAnalysis.personal` 个人配速区间，不展示配速分布，也不提供切换；个人区间不可用时保留具体原因，不自动回退到 `absolute`。本次估计明确标注“根据本次及此前记录估计，仅供本次复盘”。“更多指标”的区间覆盖同样读取个人区间结果，分类不可用时显示“暂不可用”，不把旧 `zoneSummary.paceCoverage` 的零值混入新版复盘。旧服务不含新字段时继续旧个人区间卡片及旧覆盖来源。重复的“数据覆盖”卡片已移除。服务端仍保留 `absolute`、`defaultView` 及旧统计 `distance-zones/v1` 契约。服务端已于 2026-11-15 部署到云端（镜像 `720d588`），仍未真机验收；本次 iOS 展示调整尚未真机验收。
 

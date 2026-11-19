@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"rai/server/internal/analysis"
 	"rai/server/internal/modelmanifest"
+	"rai/server/internal/modelrelease"
 	"rai/server/internal/syncing"
 	"rai/server/internal/training"
 )
@@ -336,6 +338,21 @@ func TestTrainingPlanV4RecordsFrozenContextParameters(t *testing.T) {
 	var replay training.Context
 	if err = json.Unmarshal(raw, &replay); err != nil || version != training.ParameterVersionV2 || replay.Coach == nil || *replay.Coach != old {
 		t.Fatal("run did not retain actual frozen parameters", err)
+	}
+	// On a stack enabling training-pace/1 the frozen context always names
+	// the pace policy and its source verdict, even with zero pace signals.
+	if b := in.Context.ObservedModelBinding; b != nil && b.Adapter == "schema4-v1" {
+		if rel, ok := modelrelease.Lookup(b.Assignment, b.ManifestSHA, in.Context.Timezone); ok && rel.SupportsFiveZonePace() {
+			if replay.PaceTargetPolicy != training.PaceTargetPolicyV1 || replay.PaceTargetPolicyHash == "" || replay.PaceTargetSource == nil ||
+				replay.PaceTargetSource.EvaluationDate != replay.AsOf {
+				t.Fatalf("frozen context lost the pace target policy: %q %+v", replay.PaceTargetPolicy, replay.PaceTargetSource)
+			}
+			for _, s := range replay.Signals {
+				if strings.HasPrefix(s.Name, "pace_z") {
+					t.Fatalf("training-pace/1 context must not carry legacy zone midpoints: %s", s.Name)
+				}
+			}
+		}
 	}
 	replayed, err := training.Generate(replay)
 	if err != nil {

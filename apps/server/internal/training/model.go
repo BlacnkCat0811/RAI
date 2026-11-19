@@ -81,7 +81,8 @@ func (c Config) V2() bool { return c.Version == ConfigVersionV2 }
 // this build.
 const (
 	GeneratorRevision   = Generator + ".1"   // schema4 v3 HR reference
-	GeneratorV4Revision = GeneratorV4 + ".2" // preserve recovery bounds that exceed the forecast horizon
+	GeneratorV4Revision = GeneratorV4 + ".3" // training-pace/1 focus pace targets
+	PaceTargetPolicyV1  = "training-pace/1"
 )
 
 // GeneratorFor and ParameterVersionFor bind a plan to its generator lineage.
@@ -180,17 +181,35 @@ type Workout struct {
 	FocusHigh      *float64 `json:"focusHighAU,omitempty"`
 	FocusAnaerobic *float64 `json:"focusAnaerobicAU,omitempty"`
 }
+
+// PaceTargetSource freezes the running-fitness publication identity and
+// evaluation-day verdict behind a training-pace/1 generation context.
+type PaceTargetSource struct {
+	PublishedDate  string   `json:"publishedDate,omitempty"`
+	EvaluationDate string   `json:"evaluationDate"`
+	RunID          string   `json:"runID,omitempty"`
+	Generation     int64    `json:"generation,omitempty"`
+	StackID        string   `json:"stackID,omitempty"`
+	ManifestSHA    string   `json:"manifestSHA,omitempty"`
+	Status         string   `json:"status,omitempty"`
+	Freshness      string   `json:"freshness,omitempty"`
+	ReasonCodes    []string `json:"reasonCodes,omitempty"`
+}
+
 type Context struct {
-	PlanID               string        `json:"planID"`
-	Timezone             string        `json:"timezone"`
-	AsOf                 string        `json:"asOf"`
-	ConfigRevision       int64         `json:"configRevision"`
-	Config               Config        `json:"config"`
-	Parameters           Parameters    `json:"parameters"`
-	Workouts             []Workout     `json:"workouts"`
-	ObservedModelBinding *ModelBinding `json:"observedModelBinding,omitempty"`
-	Signals              []Signal      `json:"signals"`
-	Feedback             []Feedback    `json:"feedback"`
+	PlanID               string            `json:"planID"`
+	Timezone             string            `json:"timezone"`
+	AsOf                 string            `json:"asOf"`
+	ConfigRevision       int64             `json:"configRevision"`
+	Config               Config            `json:"config"`
+	Parameters           Parameters        `json:"parameters"`
+	Workouts             []Workout         `json:"workouts"`
+	ObservedModelBinding *ModelBinding     `json:"observedModelBinding,omitempty"`
+	Signals              []Signal          `json:"signals"`
+	Feedback             []Feedback        `json:"feedback"`
+	PaceTargetPolicy     string            `json:"paceTargetPolicy,omitempty"`
+	PaceTargetPolicyHash string            `json:"paceTargetPolicyHash,omitempty"`
+	PaceTargetSource     *PaceTargetSource `json:"paceTargetSource,omitempty"`
 	// v4 inputs. Coach replaces Parameters; the previous base supplies the
 	// frozen past days and the week decisions already taken; overrides are
 	// the user's active changes, which adaptation must not move.

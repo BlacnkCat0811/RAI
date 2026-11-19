@@ -35,7 +35,8 @@ public struct WorkoutDetailResponse: Codable, Sendable {
       rows.append(.init(label: "心率区间", coverage: zones.heartRateCoverage))
     }
     if let review = paceAnalysis {
-      rows.append(.init(label: "个人配速区间", zones: review.personal))
+      // The card and this summary share one version selection.
+      rows.append(.init(label: "个人配速区间", coverage: review.selection.coverage))
     } else if let zones = zoneSummary {
       rows.append(.init(label: "个人配速区间", zones: zones))
     }
@@ -568,11 +569,113 @@ public struct WorkoutPaceAnalysis: Codable, Sendable {
   public let reference: WorkoutPaceReference?
   public let personal: WorkoutZoneSummary
   public let absolute: WorkoutZoneSummary
+  /// Optional pace-zones/4 review (API 1.24.0). A malformed or unknown
+  /// object never breaks the rest of the review.
+  public let fiveZoneReview: WorkoutFiveZoneReview?
+
+  public init(schemaVersion: String, policyVersion: String, defaultView: String, reference: WorkoutPaceReference?,
+              personal: WorkoutZoneSummary, absolute: WorkoutZoneSummary, fiveZoneReview: WorkoutFiveZoneReview? = nil) {
+    self.schemaVersion = schemaVersion
+    self.policyVersion = policyVersion
+    self.defaultView = defaultView
+    self.reference = reference
+    self.personal = personal
+    self.absolute = absolute
+    self.fiveZoneReview = fiveZoneReview
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    schemaVersion = try c.decode(String.self, forKey: .schemaVersion)
+    policyVersion = try c.decode(String.self, forKey: .policyVersion)
+    defaultView = try c.decode(String.self, forKey: .defaultView)
+    reference = try c.decodeIfPresent(WorkoutPaceReference.self, forKey: .reference)
+    personal = try c.decode(WorkoutZoneSummary.self, forKey: .personal)
+    absolute = try c.decode(WorkoutZoneSummary.self, forKey: .absolute)
+    fiveZoneReview = (try? c.decodeIfPresent(WorkoutFiveZoneReview.self, forKey: .fiveZoneReview)) ?? nil
+  }
+
+  /// The one review version shown by the pace card and the coverage summary:
+  /// five zones when present (including its unavailable states), otherwise
+  /// the legacy six-zone personal review.
+  public var selection: WorkoutPaceReviewSelection {
+    guard let five = fiveZoneReview else { return .sixZone(summary: personal, reference: reference) }
+    guard five.policyVersion == WorkoutFiveZoneReview.supportedPolicy, let summary = five.summary else {
+      return .unsupportedVersion(five.policyVersion)
+    }
+    return .fiveZone(summary: summary, reference: five.reference)
+  }
 }
+
+public struct WorkoutFiveZoneReview: Codable, Sendable {
+  public static let supportedPolicy = "pace-zones/4"
+  public let policyVersion: String
+  public let summary: WorkoutZoneSummary?
+  public let reference: WorkoutPaceReference?
+
+  public init(policyVersion: String, summary: WorkoutZoneSummary?, reference: WorkoutPaceReference?) {
+    self.policyVersion = policyVersion
+    self.summary = summary
+    self.reference = reference
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    policyVersion = (try? c.decode(String.self, forKey: .policyVersion)) ?? ""
+    summary = (try? c.decodeIfPresent(WorkoutZoneSummary.self, forKey: .summary)) ?? nil
+    reference = (try? c.decodeIfPresent(WorkoutPaceReference.self, forKey: .reference)) ?? nil
+  }
+}
+
+public enum WorkoutPaceReviewSelection: Sendable {
+  case fiveZone(summary: WorkoutZoneSummary, reference: WorkoutPaceReference?)
+  case sixZone(summary: WorkoutZoneSummary, reference: WorkoutPaceReference?)
+  case unsupportedVersion(String)
+
+  public var summary: WorkoutZoneSummary? {
+    switch self {
+    case .fiveZone(let s, _), .sixZone(let s, _): return s
+    case .unsupportedVersion: return nil
+    }
+  }
+  public var reference: WorkoutPaceReference? {
+    switch self {
+    case .fiveZone(_, let r), .sixZone(_, let r): return r
+    case .unsupportedVersion: return nil
+    }
+  }
+  public var isFiveZone: Bool { if case .fiveZone = self { return true } else { return false } }
+  /// Coverage only exists with a classification denominator.
+  public var coverage: Double? {
+    guard let s = summary, s.paceZoneStatus == "available" else { return nil }
+    return s.paceCoverage
+  }
+  /// Reference note shown above the card.
+  public var referenceNote: String? {
+    guard let r = reference else { return nil }
+    if r.source == "post_run_estimate" {
+      if isFiveZone {
+        return r.includesTargetWorkout ? "含本次记录估计，仅供本次复盘" : "按结束时已有记录估计，仅供本次复盘"
+      }
+      return "根据本次及此前记录估计，仅供本次复盘"
+    }
+    return "按训练前个人跑力划分"
+  }
+}
+
 public struct WorkoutPaceReference: Codable, Sendable {
   public let source: String
   public let evidenceCutoffAtUs: Int64
   public let latestEvidenceAtUs: Int64?
   public let includesTargetWorkout: Bool
   public let purpose: String
+}
+
+/// Five-zone pace review names (pace-zones/4), keyed by the server label.
+public enum FiveZoneText {
+  public static func name(zone: String, label: String) -> String {
+    let names = ["recovery": "恢复", "easy": "轻松", "steady": "稳态", "threshold": "阈值", "suprathreshold": "超阈"]
+    if let n = names[label] { return n }
+    return ["Z1": "恢复", "Z2": "轻松", "Z3": "稳态", "Z4": "阈值", "Z5": "超阈"][zone] ?? zone
+  }
 }

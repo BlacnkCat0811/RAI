@@ -99,8 +99,57 @@ struct FitnessAbilityRow: View {
   let key: String
   let dimension: FitnessDimension
   let zone: FitnessZone?
+  /// With a pace-zones/4 profile the row reads its five-zone band instead of
+  /// the legacy six-zone mapping; sprint has no band and shows v90s.
+  var profile: FitnessPaceProfile? = nil
 
   var body: some View {
+    if let profile { fiveZoneBody(profile) } else { legacyBody }
+  }
+
+  private static let fiveZoneOf = ["endurance": "Z2", "threshold": "Z4", "speed": "Z5"]
+
+  @ViewBuilder private func fiveZoneBody(_ profile: FitnessPaceProfile) -> some View {
+    let d = dimension.presentation(for: key)
+    let band = Self.fiveZoneOf[key].flatMap { z in profile.isAvailable ? profile.zones.first { $0.zone == z } : nil }
+    let primary: String? = {
+      if let band { return FitnessPaceProfileText.range(band) }
+      if key == "sprint", d.hasRating, let anchor = d.paceSecondsPerKm { return "90 秒速度 " + RunningFitnessText.pace(anchor) + " /km" }
+      return nil
+    }()
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(RunningFitnessText.dimensionName(key)).font(.subheadline.weight(.semibold))
+          .foregroundStyle(RAIColors.primary)
+        Spacer(minLength: 8)
+        Text(d.hasRating ? ProductFormat.decimal(d.rating, digits: 1) : "待补充")
+          .font(.system(.title3, design: .rounded, weight: .bold)).monospacedDigit()
+          .foregroundStyle(d.hasRating ? RAIColors.primary : RAIColors.secondary)
+      }
+      Text(primary ?? (key == "sprint" ? "冲刺不设配速区间，完成冲刺测试后给出 90 秒速度" : "暂无"))
+        .font(.subheadline.monospacedDigit())
+        .foregroundStyle(primary == nil ? RAIColors.secondary : RAIColors.graphite)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("runningFitness.pace." + key)
+      FitnessAbilityBar(rating: d.hasRating ? d.rating : nil).accessibilityHidden(true)
+      if let band {
+        Text(band.zone + " " + FiveZoneText.name(zone: band.zone, label: band.label) + (band.support == "supported" ? "" : " · 估计"))
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
+      } else if key == "sprint" {
+        Text(RunningFitnessText.dimensionStatus(d.status)).font(.caption2).foregroundStyle(RAIColors.secondary)
+      } else {
+        Text(RunningFitnessText.evidenceHint(key)).font(.caption2).foregroundStyle(RAIColors.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if key != "sprint", d.hasRating, let anchor = d.paceSecondsPerKm {
+        Text(RunningFitnessText.dimensionAnchor(key) + " " + RunningFitnessText.pace(anchor) + " /km")
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  @ViewBuilder private var legacyBody: some View {
     let d = dimension.presentation(for: key)
     let zone = key == "sprint" && d.status == "lower_bound_only" ? nil : zone
     let pace = RunningFitnessText.zonePace(zone)
