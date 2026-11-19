@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"rai/server/internal/analysis"
-	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	rf "rai/server/internal/runfitness"
 	"rai/server/internal/syncing"
@@ -241,7 +240,9 @@ func workoutHealth(ctx context.Context, tx pgx.Tx, out *ModelStackHealth, datase
 	if err != nil {
 		return err
 	}
-	inputs, err := stackInputs(ctx, tx, dataset, now, stackInputQuery{from: now, through: now, schemas: []string{modelinput.SchemaOverlap}})
+	// Same input set as the day release: HR references, efforts and source
+	// selection must reach stackWorkoutLoad, not only overlap resolutions.
+	inputs, err := inputsForWorkouts(ctx, tx, dataset, now, first, now, workouts)
 	if err != nil {
 		return err
 	}
