@@ -587,7 +587,7 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	// one release (see ownsWorkoutLoad).
 	var results []stackArtifact
 	for _, p := range pending {
-		writeLoad := ownsWorkoutLoad(date, captured, p.w.start)
+		writeLoad := ownsWorkoutLoad(date, captured, p.w.end)
 		if p.r.failure != "" {
 			if writeLoad {
 				results = append(results, stackArtifact{key: workoutResultKey, value: workoutResultRow{
@@ -682,7 +682,7 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 		return nil, err
 	}
 	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, prior, loads, state, recovery, func(w stackWorkout) bool {
-		return ownsWorkoutLoad(date, captured, w.start)
+		return ownsWorkoutLoad(date, captured, w.end)
 	})
 	if err != nil {
 		return nil, err
@@ -748,12 +748,14 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 const workoutLoadJobDays = 186
 
 // ownsWorkoutLoad decides which release records a Workout's own v2 load.
-// Today's release records every Workout of its window. A Workout older than
-// that window is recorded by the release of its own local day, so history
-// within the backfill gets a per-Workout load instead of none, and no Workout
-// is ever written by two releases. A Workout's load depends only on its facts
-// and the revised HR reference, not on the release that computes it.
-func ownsWorkoutLoad(date, captured time.Time, workoutStart int64) bool {
+// Day jobs select Workouts by end time, so ownership uses the end too. Today's
+// release records every Workout of its window. A Workout that ended before
+// that window is recorded by the release of the local day it ended on (a run
+// across midnight belongs to the day that sees it), so history within the
+// backfill gets a per-Workout load and no Workout is written by two releases.
+// A Workout's load depends only on its facts and the revised HR reference,
+// not on the release that computes it.
+func ownsWorkoutLoad(date, captured time.Time, workoutEnd int64) bool {
 	loc := date.Location()
 	day := date.Format(time.DateOnly)
 	now := captured.In(loc)
@@ -761,8 +763,8 @@ func ownsWorkoutLoad(date, captured time.Time, workoutStart int64) bool {
 		return true
 	}
 	todayFrom := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, -workoutLoadJobDays)
-	start := time.UnixMicro(workoutStart).In(loc)
-	return start.Before(todayFrom) && start.Format(time.DateOnly) == day
+	end := time.UnixMicro(workoutEnd).In(loc)
+	return end.Before(todayFrom) && end.Format(time.DateOnly) == day
 }
 
 type stackLoad struct {

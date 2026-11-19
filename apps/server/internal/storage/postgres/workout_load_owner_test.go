@@ -33,10 +33,12 @@ func TestOwnsWorkoutLoadWritesEachWorkoutOnce(t *testing.T) {
 	if owners != 1 {
 		t.Fatalf("old Workout owned by %d historical releases", owners)
 	}
-	// A late-evening run belongs to its local day, not its UTC day.
-	evening := time.Date(2026, 3, 1, 23, 30, 0, 0, loc)
-	if !ownsWorkoutLoad(time.Date(2026, 3, 1, 0, 0, 0, 0, loc), captured, evening.UnixMicro()) {
-		t.Fatal("local day ownership")
+	// A run across midnight belongs to the local day it ended on: the day
+	// job of its start day cannot see it (jobs select Workouts by end time).
+	start := today.AddDate(0, 0, -250).Add(-15 * time.Minute)
+	end := today.AddDate(0, 0, -250).Add(15 * time.Minute)
+	if ownsWorkoutLoad(today.AddDate(0, 0, -251), captured, end.UnixMicro()) || !ownsWorkoutLoad(oldDay, captured, end.UnixMicro()) {
+		t.Fatalf("cross-midnight run started %s: wrong owner", start.Format(time.DateTime))
 	}
 }
 
