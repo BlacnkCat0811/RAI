@@ -27,6 +27,9 @@ func (s *Store) CommitModelInput(ctx context.Context, p syncing.Principal, req m
 	if err != nil {
 		return modelinput.Receipt{}, err
 	}
+	if c.Kind == "workout_effort" {
+		return s.commitWorkoutEffort(ctx, p, c, hash)
+	}
 	if c.Schema == modelinput.SchemaHRReferenceV3 {
 		tx, err := s.Pool.Begin(ctx)
 		if err != nil {
@@ -115,12 +118,20 @@ func (s *Store) RevokeModelInput(ctx context.Context, p syncing.Principal, input
 }
 
 func (s *Store) writeModelInput(ctx context.Context, p syncing.Principal, id, kind string, from any, through *time.Time, supersedes, revokes *string, schema string, hash, payload []byte, provenance string) (modelinput.Receipt, error) {
+	return writeTypedModelInput(ctx, s.Pool, p, id, kind, from, through, supersedes, revokes, schema, hash, payload, provenance)
+}
+
+type modelInputWriter interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func writeTypedModelInput(ctx context.Context, q modelInputWriter, p syncing.Principal, id, kind string, from any, through *time.Time, supersedes, revokes *string, schema string, hash, payload []byte, provenance string) (modelinput.Receipt, error) {
 	var out modelinput.Receipt
 	if !syncing.ValidID(p.DatasetID) || !syncing.ValidID(p.DeviceID) {
 		return out, modelinput.ErrNotFound
 	}
 	var receipt []byte
-	err := s.Pool.QueryRow(ctx, `SELECT rai_commit_typed_model_input($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+	err := q.QueryRow(ctx, `SELECT rai_commit_typed_model_input($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 		p.DatasetID, p.DeviceID, id, kind, from, through, supersedes, revokes, schema, hash, payload, provenance).Scan(&receipt)
 	if err != nil {
 		var pgErr *pgconn.PgError

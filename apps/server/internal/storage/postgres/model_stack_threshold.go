@@ -71,6 +71,12 @@ func stackLactateThreshold(dataset string, generation int64, date, at time.Time,
 	day := date.Format(time.DateOnly)
 	first := date.AddDate(0, 0, -(lt.DefaultPolicy().WindowDays - 1)).Format(time.DateOnly)
 	in := lt.Input{DatasetID: dataset, Date: day, Generation: generation, AsOf: at.UnixMicro(), View: "revised", FitnessInputHash: state.InputHash, Anchor: thresholdAnchor(state, detail.obs, day)}
+	countedTT30 := make(map[string]bool)
+	for _, o := range detail.obs {
+		if o.Race != nil && modelinput.IsTT30(o.Race.Kind, o.Race.Seconds) {
+			countedTT30[o.WorkoutID] = true
+		}
+	}
 	for _, p := range pending {
 		w := p.w
 		f := w.feature.RunFitness
@@ -90,7 +96,7 @@ func stackLactateThreshold(dataset string, generation int64, date, at time.Time,
 			x.Windows = append(x.Windows, lt.Window{Kind: s.Kind, Start: s.Start, End: s.End, Seconds: s.Seconds, RunningAt: s.RunningAt, Speed: s.Speed, FlatSpeed: s.FlatSpeed,
 				MaxAbsGrade: s.MaxAbsGrade, GradeSupport: s.GradeSupport, HR: s.HR, HRTrend: s.HRTrend, SpeedCV: s.SpeedCV, Coverage: s.Coverage, SpeedEpoch: s.SpeedEpoch, HREpoch: s.HREpoch})
 		}
-		if e, ok := detail.labels[w.id]; ok && e.Segment != nil && modelinput.IsTT30(e.Kind, e.Segment.Duration) {
+		if e, ok := detail.labels[w.id]; ok && e.Segment != nil && countedTT30[w.id] {
 			from := w.start + int64(e.Segment.StartOffset*1e6)
 			x.TimeTrial = &lt.Span{Start: from, End: from + int64(e.Segment.Duration*1e6)}
 		}

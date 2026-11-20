@@ -62,6 +62,9 @@ enum UserFacingText {
       "workout_ingest_rejected": "服务器未能解析这条记录",
       "processing_attempts_exhausted": "服务器处理这条记录时出错，可重新上传",
       "json_decode_timeout": "服务器处理这条记录时出错，可重新上传",
+      "tt30_main_incomplete": "手表记录显示 30 分钟测试主段提前结束",
+      "tt30_main_bounds_mismatch": "所选时间与实跑主段不符",
+      "tt30_main_unconfirmed": "请选择实际主段并确认已连续完成 30 分钟",
       "workout_identity_conflict": "服务器已有这条跑步的不同内容",
       "sample_identity_conflict": "服务器已有这条跑步的不同数据",
       "route_read_incomplete": "路线读取未完成，本条记录未上传",
@@ -474,6 +477,10 @@ final class ProductModel {
     } catch let failure as UploadError {
       if [404, 409, 413, 422].contains(failure.status) {
         if (try? await journal.finishModelInput(command)) != nil { pendingModelInput = nil }
+      }
+      if failure.code == "workout_effort_already_confirmed", pendingModelInput == nil {
+        if refreshing { await refresh() }
+        return nil
       }
       if pendingModelInput != nil { scheduleWriteResume() }
       return "保存失败：" + UserFacingText.error(failure.code)

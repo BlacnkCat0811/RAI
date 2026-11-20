@@ -60,6 +60,10 @@ func (a *API) modelInput(w http.ResponseWriter, r *http.Request, p syncing.Princ
 	}
 	receipt, err := s.CommitModelInput(r.Context(), p, req)
 	switch {
+	case errors.Is(err, modelinput.ErrTT30MainIncomplete), errors.Is(err, modelinput.ErrTT30MainUnconfirmed), errors.Is(err, modelinput.ErrTT30MainBounds):
+		return syncing.Fail(422, err.Error())
+	case errors.Is(err, modelinput.ErrEffortAlreadyConfirmed):
+		return syncing.Fail(409, err.Error())
 	case errors.Is(err, modelinput.ErrInvalid):
 		return syncing.Fail(422, "invalid_model_input")
 	case errors.Is(err, modelinput.ErrConflict):

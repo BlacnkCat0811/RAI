@@ -247,7 +247,7 @@ func TestModelPerfRealistic(t *testing.T) {
 			ID: syncing.NewID(), Kind: "workout_effort", SubjectKey: "athlete",
 			EffectiveFrom: now.Add(-time.Hour).Format(time.RFC3339), Provenance: "synthetic model performance",
 			Payload: modelinput.Payload{"workoutID": id, "mode": "maximal_time_trial", "userConfirmed": true,
-				"segment": map[string]any{"startOffsetSeconds": 600.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30}},
+				"segment": map[string]any{"startOffsetSeconds": 600.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30, "confirmedActualBounds": true}},
 		}); err != nil {
 			t.Fatal(err)
 		}

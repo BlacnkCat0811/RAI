@@ -231,7 +231,7 @@ extension ProductModel {
       return (w.id, Date(timeIntervalSince1970: s / 1e6), d, indoor)
     }
     if let plan = intent.planID {
-      for run in runs where run.seconds >= FieldTestProtocol.mainSeconds(intent.protocol)
+      for run in runs where (intent.protocol == FieldTestProtocol.tt30 || run.seconds >= FieldTestProtocol.mainSeconds(intent.protocol))
         && FieldTestIntent.dayString(run.start, calendar: cal) >= intent.day && FieldTestIntent.dayString(run.start, calendar: cal) <= today
         && !intent.handledWorkoutIDs.contains(run.id.lowercased())
       {
@@ -260,18 +260,20 @@ extension ProductModel {
 
   /// Confirms the run as a field test through the existing workout-efforts
   /// model input; the server then recomputes.
-  func confirmFieldTest(_ workoutID: String, protocol id: String, startOffsetSeconds: Int) async -> String? {
-    let segment: [String: JSON] = [
+  func confirmFieldTest(_ workoutID: String, protocol id: String, startOffsetSeconds: Int, confirmedActualBounds: Bool) async -> String? {
+    var segment: [String: JSON] = [
       "startOffsetSeconds": .number(Double(startOffsetSeconds)), "durationSeconds": .number(FieldTestProtocol.mainSeconds(id)),
       "protocol": .string(id),
     ]
+    if confirmedActualBounds { segment["confirmedActualBounds"] = .bool(true) }
     let payload: [String: JSON] = [
       "workoutID": .string(workoutID.lowercased()), "mode": .string(FieldTestProtocol.effortKind(id)), "userConfirmed": .bool(true), "segment": .object(segment),
     ]
     if let failure = await submitModelInput(kind: "workout_effort", payload: payload, effectiveFrom: Date()) { return failure }
     // The intent is fulfilled: stop proposing runs for it.
-    fieldTestCandidateID = nil
-    setFieldTestIntent(nil)
+    if fieldTestCandidateID == workoutID {
+      setFieldTestIntent(nil)
+    }
     fieldTestGuideTask?.cancel()
     fieldTestGuideTask = nil
     fieldTestGuideNextAttempt = nil
@@ -280,8 +282,8 @@ extension ProductModel {
   }
 
   /// "Not a test": never propose this run again for the current intent.
-  func dismissFieldTestCandidate() {
-    guard let id = fieldTestCandidateID, var intent = fieldTestIntent else { return }
+  func dismissFieldTestCandidate(workoutID: String) {
+    guard let id = fieldTestCandidateID, id == workoutID, var intent = fieldTestIntent else { return }
     fieldTestCandidateID = nil
     if !intent.handledWorkoutIDs.contains(id.lowercased()) { intent.handledWorkoutIDs.append(id.lowercased()) }
     setFieldTestIntent(intent)

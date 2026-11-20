@@ -144,7 +144,7 @@ func Current() Manifest {
 	m.Features.ConfigHash = digest("features:normalized-workout/v1;structure-ten-second-native5s-grade03/v1;" + wf.RunFitnessPolicy() + ";" + wf.EffortPolicy)
 	m.Load.ConfigHash = digest("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order/v4.4")
 	m.RunningAbility = Component{Name: "running_fitness", ModelID: "rai.running_fitness", Version: "v1", Schema: "rai.running_fitness/1", InputSchema: "rai.running_fitness.input/1", JobKind: StackJobKind, ArtifactKey: "running_fitness",
-		ConfigHash: rf.ConfigHash(), SourcePolicy: "recorded-running;stable-source-identity;hr-reference-at-event;effort-labels-known-at/v1;fit-evidence/v1", AnnotationMode: AnnotationPolicy, ConsumerSchema: "rai.running_fitness/1"}
+		ConfigHash: rf.ConfigHash(), SourcePolicy: "recorded-running;stable-source-identity;hr-reference-at-event;latest-effort-decision/v2;fit-evidence/v1", AnnotationMode: AnnotationPolicy, ConsumerSchema: "rai.running_fitness/1"}
 	m.LoadFocus.ConfigHash = digest("hrr-proxy.70;short-repeat3x20-120s;pre-workout-v6x1.0;recovery-v6x.78;native5s;measured-grade.03;unclassified-gap;local-days/v2")
 	// Pre-run speed references: the running-fitness state at the end of the
 	// local day before the run (evidence cutoff, never publication time),
@@ -164,7 +164,7 @@ func Current() Manifest {
 	// Lactate threshold v1: published with the day release in its own
 	// family; the pace is the running-fitness vT, never a second curve.
 	m.LactateThreshold = &Component{Name: "lactate_threshold", ModelID: lt.Algorithm, Version: lt.Version, Schema: lt.Schema, JobKind: StackJobKind, ArtifactKey: lt.ArtifactKey,
-		ConfigHash: lt.ConfigHash(), SourcePolicy: "recorded-running;running-fitness-vt-anchor;same-source-as-fitness;hr-reference-diagnostic-only;effort-main-segment/v1", ConsumerSchema: lt.Schema}
+		ConfigHash: lt.ConfigHash(), SourcePolicy: "recorded-running;running-fitness-vt-anchor;same-source-as-fitness;hr-reference-diagnostic-only;eligible-tt30-main-segment/v2", ConsumerSchema: lt.Schema}
 	// The day release precomputes the read-time pace review (pace-zones/3 +
 	// pace-zones/4) of each Workout starting that day; the manifest pins both
 	// five-zone review and training-pace/1 policy versions and hashes.

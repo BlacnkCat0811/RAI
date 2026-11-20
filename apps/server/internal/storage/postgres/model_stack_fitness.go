@@ -16,6 +16,7 @@ type stackEffort struct {
 	ID, WorkoutID, Kind string
 	AnnotatedAt         int64
 	KnownAt             int64
+	EffectiveThrough    *time.Time
 	Segment             *rf.EffortSegment
 }
 
@@ -29,15 +30,22 @@ func effortKind(mode string) string {
 	return ""
 }
 
-// stackEfforts reads the labels in the revised view: every label recorded by
-// the computation time applies to its Workout, whenever it was marked, and a
-// revocation removes it. (A label marked today for last month's race must
-// change last month's history when it is recomputed.)
+// stackEfforts resolves one decision per Workout. The latest effective
+// decision replaces its predecessors even when it has since been revoked.
 func stackEfforts(inputs []stackInput, captured time.Time) []stackEffort {
-	var out []stackEffort
+	latest := map[string]string{}
+	for _, row := range inputs {
+		if row.Kind != "workout_effort" || row.Known.After(captured) || row.From.After(captured) {
+			continue
+		}
+		if e, ok := parseEffort(row); ok {
+			latest[e.WorkoutID] = e.ID
+		}
+	}
+	out := []stackEffort{}
 	for _, row := range effectiveStackInputs(inputs, captured, captured) {
 		if row.Kind == "workout_effort" {
-			if e, ok := parseEffort(row); ok {
+			if e, ok := parseEffort(row); ok && latest[e.WorkoutID] == e.ID {
 				out = append(out, e)
 			}
 		}
@@ -56,7 +64,8 @@ func parseEffort(row stackInput) (stackEffort, bool) {
 		return stackEffort{}, false
 	}
 	// Workout UUIDs are stored lowercase; HealthKit prints them uppercase.
-	return stackEffort{ID: row.ID, WorkoutID: strings.ToLower(x.WorkoutID), Kind: effortKind(x.Mode), AnnotatedAt: row.From.UnixMicro(), KnownAt: row.Known.UnixMicro(), Segment: x.Segment}, true
+	return stackEffort{ID: row.ID, WorkoutID: strings.ToLower(x.WorkoutID), Kind: effortKind(x.Mode), AnnotatedAt: row.From.UnixMicro(), KnownAt: row.Known.UnixMicro(),
+		EffectiveThrough: row.Through, Segment: x.Segment}, true
 }
 
 // fitnessReference maps the resolved event-time HR reference. The resting

@@ -30,7 +30,7 @@ struct FieldTestHomeCards: View {
       if let id = model.fieldTestCandidateID ?? confirming?.id {
         let protocolID = confirming?.protocolID ?? model.fieldTestIntent?.protocol ?? FieldTestProtocol.tt30
         Button { confirming = FieldTestConfirmation(id: id, protocolID: protocolID) } label: {
-          RAIRowLabel(title: "检测到" + FieldTestProtocol.name(protocolID), icon: "checkmark.seal", detail: "确认主段后，相应能力与区间会更新")
+          RAIRowLabel(title: "检测到" + FieldTestProtocol.name(protocolID), icon: "checkmark.seal", detail: "查看实跑主段和测试状态")
         }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("fieldTest.candidate")
       } else if let g = model.fieldTestGuide, g.due == "due" || g.due == "overdue" || g.due == "never" {
         NavigationLink {
@@ -316,15 +316,31 @@ struct FieldTestConfirmView: View {
   @State private var busy = false
   @State private var selectedStart: Int?
   @State private var evaluatedStart: Int?
+  @State private var confirmedActualBounds = false
   @State private var result: FieldTestEntry?
 
   var body: some View {
     Form {
       if let s = suggestion {
+        let recorded = protocolID == FieldTestProtocol.tt30 && s.segment.recordedMain == true
+        let manualTT30 = protocolID == FieldTestProtocol.tt30 && !recorded
+        let start = recorded ? Int(s.segment.startOffsetSeconds.rounded()) : startMinute * 60
+        let canSubmit = s.fits && !s.segment.invalid && s.segment.expectedStatus != "not_counted"
+          && evaluatedStart == start && (!manualTT30 || confirmedActualBounds)
         Section("主段") {
-          Stepper("从第 \(startMinute) 分钟开始", value: $startMinute, in: 0...600)
-          Text("第 \(startMinute)–\(startMinute + Int(FieldTestProtocol.mainSeconds(protocolID) / 60)) 分钟").foregroundStyle(RAIColors.secondary)
-          Text(FieldTestText.expected(s.segment.expectedStatus, protocol: protocolID)).font(.subheadline.weight(.semibold))
+          if recorded {
+            LabeledContent("手表记录起点", value: RunningFitnessText.raceTime(s.segment.startOffsetSeconds))
+            LabeledContent("主段时长", value: RunningFitnessText.raceTime(s.segment.durationSeconds))
+          } else {
+            Stepper("从第 \(startMinute) 分钟开始", value: $startMinute, in: 0...600)
+            Text("第 \(startMinute)–\(startMinute + Int(FieldTestProtocol.mainSeconds(protocolID) / 60)) 分钟").foregroundStyle(RAIColors.secondary)
+          }
+          if manualTT30 && s.fits {
+            Toggle("从所选起点连续完成了 30 分钟计时跑", isOn: $confirmedActualBounds)
+          }
+          Text(s.segment.checks.contains { $0.code == "test_main_incomplete" }
+               ? "测试未完成"
+               : FieldTestText.expected(s.segment.expectedStatus, protocol: protocolID)).font(.subheadline.weight(.semibold))
             .foregroundStyle(s.segment.invalid ? RAIColors.primary : RAIColors.graphite)
           if let v = s.segment.meanSpeedMPS {
             Text("主段平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption).foregroundStyle(RAIColors.secondary)
@@ -345,7 +361,7 @@ struct FieldTestConfirmView: View {
             busy = true
             error = nil
             Task {
-              if let failure = await model.confirmFieldTest(workoutID, protocol: protocolID, startOffsetSeconds: startMinute * 60) {
+              if let failure = await model.confirmFieldTest(workoutID, protocol: protocolID, startOffsetSeconds: start, confirmedActualBounds: manualTT30) {
                 error = failure
               } else {
                 result = model.fieldTestHistory?.tests.first { $0.workoutID == workoutID.lowercased() }
@@ -353,9 +369,9 @@ struct FieldTestConfirmView: View {
               }
               busy = false
             }
-          }.disabled(busy || evaluatedStart != startMinute * 60).buttonStyle(RAIFormButtonStyle()).accessibilityIdentifier("fieldTest.confirm")
-          Button("这不是测试") {
-            model.dismissFieldTestCandidate()
+          }.disabled(busy || !canSubmit).buttonStyle(RAIFormButtonStyle()).accessibilityIdentifier("fieldTest.confirm")
+          Button("保留为普通跑步") {
+            model.dismissFieldTestCandidate(workoutID: workoutID)
             dismiss()
           }.buttonStyle(RAIFormButtonStyle())
         }.raiFormRow()
@@ -372,9 +388,16 @@ struct FieldTestConfirmView: View {
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
       .task(id: selectedStart) { await load(selectedStart) }
       .onChange(of: startMinute) { old, new in
+        guard suggestion?.segment.recordedMain != true else { return }
         guard suggestion != nil, evaluatedStart != new * 60 else { return }
+        confirmedActualBounds = false
         evaluatedStart = nil
         selectedStart = new * 60
+      }
+      .onChange(of: confirmedActualBounds) { _, confirmed in
+        if confirmed && suggestion?.segment.checks.contains(where: { $0.code == "test_main_confirmation_required" }) == true {
+          selectedStart = startMinute * 60
+        }
       }
       .navigationDestination(isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) {
         if let result { FieldTestResultView(model: model, initialEntry: result) }
@@ -388,7 +411,7 @@ struct FieldTestConfirmView: View {
     switch response {
     case .success(let value):
       suggestion = value
-      evaluatedStart = Int(value.segment.startOffsetSeconds)
+      evaluatedStart = Int(value.segment.startOffsetSeconds.rounded())
       error = nil
       if start == nil { startMinute = Int(value.segment.startOffsetSeconds / 60) }
     case .failure(let failure):

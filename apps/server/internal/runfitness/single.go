@@ -592,6 +592,10 @@ func segmentRace(f *wf.RunFitnessFeatures, kind string, seg EffortSegment, start
 	if indoor || seg.Duration < 180 || from < start || to > end {
 		return nil
 	}
+	if kind == "maximal_time_trial" && (seg.Protocol == TestProtocolTT30 || math.Abs(seg.Duration-1800) <= 120) &&
+		!TT30MatchesRecordedMain(f.TT30Main, start, seg.StartOffset, seg.Duration) {
+		return nil
+	}
 	if kind == "speed_test" && seg.Protocol == TestProtocolSpeed6 && seg.Duration >= SpeedTestMinSeconds && seg.Duration <= SpeedTestMaxSeconds {
 		return speedSegmentRace(f, kind, from, to)
 	}

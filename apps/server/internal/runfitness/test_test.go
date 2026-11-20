@@ -51,8 +51,14 @@ func codes(cs []TestCheck) []string {
 	return out
 }
 
+func recordMain(in SingleInput, start, duration int64) SingleInput {
+	from := in.Start + start*1e6
+	in.Features.TT30Main = &wf.RecordedTestMain{StartUs: from, EndUs: from + duration*1e6, DurationUs: duration * 1e6}
+	return in
+}
+
 func TestSuggestFindsMainSegmentAndMatchesScoring(t *testing.T) {
-	in := ttWorkout(900, 1800, 600, even(3.6), [2]float64{})
+	in := recordMain(ttWorkout(900, 1800, 600, even(3.6), [2]float64{}), 900, 1800)
 	s, ok := SuggestTestSegment(in, TestProtocolTT30)
 	if !ok || s.StartOffset != 900 || s.Coverage < .999 || s.Expected != "supported" || len(s.Checks) != 0 {
 		t.Fatalf("suggestion %+v", s)
@@ -68,10 +74,28 @@ func TestSuggestFindsMainSegmentAndMatchesScoring(t *testing.T) {
 func TestSuggestToleratesOffGridWarmup(t *testing.T) {
 	// Warm-up of 13 minutes: windows stay on the 180 s grid, the suggestion
 	// must still land within a minute of the real start and be countable.
-	in := ttWorkout(780, 1800, 600, even(3.6), [2]float64{})
+	in := recordMain(ttWorkout(780, 1800, 600, even(3.6), [2]float64{}), 780, 1800)
 	s, ok := SuggestTestSegment(in, TestProtocolTT30)
 	if !ok || math.Abs(s.StartOffset-780) > 60+1e-9 || s.Expected == "not_counted" {
 		t.Fatalf("suggestion %+v", s)
+	}
+}
+
+func TestInterruptedTT30CannotBeScoredFromOtherSteps(t *testing.T) {
+	in := ttWorkout(900, 472, 600, even(3.1), [2]float64{})
+	// Without a recorded main step the preview requires explicit bounds.
+	s, fits := SuggestTestSegment(in, TestProtocolTT30)
+	if !fits || s.Expected != "not_counted" || !slices.Contains(codes(s.Checks), "test_main_confirmation_required") {
+		t.Fatalf("unstructured suggestion %+v", s)
+	}
+	in = recordMain(in, 900, 472)
+	s, fits = SuggestTestSegment(in, TestProtocolTT30)
+	if fits || !s.RecordedMain || s.StartOffset != 900 || s.Duration != 472 || s.Expected != "not_counted" {
+		t.Fatalf("interrupted suggestion %+v", s)
+	}
+	in.Effort = &Effort{Kind: "maximal_time_trial", Segment: &EffortSegment{StartOffset: 0, Duration: 1800, Protocol: TestProtocolTT30}}
+	if r := Single(in); r.Race != nil {
+		t.Fatalf("legacy mixed-step label scored: %+v", r.Race)
 	}
 }
 

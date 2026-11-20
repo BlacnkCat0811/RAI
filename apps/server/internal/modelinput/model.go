@@ -25,6 +25,10 @@ const (
 var ErrInvalid = errors.New("model_input_invalid")
 var ErrConflict = errors.New("model_input_conflict")
 var ErrNotFound = errors.New("model_input_not_found")
+var ErrEffortAlreadyConfirmed = errors.New("workout_effort_already_confirmed")
+var ErrTT30MainUnconfirmed = errors.New("tt30_main_unconfirmed")
+var ErrTT30MainIncomplete = errors.New("tt30_main_incomplete")
+var ErrTT30MainBounds = errors.New("tt30_main_bounds_mismatch")
 
 var payloadFields = map[string][]string{
 	"hr_reference":               {"maxHR", "restingHR", "measuredAt", "restingMeasuredAt", "method", "unit"},
@@ -336,7 +340,11 @@ const (
 // inside the Workout is checked by the model against the recorded timeline.
 func validateEffortSegment(mode string, raw any) error {
 	seg, ok := raw.(map[string]any)
-	if !ok || len(seg) != 3 {
+	if !ok || len(seg) < 3 || len(seg) > 4 {
+		return ErrInvalid
+	}
+	confirmed, _ := seg["confirmedActualBounds"].(bool)
+	if len(seg) == 4 && (mode != "maximal_time_trial" || !confirmed) {
 		return ErrInvalid
 	}
 	// Over HTTP the strict decoder keeps numbers as json.Number; number()

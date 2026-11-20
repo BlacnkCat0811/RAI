@@ -3,7 +3,7 @@ import Testing
 @testable import ProductCore
 
 /// Shapes follow the Go JSON tags of athletemodel/fieldtest.go and
-/// runfitness/test.go (API 1.20.0).
+/// runfitness/test.go.
 @Suite struct FieldTestTests {
   private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     try JSONDecoder().decode(T.self, from: Data(json.utf8))
@@ -95,10 +95,20 @@ import Testing
     #expect(round == intent)
   }
 
+  @Test func decodesIncompleteRecordedMain() throws {
+    let s = try decode(FieldTestSuggestion.self, """
+    {"schemaVersion":"rai.field_test_suggestion/1","workoutID":"w","fits":false,
+     "segment":{"protocol":"rai.tt30/1","startOffsetSeconds":900,"durationSeconds":472.8,"coverage":0,
+     "recordedMain":true,"expectedStatus":"not_counted","checks":[{"code":"test_main_incomplete","level":"invalid"}]}}
+    """)
+    #expect(!s.fits && s.segment.recordedMain == true && s.segment.invalid && s.segment.durationSeconds == 472.8)
+  }
+
   @Test func everyServerCheckCodeHasText() {
     for code in ["readiness_low", "high_intensity_recovery_pending", "recent_test", "indoor_not_counted", "segment_coverage_low", "segment_coverage_limited",
                  "record_too_short", "distance_cross_check_missing", "weather_downweighted", "weather_no_upgrade", "positive_split_large",
-                 "hr_reference_estimated", "hrmax_review_suggested", "features_unavailable"] {
+                 "hr_reference_estimated", "hrmax_review_suggested", "features_unavailable",
+                 "test_main_incomplete", "test_main_bounds_mismatch", "test_main_confirmation_required"] {
       #expect(FieldTestText.check(code) != code, "missing text for \(code)")
     }
   }

@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -47,7 +48,11 @@ func TestLactateThresholdPublishedWithRunningFitness(t *testing.T) {
 				t.Fatalf("threshold_test label rejected: %v", err)
 			}
 			if err := effort(today, trial, modelinput.Payload{"mode": "maximal_time_trial",
-				"segment": map[string]any{"startOffsetSeconds": 0.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30}}); err != nil {
+				"segment": map[string]any{"startOffsetSeconds": 0.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30}}); !errors.Is(err, modelinput.ErrTT30MainUnconfirmed) {
+				t.Fatalf("test without recorded steps or manual confirmation: %v", err)
+			}
+			if err := effort(today, trial, modelinput.Payload{"mode": "maximal_time_trial",
+				"segment": map[string]any{"startOffsetSeconds": 0.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30, "confirmedActualBounds": true}}); err != nil {
 				t.Fatalf("time trial with main segment rejected: %v", err)
 			}
 			if err := effort(today, trial, modelinput.Payload{"mode": "maximal_time_trial"}); err == nil {

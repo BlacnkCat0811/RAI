@@ -115,7 +115,9 @@ func (s *Store) ReadFieldTestSuggestion(ctx context.Context, p syncing.Principal
 	analysis.Mark(ctx, "field_test_inputs")
 	if startOffset != nil {
 		out.Segment = rf.EvaluateTestSegment(in, protocol, *startOffset)
-		out.Fits = !slices.ContainsFunc(out.Segment.Checks, func(c rf.TestCheck) bool { return c.Code == "record_too_short" })
+		out.Fits = !slices.ContainsFunc(out.Segment.Checks, func(c rf.TestCheck) bool {
+			return c.Code == "record_too_short" || c.Code == "test_main_incomplete" || c.Code == "test_main_bounds_mismatch"
+		})
 	} else {
 		out.Segment, out.Fits = rf.SuggestTestSegment(in, protocol)
 	}
@@ -506,6 +508,9 @@ func fieldTestWatchWorkout(pr rf.TestProtocol, pacing rf.TestPacing) am.WatchWor
 	main := am.WatchStep{Kind: "work", Goal: secs(pr.Seconds)}
 	if pacing.TargetRange != nil {
 		r := *pacing.TargetRange
+		if pr.ID == rf.TestProtocolTT30 && pacing.StartSpeed != nil {
+			r.Low = min(r.Low, *pacing.StartSpeed*(1-rf.TestPacingBand))
+		}
 		main.SpeedRange, main.Metric = &r, "average"
 	}
 	name := "RAI 30 分钟计时测试"

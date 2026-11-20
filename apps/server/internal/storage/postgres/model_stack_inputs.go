@@ -62,7 +62,7 @@ func stackInputs(ctx context.Context, tx pgx.Tx, dataset string, captured time.T
  (SELECT i.id FROM athlete_model_inputs i
   WHERE i.dataset_id=$1 AND i.created_at<=$2 AND i.input_schema=ANY($3::text[]) AND i.revokes_id IS NULL
     AND i.effective_from<=CASE WHEN i.kind='workout_effort' THEN $2 ELSE $5 END
-    AND (i.effective_through IS NULL OR i.effective_through>CASE WHEN i.kind='workout_effort' THEN $2 ELSE $4 END)
+    AND (i.kind='workout_effort' OR i.effective_through IS NULL OR i.effective_through>$4)
     AND (i.kind<>'workout_effort' OR $6::text[] IS NULL OR lower(i.payload->>'workoutID')=ANY($6::text[]))
   UNION
   (SELECT i.id FROM athlete_model_inputs i WHERE $7 AND i.dataset_id=$1 AND i.created_at<=$2

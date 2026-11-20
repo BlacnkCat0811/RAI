@@ -40,6 +40,9 @@
     可选 `segment{startOffsetSeconds,durationSeconds,protocol}`（整数秒，自 Workout 开始；`protocol` 为 `rai.tt30/1`（仅
     `maximal_time_trial`，1680–1920 秒）、`rai.controlled25/1`（仅 `controlled_threshold`，1380–1620 秒）或 `user_defined/1`（≥60 秒））；
     `maximal_time_trial`／`controlled_threshold` 必须带主段；`rai.speed6/1`（仅 `speed_test`，330–390 秒）。主段数字按 JSON 数值校验。测试类标注只按主段计成绩，`race` 无主段时按整次记录。
+    30 分钟计时跑有实跑分段时，提交范围必须对齐已完成的主段（约 30 分钟，边界精度容差 2 秒）。无可识别分段时，用户核对实际主段后在 `segment` 附 `confirmedActualBounds: true`。
+    主段提前结束、边界不符或未确认时分别返回 `422 tt30_main_incomplete`、`tt30_main_bounds_mismatch`、`tt30_main_unconfirmed`。
+    同一输入 ID 重试返回原回执；不同 ID 重复确认当前标注返回 `409 workout_effort_already_confirmed`。每次运动取最新标注，撤销后以普通跑处理。
     标注只改变模型输入，不修改 HealthKit 事实
   - `hr-references` 的 `method` 新增 `age_estimated`：仅在用户显式选择“暂用年龄估计”时提交，跑力据此一律为有限、敏感性范围加宽
 
@@ -177,14 +180,16 @@
   `checks`（`readiness_low`、`high_intensity_recovery_pending`、`hr_reference_missing`、`hr_reference_estimated`、`recent_test`，均为建议不阻断）、`pacing`（`basis`
   state／recent_performance／perceived_effort_only、`startSpeedMPS`=vT（速度测试为 v6）、`targetSpeedMPS`=能力曲线主段时长的速度、`targetSpeedRange`（目标 ±2% 配速带）、`reasonCodes`）、
   `due`（never／not_due／due ≥56 天／overdue ≥84 天）、`lastTestDay`、`daysSinceLast`、`watchWorkout`（热身 900 秒、主段 1800 秒或 360 秒、放松 600 秒；
-  有配速范围时主段带平均速度提醒）。近期成绩两个参数须同时给出（3 km–全马、150–900 秒/公里，否则 `422 invalid_recent_performance`），
+  有配速范围时主段带平均速度提醒，30 分钟测试的提醒带覆盖建议起跑速度）。近期成绩两个参数须同时给出（3 km–全马、150–900 秒/公里，否则 `422 invalid_recent_performance`），
   只用于本次配速建议，不存储、不进入模型
 - `GET /v2/analysis/running-fitness/tests?limit=`（1–50，缺省 20）— `rai.field_tests/1`：已确认的 30 分钟计时跑与 6 分钟速度测试，按开跑时间从新到旧；
   `segment`（按当前特征评估确认的实际主段时长；同输入的阈值产物提示心率未稳定时附 `hr_not_settled` 建议）、`status`（按完跑日发布判定 counted／limited／not_counted）、`updating`
   （完跑日等待发布，此时不给 `after`）、`before`／`after`（开跑前一日／完跑日的干净发布：阈值速度与配速、阈值维度状态、
   阈值配速依据与阈值心率及方法、`thresholdHeartRateBasis`（仅当乳酸阈值与该日跑力输入一致；conflict 时不是可用阈值心率）、速度维度 `speedMPS`／`speedPaceSecondsPerKm`／`speedStatus`、5K／10K 预测、Z4、Z5；开跑前一日没有干净发布时按该日结束时回放，`replayed=true` 且无阈值心率）
-- `GET /v2/workouts/{id}/test-suggestion?protocol=[&startOffsetSeconds=]` — `rai.field_test_suggestion/1`（带 `startOffsetSeconds` 时评估该起点而非搜索，确认页微调用；非法值 `422 invalid_start_offset`）：`fits`、`segment`（整分钟起点、覆盖、主段均速与距离、
-  前后半程速度比、`expectedStatus`、`checks`）。起点取模型会计分（覆盖 ≥0.75）且主段内稳态距离最大者；无特征时 `409 features_not_ready`
+- `GET /v2/workouts/{id}/test-suggestion?protocol=[&startOffsetSeconds=]` — `rai.field_test_suggestion/1`。提供 `startOffsetSeconds` 时评估指定的整秒起点；非法值 `422 invalid_start_offset`。
+  返回 `fits`、`segment`（起点、时长、覆盖、主段均速与距离、前后半程速度比、`expectedStatus`、`checks`）。
+  30 分钟测试识别到活动分段时带 `recordedMain=true`；提前结束时返回实际主段时长、`fits=false` 和 `test_main_incomplete`。
+  无可识别分段、且未指定起点时返回 `test_main_confirmation_required`，由用户选择实际起点。6 分钟测试仍以最快 360 秒窗口建议起点。无特征时 `409 features_not_ready`。
 - `POST /v2/analysis/running-fitness/reanalyses` — 头 `Idempotency-Key`（1–128 字符）必填；正文
   `{"workoutIDs":[…≤100]}` 或 `{"from":"YYYY-MM-DD","to":"YYYY-MM-DD"}`，另需 `"view":"revised"`、`"referencePolicy":"current_effective"`、
   `"algorithmVersion":"v1"`（只能指定 active 栈的算法，不能选任意代码）。同键同请求返回同一操作，同键不同请求 `409 idempotency_conflict`，

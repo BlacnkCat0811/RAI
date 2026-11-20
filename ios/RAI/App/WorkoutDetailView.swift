@@ -201,10 +201,10 @@ struct WorkoutDetail: View {
           Button(effortMenuName(kind)) {
             segmentStartMinute = min(10, maxSegmentStart(kind))
             segmentKind = kind
-            if let proto = FieldTestProtocol.of(effortKind: kind) {
+            if kind == "speed_test" {
               // The server suggests the start the model would count.
               Task {
-                if case .success(let s) = await model.fieldTestSuggestion(workout.id, protocol: proto), s.fits, segmentKind == kind {
+                if case .success(let s) = await model.fieldTestSuggestion(workout.id, protocol: FieldTestProtocol.speed6), s.fits, segmentKind == kind {
                   segmentStartMinute = min(Int(s.segment.startOffsetSeconds / 60), maxSegmentStart(kind))
                 }
               }
@@ -214,7 +214,13 @@ struct WorkoutDetail: View {
         Button(RunningFitnessText.effortName("sprint_test")) { submitEffort("sprint_test") }
       }
       .sheet(item: Binding(get: { segmentKind.map(EffortSegmentChoice.init) }, set: { segmentKind = $0?.kind })) { choice in
-        segmentSheet(choice.kind).raiSheet()
+        if choice.kind == "maximal_time_trial" {
+          NavigationStack {
+            FieldTestConfirmView(model: model, workoutID: workout.id, protocolID: FieldTestProtocol.tt30)
+          }.raiSheet()
+        } else {
+          segmentSheet(choice.kind).raiSheet()
+        }
       }
   }
 
@@ -225,7 +231,6 @@ struct WorkoutDetail: View {
 
   private func segmentSeconds(_ kind: String) -> Int {
     switch kind {
-    case "maximal_time_trial": 1800
     case "speed_test": 360
     default: 1500
     }
@@ -241,7 +246,6 @@ struct WorkoutDetail: View {
 
   private func segmentProtocol(_ kind: String) -> String {
     switch kind {
-    case "maximal_time_trial": FieldTestProtocol.tt30
     case "speed_test": FieldTestProtocol.speed6
     default: "rai.controlled25/1"
     }
@@ -262,9 +266,7 @@ struct WorkoutDetail: View {
     return NavigationStack {
       Form {
         Section {
-          Text(kind == "maximal_time_trial"
-            ? "热身后全力、均匀地跑满 30 分钟。主段用于校准阈值配速，后 20 分钟的平均心率作为阈值心率的现场估计。"
-            : kind == "speed_test"
+          Text(kind == "speed_test"
               ? "热身后全力、均匀地跑 6 分钟。以主段内最快的连续 6 分钟计速度能力（v6、Z5）。"
               : "热身后按体感（吃力但可持续）均匀跑 25 分钟，不追配速。它只提供稳定心率，不当作全力成绩。")
             .font(.callout)

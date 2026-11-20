@@ -94,6 +94,7 @@ public struct FieldTestSegment: Codable, Equatable, Sendable {
   public var startOffsetSeconds: Double, durationSeconds: Double
   public var coverage: Double
   public var meanSpeedMPS: Double?, distanceM: Double?, halfSplitRatio: Double?
+  public var recordedMain: Bool?
   /// supported | limited | not_counted
   public var expectedStatus: String
   public var checks: [FieldTestCheck]
@@ -238,6 +239,9 @@ public enum FieldTestText {
     case "segment_coverage_low": return "主段里平稳配速不足 75%（有停顿或大幅变速），这次不会计入"
     case "segment_coverage_limited": return "主段有少量停顿或变速，结果可信度降低"
     case "record_too_short": return "所选主段超出记录范围，无法作为" + FieldTestProtocol.name(id)
+    case "test_main_incomplete": return "主段提前结束，按普通跑步分析"
+    case "test_main_bounds_mismatch": return "所选时间与手表记录的主段不符"
+    case "test_main_confirmation_required": return "请选择实际开始全力跑的时间，并确认连续完成了 30 分钟"
     case "distance_cross_check_missing": return "距离未能交叉核对，结果可信度降低"
     case "weather_downweighted": return "气温或湿度超出 5–25℃ 等理想条件，结果会降权"
     case "weather_no_upgrade": return "0℃ 以下或 30℃ 以上，不会抬高长期跑力"

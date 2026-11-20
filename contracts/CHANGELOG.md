@@ -1,3 +1,8 @@
+## 2026-11-20 — 跑步能力测试主段校验 / OpenAPI 1.27.0
+
+- 30 分钟测试用实跑活动边界及有效时长校验。`test-suggestion` 可返回 `segment.recordedMain`、实际主段时长和未完成原因。无可识别分段时，用户选择实际起点并在提交的 `segment` 附上 `confirmedActualBounds: true`。
+- `workout-efforts` 为未完成、边界不符及未确认的 30 分钟主段返回相应的 422。重复确认当前标注返回 `409 workout_effort_already_confirmed`，同一 ID 的重试重放原回执。撤销最新标注后按普通跑计算。
+
 ## 2026-11-20 — Workout 处理失败可恢复 / OpenAPI 1.26.5
 
 - Worker 的瞬态重试改为 5 s、30 s、5 min、1 h、6 h，每份快照最多领取六次。

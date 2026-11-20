@@ -3,6 +3,8 @@ package runfitness
 import (
 	"math"
 	"slices"
+
+	wf "rai/server/internal/workoutfeatures"
 )
 
 // Field tests (RAI running-ability test plan, 2026-11-18). These functions only
@@ -62,6 +64,7 @@ type TestSegment struct {
 	DistanceM *float64 `json:"distanceM"`
 	// HalfSplitRatio is second-half over first-half mean window speed.
 	HalfSplitRatio *float64 `json:"halfSplitRatio"`
+	RecordedMain   bool     `json:"recordedMain,omitempty"`
 	// Expected is what the model would record if this segment were confirmed:
 	// supported | limited | not_counted.
 	Expected string      `json:"expectedStatus"`
@@ -96,6 +99,19 @@ func evaluateTestSegment(in SingleInput, pr TestProtocol, startOffset float64) T
 	if f == nil || f.Schema == "" {
 		add("features_unavailable", "invalid")
 		return out
+	}
+	if pr.ID == TestProtocolTT30 && f.TT30Main != nil {
+		out.RecordedMain = true
+		if !TT30MainComplete(f.TT30Main) {
+			out.StartOffset = float64(f.TT30Main.StartUs-in.Start) / 1e6
+			out.Duration = float64(f.TT30Main.DurationUs) / 1e6
+			add("test_main_incomplete", "invalid")
+			return out
+		}
+		if !TT30MatchesRecordedMain(f.TT30Main, in.Start, startOffset, pr.Seconds) {
+			add("test_main_bounds_mismatch", "invalid")
+			return out
+		}
 	}
 	elapsed := float64(in.End-in.Start) / 1e6
 	if elapsed < pr.Seconds || startOffset < 0 || startOffset+pr.Seconds > elapsed+1e-6 {
@@ -196,16 +212,32 @@ func evaluateSpeedSegment(in SingleInput, pr TestProtocol, out TestSegment, from
 	return finishTestSegment(in, pr, out, out.StartOffset, indoor)
 }
 
-// SuggestTestSegment slides the main segment over the Workout in whole
-// minutes and returns the start whose segment the model would count (coverage
-// >= 0.75) with the largest steady distance inside it (coverage x mean speed),
-// so a shifted segment that drops fast windows or takes in warm-up loses; the
-// earliest start wins ties. Without any countable start it returns the
-// best-covered one, flagged. ok is false only when no segment fits the record.
+// TT30MainComplete allows two seconds for recorded step boundary precision.
+func TT30MainComplete(main *wf.RecordedTestMain) bool {
+	return main.DurationUs >= 1_798_000_000 && main.EndUs-main.StartUs-main.DurationUs <= 2_000_000
+}
+
+func TT30MatchesRecordedMain(main *wf.RecordedTestMain, start int64, offset, duration float64) bool {
+	if main == nil {
+		return true
+	}
+	from := start + int64(offset*1e6)
+	to := from + int64(duration*1e6)
+	return TT30MainComplete(main) && math.Abs(duration-1800) <= 2 &&
+		from >= main.StartUs-2_000_000 && from <= main.StartUs+2_000_000 && to <= main.EndUs+2_000_000
+}
+
+// SuggestTestSegment previews the recorded TT30 work step. With no recorded
+// boundaries the caller must supply the actual start before it can be scored.
 func SuggestTestSegment(in SingleInput, protocol string) (TestSegment, bool) {
 	pr := TestProtocols[protocol]
 	if pr.ID == "" || in.Features == nil {
 		return EvaluateTestSegment(in, protocol, 0), false
+	}
+	if protocol == TestProtocolTT30 && in.Features.TT30Main != nil {
+		main := in.Features.TT30Main
+		start := math.Round(float64(main.StartUs-in.Start) / 1e6)
+		return EvaluateTestSegment(in, protocol, start), TT30MainComplete(main)
 	}
 	elapsed := float64(in.End-in.Start) / 1e6
 	if elapsed < pr.Seconds {
@@ -220,29 +252,8 @@ func SuggestTestSegment(in SingleInput, protocol string) (TestSegment, bool) {
 		}
 		return EvaluateTestSegment(in, protocol, start), true
 	}
-	best, bestCover := -1.0, -1.0
-	bestDist, coverStart := -1.0, 0.0
-	for start := 0.0; start+pr.Seconds <= elapsed+1e-6; start += 60 {
-		from := in.Start + int64(start*1e6)
-		to := from + int64(pr.Seconds*1e6)
-		var dist, covered float64
-		for _, w := range in.Features.Segments {
-			if w.Kind == "steady" && w.Start >= from && w.End <= to && w.Speed > 0 {
-				dist += w.Speed * w.Seconds
-				covered += w.Seconds
-			}
-		}
-		if covered/pr.Seconds > bestCover+1e-12 {
-			bestCover, coverStart = covered/pr.Seconds, start
-		}
-		if covered/pr.Seconds >= .75 && dist > bestDist+1e-9 {
-			best, bestDist = start, dist
-		}
-	}
-	if best < 0 {
-		best = coverStart
-	}
-	return EvaluateTestSegment(in, protocol, best), true
+	return TestSegment{Protocol: protocol, Duration: pr.Seconds, Expected: "not_counted",
+		Checks: []TestCheck{{"test_main_confirmation_required", "advice"}}}, true
 }
 
 // RecentPerformance is a user-entered recent result used only to suggest a

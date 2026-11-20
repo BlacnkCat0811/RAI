@@ -1,6 +1,7 @@
 package workoutfeatures
 
 import (
+	"encoding/json"
 	"math"
 	"sort"
 
@@ -31,7 +32,7 @@ const (
 
 // RunFitnessPolicy is hashed into the features configuration.
 func RunFitnessPolicy() string {
-	return "segment180-greedy;warmup120;resume90;hr-gap15;speed-gap10;hr-median15;speed-mean10;cycle3x-600s;best60/90/120-native5;best180/360/720/1200/2400-native10;block900-after600;peak-hr15/v1"
+	return "segment180-greedy;warmup120;resume90;hr-gap15;speed-gap10;hr-median15;speed-mean10;cycle3x-600s;best60/90/120-native5;best180/360/720/1200/2400-native10;block900-after600;peak-hr15;tt30-recorded-main/v2"
 }
 
 // RunFitnessSegment is one deterministic 180-second window, or one
@@ -93,6 +94,7 @@ type RunFitnessFeatures struct {
 	RunningSeconds float64             `json:"runningSeconds"`
 	LongestRun     float64             `json:"longestContinuousRunSeconds"`
 	Segments       []RunFitnessSegment `json:"segments"`
+	TT30Main       *RecordedTestMain   `json:"tt30Main,omitempty"`
 	Best           []RunFitnessBest    `json:"best"`
 	Blocks         []RunFitnessBlock   `json:"longRunBlocks"`
 	// PeakHR15 is the highest heart rate held for at least 15 seconds after
@@ -108,6 +110,50 @@ type RunFitnessFeatures struct {
 	SampleSeconds *float64 `json:"medianNativeSpeedIntervalSeconds"`
 }
 
+// RecordedTestMain uses the public activity timestamps and active duration.
+// It represents the observed work step even when the athlete advanced early.
+type RecordedTestMain struct {
+	StartUs    int64 `json:"startUs"`
+	EndUs      int64 `json:"endUs"`
+	DurationUs int64 `json:"durationUs"`
+}
+
+// TT30MainActivity recognizes consecutive running steps of the guided test
+// by their boundaries and the nominal 15-minute warm-up.
+// Records with another layout need explicit confirmation of the actual bounds.
+func TT30MainActivity(s RawWorkoutSnapshot) *RecordedTestMain {
+	if len(s.Activities) < 2 || len(s.Activities) > 3 {
+		return nil
+	}
+	steps := append([]Activity(nil), s.Activities...)
+	sort.Slice(steps, func(i, j int) bool { return steps[i].Start < steps[j].Start })
+	first, main := steps[0], steps[1]
+	const tolerance = 2_000_000
+	if first.Start < s.Start || first.Start-s.Start > tolerance ||
+		first.End == nil || main.End == nil || *first.End <= first.Start || *main.End <= main.Start ||
+		absTimeDifference(*first.End, main.Start) > tolerance ||
+		main.DurationUs <= 0 || *main.End > s.End || first.DurationUs < 780_000_000 || first.DurationUs > 1_020_000_000 {
+		return nil
+	}
+	if len(steps) == 3 {
+		last := steps[2]
+		if last.Start >= s.End || absTimeDifference(*main.End, last.Start) > tolerance {
+			return nil
+		}
+	}
+	for _, step := range steps {
+		var config struct {
+			ActivityType int64 `json:"activityType"`
+		}
+		if json.Unmarshal(step.Configuration, &config) != nil || config.ActivityType != 37 {
+			return nil
+		}
+	}
+	return &RecordedTestMain{StartUs: main.Start, EndUs: *main.End, DurationUs: min(main.DurationUs, *main.End-main.Start)}
+}
+
+func absTimeDifference(a, b int64) int64 { return max(a-b, b-a) }
+
 type rfSecond struct {
 	hr, speed, grade       float64 // NaN when unsupported
 	speedGap               float64
@@ -118,7 +164,8 @@ type rfSecond struct {
 
 func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance DistanceChoice, env Environment) *RunFitnessFeatures {
 	out := &RunFitnessFeatures{Schema: RunFitnessSchema, Policy: RunFitnessPolicy(), Segments: []RunFitnessSegment{}, Best: []RunFitnessBest{}, Blocks: []RunFitnessBlock{},
-		DistanceM: distance.Preferred, Elapsed: float64(s.End-s.Start) / 1e6, Indoor: env.Indoor, TemperatureC: env.TemperatureC, Humidity: env.Humidity}
+		DistanceM: distance.Preferred, Elapsed: float64(s.End-s.Start) / 1e6, Indoor: env.Indoor, TemperatureC: env.TemperatureC, Humidity: env.Humidity,
+		TT30Main: TT30MainActivity(s)}
 	out.DistanceCheck = "unavailable"
 	ratio := distance.DifferenceRatio
 	if distance.RouteDifferenceRatio != nil && (ratio == nil || *distance.RouteDifferenceRatio > *ratio) {

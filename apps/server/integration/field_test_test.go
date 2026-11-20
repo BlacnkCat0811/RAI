@@ -55,18 +55,25 @@ func fieldTestPayloadWith(t *testing.T, f *fixture, id string, start time.Time, 
 		}
 	}
 	source := `{"bundleID":"com.apple.health","version":"11.0","productType":"Watch7,1","operatingSystemVersion":"11.0"}`
+	activities := make([]string, 0, 3)
+	boundaries := []int{0, 900, 900 + mainSecs, seconds}
+	for i := range 3 {
+		a, b := boundaries[i], boundaries[i+1]
+		activities = append(activities, fmt.Sprintf(`{"startUs":%d,"endUs":%d,"durationUs":%d,"configuration":{"activityType":37,"locationType":2,"swimmingLocationType":0}}`,
+			start.UnixMicro()+int64(a)*1e6, start.UnixMicro()+int64(b)*1e6, int64(b-a)*1e6))
+	}
 	return []byte(fmt.Sprintf(`{
 		"protocolVersion":6,
 		"datasetID":%q,"datasetEpoch":%q,"collectorEpoch":%q,"workoutID":%q,
 		"startUs":%d,"endUs":%d,
 		"source":%s,
 		"metadata":{"HKTimeZone":"Asia/Shanghai","HKIndoorWorkout":false,"HKWeatherTemperature":{"value":16,"unit":"degC"},"HKWeatherHumidity":{"value":0.5,"unit":"1"}},
-		"workout":{"activityType":37,"durationUs":%d,"totalDistance":{"value":%g,"unit":"m"}},
+		"workout":{"activityType":37,"durationUs":%d,"totalDistance":{"value":%g,"unit":"m"},"activities":[%s]},
 		"streams":[{"type":%q,"unit":"count/min","status":"complete","samples":[%s]},
 		 {"type":"HKQuantityTypeIdentifierRunningSpeed","unit":"m/s","status":"complete","samples":[%s]}],
 		"routes":[{"points":[%s]}]
 	}`, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, id,
-		start.UnixMicro(), start.Add(time.Duration(seconds)*time.Second).UnixMicro(), source, int64(seconds)*1_000_000, distance,
+		start.UnixMicro(), start.Add(time.Duration(seconds)*time.Second).UnixMicro(), source, int64(seconds)*1_000_000, distance, strings.Join(activities, ","),
 		v6HRType, strings.Join(hr, ","), strings.Join(speed, ","), strings.Join(route, ",")))
 }
 
@@ -78,9 +85,12 @@ func TestFieldTestSuggestConfirmAndHistory(t *testing.T) {
 	ctx := context.Background()
 	tt := "6a1f3c2e-1d4b-4f6a-9b1e-2c3d4e5f6a71"
 	easyA, easyB := "6a1f3c2e-1d4b-4f6a-9b1e-2c3d4e5f6a72", "6a1f3c2e-1d4b-4f6a-9b1e-2c3d4e5f6a73"
-	today, _ := runStackDay(t, f, []stackDayRun{{id: easyA, day: -12, version: "11.0", hr: steadyHR}, {id: easyB, day: -8, version: "11.0", hr: steadyHR}, {id: tt, day: -2, version: "11.0"}},
+	short := syncing.NewID()
+	today, _ := runStackDay(t, f, []stackDayRun{{id: easyA, day: -12, version: "11.0", hr: steadyHR}, {id: easyB, day: -8, version: "11.0", hr: steadyHR}, {id: tt, day: -2, version: "11.0"}, {id: short, day: -1}},
 		stackDayOptions{payloads: map[string]func(*fixture, string, time.Time) []byte{easyA: stackPacePayload(t), easyB: stackPacePayload(t), tt: func(f *fixture, id string, start time.Time) []byte {
 			return fieldTestPayload(t, f, id, start)
+		}, short: func(f *fixture, id string, start time.Time) []byte {
+			return fieldTestPayloadWith(t, f, id, start, 472, 3.1, 160)
 		}}})
 	hash, _ := modelmanifest.CurrentHash()
 	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
@@ -107,11 +117,10 @@ func TestFieldTestSuggestConfirmAndHistory(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].Indoor == nil || *page.Items[0].Indoor {
 		t.Fatalf("outdoor workout summary: %+v, %v", page, err)
 	}
-	// An explicit start is evaluated, not searched: starting in the warm-up
-	// takes in slow windows and loses distance against the suggestion.
+	// An explicit start in the warm-up cannot override the recorded work step.
 	early := 0.0
-	if at, err := f.s.ReadFieldTestSuggestion(ctx, f.p, tt, rf.TestProtocolTT30, &early); err != nil || at.Segment.StartOffset != 0 || !at.Fits ||
-		at.Segment.DistanceM == nil || *at.Segment.DistanceM >= *s.Segment.DistanceM {
+	if at, err := f.s.ReadFieldTestSuggestion(ctx, f.p, tt, rf.TestProtocolTT30, &early); err != nil || at.Fits ||
+		at.Segment.Expected != "not_counted" || !slices.Contains(at.Segment.Checks, rf.TestCheck{Code: "test_main_bounds_mismatch", Level: "invalid"}) {
 		t.Fatalf("explicit start %+v %v", at, err)
 	}
 	late := 3000.0
@@ -130,11 +139,33 @@ func TestFieldTestSuggestConfirmAndHistory(t *testing.T) {
 
 	// Confirm exactly the suggested segment through the existing model input.
 	effortID := syncing.NewID()
-	if _, err := f.s.CommitModelInput(ctx, f.p, modelinput.Request{ID: effortID, Kind: "workout_effort", SubjectKey: "athlete",
+	input := modelinput.Request{ID: effortID, Kind: "workout_effort", SubjectKey: "athlete",
 		EffectiveFrom: today.AddDate(0, 0, -2).Format(time.RFC3339), Provenance: "synthetic integration field test",
 		Payload: modelinput.Payload{"workoutID": tt, "userConfirmed": true, "mode": "maximal_time_trial",
-			"segment": map[string]any{"startOffsetSeconds": s.Segment.StartOffset, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30}}}); err != nil {
+			"segment": map[string]any{"startOffsetSeconds": s.Segment.StartOffset, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30}}}
+	receipt, err := runtimeAPI.CommitModelInput(ctx, f.p, input)
+	if err != nil {
 		t.Fatal(err)
+	}
+	retry, err := runtimeAPI.CommitModelInput(ctx, f.p, input)
+	if err != nil || retry.AcceptedAtUS != receipt.AcceptedAtUS || retry.InputID != effortID {
+		t.Fatalf("retry %+v %v", retry, err)
+	}
+	duplicate := input
+	duplicate.ID = syncing.NewID()
+	if _, err := runtimeAPI.CommitModelInput(ctx, f.p, duplicate); !errors.Is(err, modelinput.ErrEffortAlreadyConfirmed) {
+		t.Fatalf("duplicate should be rejected without a new input: %v", err)
+	}
+	interrupted, err := f.s.ReadFieldTestSuggestion(ctx, f.p, short, rf.TestProtocolTT30, nil)
+	if err != nil || interrupted.Fits || !interrupted.Segment.RecordedMain || interrupted.Segment.Duration != 472 {
+		t.Fatalf("interrupted test preview %+v %v", interrupted, err)
+	}
+	invalid := input
+	invalid.ID = syncing.NewID()
+	invalid.Payload = modelinput.Payload{"workoutID": short, "userConfirmed": true, "mode": "maximal_time_trial",
+		"segment": map[string]any{"startOffsetSeconds": 0.0, "durationSeconds": 1800.0, "protocol": modelinput.ProtocolTT30, "confirmedActualBounds": true}}
+	if _, err := runtimeAPI.CommitModelInput(ctx, f.p, invalid); !errors.Is(err, modelinput.ErrTT30MainIncomplete) {
+		t.Fatalf("interrupted test write: %v", err)
 	}
 	h, err := f.s.ReadFieldTests(ctx, f.p, 20)
 	if err != nil || len(h.Tests) != 1 {
