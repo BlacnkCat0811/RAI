@@ -1,3 +1,14 @@
+## 2026-11-20 — 跑步周期统计 / OpenAPI 1.26.0
+
+- 新增 `GET /v2/workouts/running-statistics`，按开始时间窗口批量返回跑步的距离、时长、已发布负荷、平均心率和个人配速五区 `pace-zones/4` 积分距离。
+
+## 2026-11-19 — 同步快照、VO₂ 原文与课型证据 / OpenAPI 1.25.0
+
+- 同一 Workout UUID 的不同请求分别保留原始字节和接收回执。相同 SHA-256 重放对应回执，状态查询返回最近接收的快照。服务端按内容识别样本、完整序列与路线，补传新增观测时不移动已有事实的身份。
+- 握手新增 `vo2maxRawExtensions=true`。外部 VO₂ 原样保存请求，未知元数据只留在原文。新客户端发送空 `deletedUUIDs`，旧客户端已暂存的删除 UUID 仍可随原页提交，但不产生删除。
+- 跑力证据新增可选 `usedForFit`。跨日生成节奏、阈值与间歇配速时，只认可仍在有效窗口内且参与拟合的相应证据。
+- 执行反馈在实际比较结果变化时追加修订，响应继续以最后一条反馈为当前结果。
+
 ## 2026-11-19 — 五区配速复盘与课型配速目标 / OpenAPI 1.24.0
 
 - `GET /v2/workouts/{id}/pace-analysis` 的 `paceAnalysis` 新增可选 `fiveZoneReview`（`WorkoutFiveZoneReview`：`policyVersion=pace-zones/4`、`summary`、自身 `reference`）。仅启用该策略的模型栈返回；字段存在且版本已知时 `summary` 必填，失败也带具体状态。旧字段 `personal`／`reference`／`absolute`／`defaultView` 不变。

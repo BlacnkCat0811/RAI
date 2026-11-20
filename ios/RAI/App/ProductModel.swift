@@ -33,6 +33,7 @@ enum UserFacingText {
       "device_upload_capacity_exceeded": "服务繁忙，稍后会自动重试",
       "dataset_rate_exceeded": "同步请求过多，稍后自动继续",
       "workout_ingest_backlog_exceeded": "服务器待处理记录较多，稍后重试",
+      "vo2_server_update_required": "请更新服务器以继续外部 VO₂ 同步",
       "request_retry_limit": "请求重试次数已用尽，稍后重试",
       "interrupted": "上传已中断，可再次同步",
       "sync_already_running": "已有同步任务在进行",
@@ -165,7 +166,7 @@ final class ProductModel {
       return
     } catch {
       guard statisticsRequests.accepts(request), !Task.isCancelled else { return }
-      statisticsError = "跑量统计加载失败，请重试。"
+      statisticsError = "跑步统计加载失败，请重试。"
     }
   }
   #if DEBUG

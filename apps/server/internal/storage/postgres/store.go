@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	neturl "net/url"
-	"sync"
 	"time"
 
 	"rai/server/internal/storage/postgres/dbgen"
@@ -21,11 +20,6 @@ import (
 type Store struct {
 	Pool *pgxpool.Pool
 	q    *dbgen.Queries
-
-	// Acceptance serializes backlog accounting per dataset inside one process.
-	// Multi-process races still resolve through the ingest primary key.
-	ingestMu    sync.Mutex
-	ingestLocks map[string]*sync.Mutex
 
 	// limiter holds the request budgets in memory (see Admit).
 	limiter *syncing.Limiter

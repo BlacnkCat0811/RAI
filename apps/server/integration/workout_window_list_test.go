@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"rai/server/internal/httpapi"
+	"rai/server/internal/product"
 	"rai/server/internal/syncing"
 )
 
@@ -76,6 +77,31 @@ func TestWorkoutWindowListMatchesCursorPages(t *testing.T) {
 	for _, bad := range []string{"/v2/workouts?" + window + "&limit=5", "/v2/workouts?fromUs=1", "/v2/workouts?fromUs=5&toUs=5"} {
 		if code, _ := get(bad); code != 422 {
 			t.Fatalf("GET %s status=%d want 422", bad, code)
+		}
+	}
+
+	code, body = get("/v2/workouts/running-statistics?" + window)
+	var stats struct {
+		Items []product.RunningStatisticsWorkout `json:"items"`
+	}
+	if code != 200 || json.Unmarshal(body, &stats) != nil || len(stats.Items) != len(page.Items) {
+		t.Fatalf("GET running statistics status=%d items=%d", code, len(stats.Items))
+	}
+	for i, w := range stats.Items {
+		listed := page.Items[len(page.Items)-1-i]
+		if w.ID != listed.ID || w.StartUs != listed.StartUs || w.DurationS != listed.DurationS ||
+			w.DistanceM == nil || listed.DistanceM == nil || *w.DistanceM != *listed.DistanceM ||
+			w.AverageHeartRateBpm == nil || w.Load != nil || w.PaceZones == nil || len(w.PaceZones) != 0 {
+			t.Fatalf("unexpected statistics projection for item %d", i)
+		}
+		detail, err := f.s.WorkoutDetail(ctx, f.p, w.ID)
+		if err != nil || detail.Workout.AverageHeartRateBpm == nil || *w.AverageHeartRateBpm != *detail.Workout.AverageHeartRateBpm {
+			t.Fatalf("statistics and detail heart rate differ for item %d: %v", i, err)
+		}
+	}
+	for _, bad := range []string{window + "&limit=5", "fromUs=1", "fromUs=5&toUs=5", "fromUs=1&toUs=4000000000000"} {
+		if code, _ := get("/v2/workouts/running-statistics?" + bad); code != 422 {
+			t.Fatalf("GET running statistics with %q status=%d want 422", bad, code)
 		}
 	}
 }

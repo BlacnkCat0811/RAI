@@ -75,9 +75,6 @@ func TestVO2StrictContract(t *testing.T) {
 		{"negative", "invalid_value", func(b *VO2Batch) { b.Facts[0].Quantity.Value = -1 }},
 		{"reverse", "invalid_payload", func(b *VO2Batch) { b.Facts[0].EndUs = b.Facts[0].StartUs - 1 }},
 		{"source", "source_invalid", func(b *VO2Batch) { b.Facts[0].Provenance.SourceRevision.Source.BundleIdentifier = "" }},
-		{"unknown", "unsupported_metadata", func(b *VO2Batch) {
-			b.Facts[0].Metadata["future"] = VO2Metadata{Type: "number", Value: json.RawMessage(`1.25`)}
-		}},
 		{"reserved", "unsupported_metadata", func(b *VO2Batch) {
 			b.Facts[0].Metadata[VO2Reserved] = VO2Metadata{Type: "string", Value: json.RawMessage(`"x"`)}
 		}},

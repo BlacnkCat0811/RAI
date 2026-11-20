@@ -30,8 +30,8 @@ func TestCurrentReleaseIsFrozenWithItsActualCalculationConfigs(t *testing.T) {
 	if len(releases) == 2 {
 		prevH, _ := modelmanifest.Hash(releases[0].Manifest)
 		prev, ok := Lookup("rai-v2-"+prevH[:16], prevH, "Asia/Shanghai")
-		if !ok || prev.SupportsFiveZonePace() {
-			t.Fatalf("previous rollback release must preserve v1 pace review without five-zone: ok=%v fiveZone=%v", ok, prev.SupportsFiveZonePace())
+		if !ok || !prev.SupportsFiveZonePace() {
+			t.Fatalf("previous rollback release must preserve five-zone review: ok=%v fiveZone=%v", ok, prev.SupportsFiveZonePace())
 		}
 	}
 }

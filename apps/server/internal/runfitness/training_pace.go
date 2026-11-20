@@ -319,7 +319,7 @@ func hasValidDailyHREvidence(st State, evalIdx, dailyWindow int) bool {
 
 func hasValidThresholdEvidenceOnDay(st State, evalIdx, raceWindow int) bool {
 	for _, e := range st.Evidence {
-		if !isRaceEvidenceType(e.Type) || e.Duration < 720 || e.Duration > 5400 {
+		if !e.UsedForFit || !isRaceEvidenceType(e.Type) || e.Duration < 720 || e.Duration > 5400 {
 			continue
 		}
 		d, ok := dayIndex(e.Day)
@@ -341,7 +341,7 @@ func resolveVO2MaxV6Anchor(st State, evalIdx int, crossDay bool, raceWindow int)
 	validShortOnEval := func() []shortObs {
 		var xs []shortObs
 		for _, e := range st.Evidence {
-			if !isRaceEvidenceType(e.Type) || e.Duration < 180 || e.Duration > 720 {
+			if !e.UsedForFit || !isRaceEvidenceType(e.Type) || e.Duration < 180 || e.Duration > 720 {
 				continue
 			}
 			d, ok := dayIndex(e.Day)

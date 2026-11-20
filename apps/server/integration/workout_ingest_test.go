@@ -5,6 +5,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,10 +19,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/pressly/goose/v3"
 	"rai/server/internal/admin"
 	"rai/server/internal/httpapi"
 	"rai/server/internal/storage/postgres"
 	"rai/server/internal/syncing"
+	"rai/server/migrations"
 )
 
 // ingestRaw builds the exact raw protocol-6 bytes a client would upload.
@@ -120,7 +123,7 @@ func processAllIngests(t *testing.T, s *postgres.Store) []syncing.WorkoutIngestO
 func ingestRow(t *testing.T, s *postgres.Store, dataset, workoutID string) (raw []byte, state string, attempts int, next *time.Time) {
 	t.Helper()
 	err := s.Pool.QueryRow(context.Background(), `SELECT raw_json,state,attempts,next_attempt_at FROM workout_ingests
-		WHERE dataset_id=$1 AND workout_uuid=$2`, dataset, workoutID).Scan(&raw, &state, &attempts, &next)
+		WHERE dataset_id=$1 AND workout_uuid=$2 ORDER BY id DESC LIMIT 1`, dataset, workoutID).Scan(&raw, &state, &attempts, &next)
 	if err != nil {
 		t.Fatalf("ingest row: %v", err)
 	}
@@ -204,9 +207,8 @@ func TestWorkoutUUIDIngestAcceptCommitReplay(t *testing.T) {
 }
 
 // A newer snapshot of an already committed Workout (the Watch finished syncing
-// more samples after the first upload) replaces the stored bytes, is parsed
-// again and queues a fresh analysis.
-func TestWorkoutUUIDIngestCommittedSnapshotReplaced(t *testing.T) {
+// more samples after the first upload) keeps both requests and queues a fresh analysis.
+func TestWorkoutUUIDIngestCommittedSnapshotAppended(t *testing.T) {
 	f := setup(t)
 	workoutID := syncing.NewID()
 	first := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, workoutID, 121)
@@ -232,22 +234,68 @@ func TestWorkoutUUIDIngestCommittedSnapshotReplaced(t *testing.T) {
 	if status.IngestStatus != "committed" || status.CommitRevision == nil || *status.CommitRevision <= firstRevision ||
 		status.AnalysisStatus != "queued" {
 		var rc string
-		_ = f.s.Pool.QueryRow(context.Background(), `SELECT commit_receipt::text FROM workout_ingests WHERE workout_uuid=$1`, workoutID).Scan(&rc)
+		_ = f.s.Pool.QueryRow(context.Background(), `SELECT commit_receipt::text FROM workout_ingests WHERE workout_uuid=$1 ORDER BY id DESC LIMIT 1`, workoutID).Scan(&rc)
 		t.Fatalf("replaced status: %+v first=%d receipt=%s", status, firstRevision, rc)
 	}
-	if count(t, f, "health_samples") != 2 || count(t, f, "workouts") != 1 || ingestRowCount(t, f.s, f.p.DatasetID) != 1 {
+	if count(t, f, "health_samples") != 2 || count(t, f, "workouts") != 1 || ingestRowCount(t, f.s, f.p.DatasetID) != 2 {
 		t.Fatalf("replacement facts: samples=%d workouts=%d", count(t, f, "health_samples"), count(t, f, "workouts"))
 	}
 
 	// A snapshot that contradicts committed facts is rejected, honestly, and
 	// the earlier facts stay in place.
-	conflicting := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, workoutID, 99, 130)
+	conflicting := bytes.Replace(second, []byte(`"durationUs":60000000`), []byte(`"durationUs":59000000`), 1)
 	acceptIngest(t, f, f.p, conflicting)
 	if outcome := processIngest(t, f.s); outcome.Status != "rejected" {
 		t.Fatalf("conflicting outcome: %+v", outcome)
 	}
 	if count(t, f, "health_samples") != 2 {
 		t.Fatal("conflicting snapshot changed facts")
+	}
+}
+
+func TestWorkoutUUIDIngestPendingSnapshotsKeepOriginalBytes(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	api, worker, _ := runtimeRoles(t, f)
+	limited := *f
+	limited.s = api
+	id := syncing.NewID()
+	second := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, id, 121, 130)
+	first := bytes.Replace(second, []byte("[0,500000,121],"), nil, 1)
+	first = bytes.Replace(first, []byte(`"protocolVersion":6`), []byte(`"protocolVersion":6,"future":"synthetic"`), 1)
+	receipts := []syncing.WorkoutIngestReceipt{
+		acceptIngest(t, &limited, f.p, first),
+		acceptIngest(t, &limited, f.p, second),
+	}
+	if receipts[0].AcceptedAt.Equal(receipts[1].AcceptedAt) {
+		t.Fatal("distinct snapshots received the same receipt")
+	}
+	for i := 0; i < 2; i++ {
+		if outcome := processIngest(t, worker); outcome.Status != "committed" {
+			t.Fatalf("snapshot %d: %+v", i, outcome)
+		}
+		if n := countFor(t, f.s, "workout_samples", f.p.DatasetID, id); n != i+1 {
+			t.Fatalf("snapshot %d: got %d samples", i, n)
+		}
+	}
+	third := bytes.Replace(second, []byte(`"durationUs":60000000`), []byte(`"durationUs":59000000`), 1)
+	acceptIngest(t, &limited, f.p, third)
+	if outcome := processIngest(t, worker); outcome.Status != "rejected" {
+		t.Fatalf("conflicting snapshot: %+v", outcome)
+	}
+	for i, raw := range [][]byte{first, second, third} {
+		var stored []byte
+		if err := f.s.Pool.QueryRow(ctx, `SELECT raw_json FROM workout_ingests
+			WHERE dataset_id=$1 AND workout_uuid=$2 AND payload_sha256=sha256($3::bytea)`,
+			f.p.DatasetID, id, raw).Scan(&stored); err != nil || !bytes.Equal(raw, stored) {
+			t.Fatalf("snapshot %d lost its original bytes: %v", i, err)
+		}
+		if i < len(receipts) && !acceptIngest(t, &limited, f.p, raw).AcceptedAt.Equal(receipts[i].AcceptedAt) {
+			t.Fatalf("snapshot %d replay changed its receipt", i)
+		}
+	}
+	if n := ingestRowCount(t, f.s, f.p.DatasetID); n != 3 {
+		t.Fatalf("replay changed the ledger: %d rows", n)
 	}
 }
 
@@ -374,8 +422,7 @@ func TestWorkoutUUIDIngestHTTPAcceptAndStatus(t *testing.T) {
 		accepted.IngestStatus != "accepted" || accepted.WorkoutID != workoutID {
 		t.Fatalf("acceptance body: %v %s", err, first.Body.String())
 	}
-	if replay := post(workoutID, ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch,
-		f.enrollment.CollectorEpoch, workoutID, 199)); replay.Code != 200 {
+	if replay := post(workoutID, raw); replay.Code != 200 {
 		t.Fatalf("replay POST: %d %s", replay.Code, replay.Body.String())
 	} else {
 		var receipt syncing.WorkoutIngestReceipt
@@ -721,4 +768,95 @@ func TestWorkoutUUIDIngestTransientRetryNeverRejects(t *testing.T) {
 	if countFor(t, f.s, "workouts", f.p.DatasetID, recovered) != 1 {
 		t.Fatal("recovered ingest missing workout")
 	}
+}
+
+func TestWorkoutUUIDIngestMigrationRetainsLegacyFactsAndDeletionBarrier(t *testing.T) {
+	ctx := context.Background()
+	f := setupWithMigration(t, func(ctx context.Context, url string) error {
+		db, err := sql.Open("pgx", url)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		provider, err := goose.NewProvider(goose.DialectPostgres, db, migrations.Files)
+		if err != nil {
+			return err
+		}
+		_, err = provider.UpTo(ctx, 72)
+		return err
+	})
+	id := syncing.NewID()
+	full := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, id, 121, 130)
+	first := bytes.Replace(full, []byte("[0,500000,121],"), nil, 1)
+	b, err := syncing.DecodeWorkoutPayloadJSON(first)
+	if err != nil || len(b.Samples) != 1 {
+		t.Fatalf("legacy fixture decode: %v", err)
+	}
+	w, sample := b.Workout, b.Samples[0]
+	wRaw, wHash := w.Canonical()
+	_, sampleHash := sample.Canonical()
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO workouts(dataset_id,workout_uuid,event_start,event_end,activity_type,duration_us,
+		source_bundle_id,content_sha256,entity_revision,payload)
+		VALUES($1,$2,$3,$4,37,60000000,$5,$6,1,$7)`,
+		f.p.DatasetID, id, time.UnixMicro(*w.StartUs), time.UnixMicro(*w.EndUs), w.Source.BundleID, wHash, wRaw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO health_samples(dataset_id,sample_uuid,sample_type,event_start,event_end,value_numeric,
+		unit,source_bundle_id,content_sha256,entity_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,1)`,
+		f.p.DatasetID, sample.UUID, sample.Type, time.UnixMicro(*sample.StartUs), time.UnixMicro(*sample.EndUs),
+		sample.Quantity.Value, sample.Quantity.Unit, sample.Source.BundleID, sampleHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO workout_samples(dataset_id,workout_uuid,sample_type,sample_uuid) VALUES($1,$2,$3,$4)`,
+		f.p.DatasetID, id, sample.Type, sample.UUID); err != nil {
+		t.Fatal(err)
+	}
+	var accepted time.Time
+	if err = f.s.Pool.QueryRow(ctx, `INSERT INTO workout_ingests(dataset_id,workout_uuid,raw_json,payload_bytes,device_id,dataset_epoch,
+		collector_epoch,state,accepted_at,next_attempt_at,finished_at,commit_revision)
+		VALUES($1,$2,$3,octet_length($3::bytea),$4,$5,$6,'committed',now(),now(),now(),1)
+		RETURNING accepted_at`, f.p.DatasetID, id, first, f.p.DeviceID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch).
+		Scan(&accepted); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-71 imports kept the wire payload in JSONB.
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO workout_imports(dataset_id,workout_uuid,bundle_sha256,payload,receipt)
+		VALUES($1,$2,sha256($3::bytea),convert_from($3,'UTF8')::jsonb,'{}')`, f.p.DatasetID, id, first); err != nil {
+		t.Fatal(err)
+	}
+	if err = admin.Migrate(ctx, f.s.Pool.Config().ConnString()); err != nil {
+		t.Fatal(err)
+	}
+	if r := acceptIngest(t, f, f.p, first); !r.AcceptedAt.Equal(accepted) {
+		t.Fatal("migration changed acceptance receipt")
+	}
+	acceptIngest(t, f, f.p, full)
+	if o := processIngest(t, f.s); o.Status != "committed" || count(t, f, "workout_samples") != 2 {
+		t.Fatalf("legacy sample was duplicated or supplement rejected: %+v", o)
+	}
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO entity_tombstones(dataset_id,sample_type,sample_uuid,deleted_rev,reason)
+		VALUES($1,$2,$3,2,'synthetic');`, f.p.DatasetID, sample.Type, sample.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.Pool.Exec(ctx, `DELETE FROM health_samples WHERE dataset_id=$1 AND sample_type=$2 AND sample_uuid=$3`,
+		f.p.DatasetID, sample.Type, sample.UUID); err != nil {
+		t.Fatal(err)
+	}
+	acceptIngest(t, f, f.p, append(full, ' '))
+	if o := processIngest(t, f.s); o.ErrorCode != "workout_legacy_child_deleted" || count(t, f, "workout_samples") != 1 {
+		t.Fatalf("legacy deletion barrier was bypassed: %+v", o)
+	}
+
+	// Explicit root deletion clears all snapshot bodies and fences new uploads.
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO entity_tombstones(dataset_id,sample_type,sample_uuid,deleted_rev,reason)
+		VALUES($1,$2,$3,3,'synthetic')`, f.p.DatasetID, syncing.WorkoutType, id); err != nil {
+		t.Fatal(err)
+	}
+	var retained int
+	if err = f.s.Pool.QueryRow(ctx, `SELECT count(*) FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$2 AND raw_json IS NOT NULL`,
+		f.p.DatasetID, id).Scan(&retained); err != nil || retained != 0 {
+		t.Fatalf("root deletion left raw bodies: %d %v", retained, err)
+	}
+	_, err = f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, full), full)
+	requireSyncCode(t, err, "workout_deleted")
 }

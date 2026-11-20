@@ -2,9 +2,9 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"sync"
 	"time"
 
 	"rai/server/internal/syncing"
@@ -12,39 +12,22 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// lockIngestDataset serializes quota accounting and the insert for one
-// dataset. The table has no dataset foreign key, so this gate must not be
-// replaced by a datasets row lock; a first upload can arrive while a fact
-// import holds that row.
-func (s *Store) lockIngestDataset(dataset string) func() {
-	s.ingestMu.Lock()
-	if s.ingestLocks == nil {
-		s.ingestLocks = make(map[string]*sync.Mutex)
-	}
-	lock := s.ingestLocks[dataset]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		s.ingestLocks[dataset] = lock
-	}
-	s.ingestMu.Unlock()
-	lock.Lock()
-	return lock.Unlock
-}
-
-// AcceptWorkoutIngest stores the first raw protocol-6 payload for a UUID. It
-// intentionally does not decode facts and never takes the dataset row lock.
-// The worker owns semantic validation and all fact writes.
+// AcceptWorkoutIngest queues an immutable snapshot without taking the dataset
+// row lock. The worker validates and projects facts in its own transaction.
 func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, envelope syncing.WorkoutIngestEnvelope, raw []byte) (json.RawMessage, error) {
 	if len(raw) == 0 || len(raw) > syncing.MaxWorkoutBundleBytes {
 		return nil, syncing.Fail(413, "bundle_too_large")
 	}
-	release := s.lockIngestDataset(p.DatasetID)
-	defer release()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	// Serialize byte accounting across API processes without blocking the
+	// worker's dataset row lock.
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('rai.workout_ingest:'||$1, 0))`, p.DatasetID); err != nil {
+		return nil, err
+	}
 
 	var actualEpoch, collectorEpoch string
 	var retired, canCollect bool
@@ -77,55 +60,28 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 		return nil, syncing.Fail(409, "collector_fenced")
 	}
 
-	// Tombstone, original acceptance and an already-imported Workout are read
-	// before quota. A byte-identical duplicate never consumes capacity and gets
-	// the original receipt back.
-	var deleted, imported, sameBytes bool
+	digest := sha256.Sum256(raw)
+	var deleted, legacyImport bool
 	var acceptedAt *time.Time
-	var existingState *string
 	err = tx.QueryRow(ctx, `SELECT
-		EXISTS(SELECT 1 FROM entity_tombstones t WHERE t.dataset_id=$1 AND t.sample_type=$2 AND t.sample_uuid=$3),
-		i.accepted_at,
-		i.state,
-		COALESCE(i.raw_json = $4::bytea, false),
-		EXISTS(SELECT 1 FROM workouts w WHERE w.dataset_id=$1 AND w.workout_uuid=$3)
-		FROM (SELECT 1) AS one
-		LEFT JOIN workout_ingests i ON i.dataset_id=$1 AND i.workout_uuid=$3`,
-		p.DatasetID, syncing.WorkoutType, envelope.WorkoutID, raw).Scan(&deleted, &acceptedAt, &existingState, &sameBytes, &imported)
+		EXISTS(SELECT 1 FROM entity_tombstones WHERE dataset_id=$1 AND sample_type=$2 AND sample_uuid=$3),
+		(SELECT accepted_at FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$3 AND payload_sha256=$4),
+		EXISTS(SELECT 1 FROM workouts WHERE dataset_id=$1 AND workout_uuid=$3)
+			AND NOT EXISTS(SELECT 1 FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$3)`,
+		p.DatasetID, syncing.WorkoutType, envelope.WorkoutID, digest[:]).Scan(&deleted, &acceptedAt, &legacyImport)
 	if err != nil {
 		return nil, err
 	}
 	if deleted {
 		return nil, syncing.Fail(409, "workout_deleted")
 	}
-	// An existing row is replaced when it was rejected (the client may retry the
-	// same or fixed bytes) or when it is committed and the client now holds a
-	// different snapshot, e.g. the Watch finished syncing heart rate or route
-	// after the first upload. Pending rows and identical bytes replay the
-	// original receipt.
-	replace := false
 	if acceptedAt != nil {
-		if existingState != nil {
-			switch *existingState {
-			case "rejected":
-				replace = true
-			case "committed":
-				replace = !sameBytes
-			}
+		if err = tx.Commit(ctx); err != nil {
+			return nil, err
 		}
-		if !replace {
-			body, err := ingestAcceptedReceipt(envelope.WorkoutID, *acceptedAt)
-			if err != nil {
-				return nil, err
-			}
-			if err = tx.Commit(ctx); err != nil {
-				return nil, err
-			}
-			return body, nil
-		}
+		return ingestAcceptedReceipt(envelope.WorkoutID, *acceptedAt)
 	}
-	if acceptedAt == nil && imported {
-		// A fact row is not proof that this immutable raw upload was accepted.
+	if legacyImport {
 		return nil, syncing.Fail(409, "workout_ingest_missing_receipt")
 	}
 
@@ -139,65 +95,14 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 		return nil, syncing.WorkoutIngestBacklogExceeded()
 	}
 
-	if replace {
-		var replacedAt time.Time
-		err = tx.QueryRow(ctx, `UPDATE workout_ingests
-			SET raw_json=$3::bytea, payload_bytes=$4::bigint, device_id=$5::uuid,
-				dataset_epoch=$6::uuid, collector_epoch=$7::uuid,
-				state='accepted', accepted_at=clock_timestamp(), next_attempt_at=clock_timestamp(),
-				attempts=0, lease_until=NULL, finished_at=NULL, error_code=NULL,
-				commit_revision=NULL, commit_receipt=NULL
-			WHERE dataset_id=$1 AND workout_uuid=$2 AND state IN ('rejected','committed')
-			RETURNING accepted_at`, p.DatasetID, envelope.WorkoutID, raw, int64(len(raw)),
-			p.DeviceID, envelope.DatasetEpoch, envelope.CollectorEpoch).Scan(&replacedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, syncing.Fail(409, "workout_ingest_conflict")
-		}
-		if err != nil {
-			return nil, err
-		}
-		body, err := ingestAcceptedReceipt(envelope.WorkoutID, replacedAt)
-		if err != nil {
-			return nil, err
-		}
-		if err = tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		return body, nil
-	}
-
 	var insertedAt time.Time
 	err = tx.QueryRow(ctx, `INSERT INTO workout_ingests(
-		dataset_id,workout_uuid,raw_json,payload_bytes,device_id,dataset_epoch,collector_epoch,
+		dataset_id,workout_uuid,raw_json,payload_bytes,payload_sha256,device_id,dataset_epoch,collector_epoch,
 		state,accepted_at,next_attempt_at)
-		SELECT $1::uuid,$2::uuid,$3::bytea,$4::bigint,$5::uuid,$6::uuid,$7::uuid,
-			'accepted',clock_timestamp(),clock_timestamp()
-		WHERE NOT EXISTS (SELECT 1 FROM entity_tombstones
-			WHERE dataset_id=$1::uuid AND sample_type=$8::text AND sample_uuid=$2::uuid)
-		ON CONFLICT (dataset_id,workout_uuid) DO NOTHING
-		RETURNING accepted_at`, p.DatasetID, envelope.WorkoutID, raw, int64(len(raw)),
-		p.DeviceID, envelope.DatasetEpoch, envelope.CollectorEpoch, syncing.WorkoutType).Scan(&insertedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// A concurrent process inserted the same UUID, or a deletion committed
-		// between the checks and this statement. Read the authoritative answer.
-		var existing *time.Time
-		var nowDeleted bool
-		if err = tx.QueryRow(ctx, `SELECT
-			EXISTS(SELECT 1 FROM entity_tombstones t WHERE t.dataset_id=$1 AND t.sample_type=$2 AND t.sample_uuid=$3),
-			i.accepted_at
-			FROM (SELECT 1) AS one
-			LEFT JOIN workout_ingests i ON i.dataset_id=$1 AND i.workout_uuid=$3`,
-			p.DatasetID, syncing.WorkoutType, envelope.WorkoutID).Scan(&nowDeleted, &existing); err != nil {
-			return nil, err
-		}
-		if nowDeleted {
-			return nil, syncing.Fail(409, "workout_deleted")
-		}
-		if existing == nil {
-			return nil, syncing.Fail(409, "workout_ingest_conflict")
-		}
-		insertedAt = *existing
-	} else if err != nil {
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,'accepted',clock_timestamp(),clock_timestamp())
+		RETURNING accepted_at`, p.DatasetID, envelope.WorkoutID, raw, int64(len(raw)), digest[:],
+		p.DeviceID, envelope.DatasetEpoch, envelope.CollectorEpoch).Scan(&insertedAt)
+	if err != nil {
 		return nil, err
 	}
 	body, err := ingestAcceptedReceipt(envelope.WorkoutID, insertedAt)
@@ -238,7 +143,8 @@ func (s *Store) WorkoutIngest(ctx context.Context, p syncing.Principal, workoutI
 		i.state, i.accepted_at, i.commit_revision, i.commit_receipt, i.error_code,
 		EXISTS(SELECT 1 FROM workouts w WHERE w.dataset_id=$1 AND w.workout_uuid=$3)
 		FROM (SELECT 1) AS one
-		LEFT JOIN workout_ingests i ON i.dataset_id=$1 AND i.workout_uuid=$3`,
+		LEFT JOIN LATERAL (SELECT state,accepted_at,commit_revision,commit_receipt,error_code
+			FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$3 ORDER BY id DESC LIMIT 1) i ON true`,
 		p.DatasetID, syncing.WorkoutType, workoutID).
 		Scan(&deleted, &state, &acceptedAt, &revision, &receipt, &errorCode, &imported)
 	if err != nil {
@@ -292,7 +198,8 @@ func (s *Store) WorkoutIngestStatuses(ctx context.Context, p syncing.Principal, 
 		i.state, i.accepted_at, i.commit_revision, i.error_code,
 		EXISTS(SELECT 1 FROM workouts w WHERE w.dataset_id=$1 AND w.workout_uuid=u.id)
 		FROM unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord)
-		LEFT JOIN workout_ingests i ON i.dataset_id=$1 AND i.workout_uuid=u.id
+		LEFT JOIN LATERAL (SELECT state,accepted_at,commit_revision,error_code
+			FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=u.id ORDER BY id DESC LIMIT 1) i ON true
 		ORDER BY u.ord`, p.DatasetID, syncing.WorkoutType, ids)
 	if err != nil {
 		return nil, err
@@ -332,6 +239,7 @@ func (s *Store) WorkoutIngestStatuses(ctx context.Context, p syncing.Principal, 
 }
 
 type workoutIngestClaim struct {
+	id             int64
 	datasetID      string
 	workoutID      string
 	deviceID       string
@@ -350,21 +258,24 @@ func (s *Store) claimWorkoutIngest(ctx context.Context) (workoutIngestClaim, boo
 	defer tx.Rollback(ctx)
 	leaseSeconds := int64(syncing.WorkoutIngestLease / time.Second)
 	err = tx.QueryRow(ctx, `WITH candidate AS (
-		SELECT dataset_id, workout_uuid FROM workout_ingests
-		WHERE state='accepted' AND raw_json IS NOT NULL
+		SELECT q.id FROM workout_ingests q
+		WHERE q.state='accepted' AND raw_json IS NOT NULL
 			AND next_attempt_at <= clock_timestamp()
 			AND (lease_until IS NULL OR lease_until <= clock_timestamp())
-		ORDER BY next_attempt_at, accepted_at
+		AND NOT EXISTS (SELECT 1 FROM workout_ingests earlier
+				WHERE earlier.dataset_id=q.dataset_id AND earlier.workout_uuid=q.workout_uuid
+					AND earlier.state='accepted' AND earlier.id<q.id)
+		ORDER BY q.next_attempt_at, q.id
 		FOR UPDATE SKIP LOCKED
 		LIMIT 1
 	)
 	UPDATE workout_ingests i
 	SET lease_until=clock_timestamp()+$1::bigint*interval '1 second', attempts=i.attempts+1
 	FROM candidate c
-	WHERE i.dataset_id=c.dataset_id AND i.workout_uuid=c.workout_uuid
-	RETURNING i.dataset_id::text, i.workout_uuid::text, i.raw_json, i.device_id::text,
+	WHERE i.id=c.id
+	RETURNING i.id, i.dataset_id::text, i.workout_uuid::text, i.raw_json, i.device_id::text,
 		i.dataset_epoch::text, i.collector_epoch::text, i.attempts`, leaseSeconds).
-		Scan(&claim.datasetID, &claim.workoutID, &claim.raw, &claim.deviceID,
+		Scan(&claim.id, &claim.datasetID, &claim.workoutID, &claim.raw, &claim.deviceID,
 			&claim.datasetEpoch, &claim.collectorEpoch, &claim.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, false, nil
@@ -456,11 +367,11 @@ func (s *Store) processWorkoutIngest(ctx context.Context, claim workoutIngestCla
 	principal := syncing.Principal{DatasetID: claim.datasetID, DeviceID: claim.deviceID, CanCollect: true}
 	_, err = s.importWorkoutBundle(ctx, principal, bundle, claim.raw, func(ctx context.Context, tx pgx.Tx, receipt json.RawMessage, revision int64) error {
 		tag, err := tx.Exec(ctx, `UPDATE workout_ingests
-			SET state='committed', commit_revision=$4, commit_receipt=$5,
+			SET state='committed', commit_revision=$3, commit_receipt=$4,
 				finished_at=clock_timestamp(), error_code=NULL, lease_until=NULL
-			WHERE dataset_id=$1 AND workout_uuid=$2 AND state='accepted' AND attempts=$3
+			WHERE id=$1 AND state='accepted' AND attempts=$2
 				AND lease_until > clock_timestamp()`,
-			claim.datasetID, claim.workoutID, claim.attempts, revision, string(receipt))
+			claim.id, claim.attempts, revision, string(receipt))
 		if err != nil {
 			return err
 		}
@@ -507,15 +418,15 @@ func (s *Store) finishWorkoutIngest(ctx context.Context, claim workoutIngestClai
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	tag, err := s.Pool.Exec(finishCtx, `UPDATE workout_ingests
-		SET state=$4,
-			error_code=$5,
-			finished_at=CASE WHEN $4='rejected' THEN clock_timestamp() ELSE NULL END,
-			next_attempt_at=CASE WHEN $4='accepted' AND $6::timestamptz IS NOT NULL THEN $6::timestamptz ELSE next_attempt_at END,
+		SET state=$3,
+			error_code=$4,
+			finished_at=CASE WHEN $3='rejected' THEN clock_timestamp() ELSE NULL END,
+			next_attempt_at=CASE WHEN $3='accepted' AND $5::timestamptz IS NOT NULL THEN $5::timestamptz ELSE next_attempt_at END,
 			lease_until=NULL,
-			raw_json=CASE WHEN $7::boolean THEN NULL ELSE raw_json END
-		WHERE dataset_id=$1 AND workout_uuid=$2 AND state='accepted' AND attempts=$3
+			raw_json=CASE WHEN $6::boolean THEN NULL ELSE raw_json END
+		WHERE id=$1 AND state='accepted' AND attempts=$2
 			AND lease_until > clock_timestamp()`,
-		claim.datasetID, claim.workoutID, claim.attempts, state, code, nullableTime(next), clearRaw)
+		claim.id, claim.attempts, state, code, nullableTime(next), clearRaw)
 	if err != nil {
 		return false, err
 	}
@@ -542,19 +453,4 @@ func (s *Store) RecoverExpiredWorkoutIngests(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
-}
-
-// clearWorkoutIngestRaw runs inside an explicit Workout deletion transaction.
-// It keeps the acceptance identity and receipt while removing the source bytes;
-// an accepted row becomes a terminal rejection so the worker cannot import it.
-func clearWorkoutIngestRaw(ctx context.Context, tx pgx.Tx, dataset, workoutID string) error {
-	_, err := tx.Exec(ctx, `UPDATE workout_ingests
-		SET raw_json=NULL,
-			state=CASE WHEN state='accepted' THEN 'rejected' ELSE state END,
-			error_code=CASE WHEN state='accepted' THEN 'workout_deleted' ELSE error_code END,
-			finished_at=CASE WHEN state='accepted' THEN clock_timestamp() ELSE finished_at END,
-			lease_until=NULL
-		WHERE dataset_id=$1 AND workout_uuid=$2 AND raw_json IS NOT NULL`,
-		dataset, workoutID)
-	return err
 }

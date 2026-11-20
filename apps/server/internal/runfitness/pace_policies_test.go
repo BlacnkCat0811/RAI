@@ -4,6 +4,7 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 )
 
 func sampleEstablishedState(day string) State {
@@ -28,9 +29,9 @@ func sampleEstablishedState(day string) State {
 		},
 		Evidence: []EvidenceRef{
 			{WorkoutID: "w-hr", Day: day, Type: "hr_normalized", Dimension: "endurance", Weight: 1.0, Value: a, Duration: 2400},
-			{WorkoutID: "w-tt", Day: day, Type: "threshold_test", Dimension: "threshold", Weight: 2.0, Value: vT, Duration: 1800},
-			{WorkoutID: "w-s1", Day: "2026-04-20", Type: "speed_test", Dimension: "speed", Weight: 1.5, Value: 4.55, Duration: 180},
-			{WorkoutID: "w-s2", Day: day, Type: "speed_test", Dimension: "speed", Weight: 1.8, Value: v6, Duration: 360},
+			{WorkoutID: "w-tt", Day: day, Type: "threshold_test", Dimension: "threshold", Weight: 2.0, Value: vT, Duration: 1800, UsedForFit: true},
+			{WorkoutID: "w-s1", Day: "2026-04-20", Type: "speed_test", Dimension: "speed", Weight: 1.5, Value: 4.55, Duration: 180, UsedForFit: true},
+			{WorkoutID: "w-s2", Day: day, Type: "speed_test", Dimension: "speed", Weight: 1.8, Value: v6, Duration: 360, UsedForFit: true},
 		},
 	}
 }
@@ -334,7 +335,7 @@ func TestDeriveTrainingPaceTargetsEasyFloorAndCrossDayExpiry(t *testing.T) {
 	t.Run("missing daily HR evidence blocks easy and long", func(t *testing.T) {
 		st := sampleEstablishedState("2026-05-01")
 		st.Evidence = []EvidenceRef{
-			{WorkoutID: "w-tt", Day: "2026-05-01", Type: "threshold_test", Dimension: "threshold", Weight: 2.0, Value: vT, Duration: 1800},
+			{WorkoutID: "w-tt", Day: "2026-05-01", Type: "threshold_test", Dimension: "threshold", Weight: 2.0, Value: vT, Duration: 1800, UsedForFit: true},
 		}
 		res := DeriveTrainingPaceTargets(st, "2026-05-01")
 		if _, ok := res.Target(TrainingPaceKeyEasy); ok {
@@ -348,8 +349,8 @@ func TestDeriveTrainingPaceTargetsEasyFloorAndCrossDayExpiry(t *testing.T) {
 		st.Dimensions.Speed = Dimension{Status: "estimated", Basis: "speed_test_shape_prior", SpeedMPS: ptr(4.40), Range: &Range{Low: 4.30, High: 4.50}}
 		st.Evidence = []EvidenceRef{
 			{WorkoutID: "w-hr", Day: "2026-05-01", Type: "hr_normalized", Dimension: "endurance", Weight: 1.0, Value: 3.25, Duration: 2400},
-			{WorkoutID: "w-tt", Day: "2026-04-20", Type: "threshold_test", Dimension: "threshold", Weight: 2.0, Value: vT, Duration: 1800},
-			{WorkoutID: "w-s", Day: "2026-02-01", Type: "speed_test", Dimension: "speed", Weight: 1.5, Value: 4.40, Duration: 360},
+			{WorkoutID: "w-tt", Day: "2026-04-20", Type: "threshold_test", Dimension: "threshold", Weight: 2.0, Value: vT, Duration: 1800, UsedForFit: true},
+			{WorkoutID: "w-s", Day: "2026-02-01", Type: "speed_test", Dimension: "speed", Weight: 1.5, Value: 4.40, Duration: 360, UsedForFit: true},
 		}
 		sameDay := DeriveTrainingPaceTargets(st, "2026-05-01")
 		if _, ok := sameDay.Target(TrainingPaceKeyVO2Max180); !ok {
@@ -409,5 +410,26 @@ func TestCalculateStateWithThresholdContributors(t *testing.T) {
 	}
 	if contrib["w-sprint"] {
 		t.Fatalf("sprint-only run must not be marked threshold contributor: %+v", contrib)
+	}
+}
+
+func TestTrainingPaceReuseChecksOnlyRacesUsedForFit(t *testing.T) {
+	published := "2026-10-25"
+	d, err := time.Parse(time.DateOnly, published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := raceObs("qualified", d.AddDate(0, 0, 1-DefaultPolicy().RaceWindow).Format(time.DateOnly), 7000, 1800)
+	hot := raceObs("restricted", "2026-10-24", 10000, 1800)
+	hot.NoUpgrade = true
+	input := StateInput{Date: published, View: "revised", Observations: append(easyHistory(25, 3, 145), old, hot)}
+	state := CalculateState(input)
+	today := DeriveTrainingPaceTargets(state, published)
+	if _, ok := today.Target(TrainingPaceKeyThreshold); !ok {
+		t.Fatalf("expected a target on publication day: %v", today.ReasonCodes)
+	}
+	tomorrow := DeriveTrainingPaceTargets(state, "2026-10-26")
+	if _, ok := tomorrow.Target(TrainingPaceKeyThreshold); ok {
+		t.Fatal("a recent race excluded by the fit kept the expired threshold alive")
 	}
 }

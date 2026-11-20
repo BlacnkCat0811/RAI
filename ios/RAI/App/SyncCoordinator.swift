@@ -478,13 +478,13 @@ extension SyncCoordinator {
            (blocked.parserRevision ?? 1) < VO2Max.nativeMetadataParserRevision {
             let archive = try Data(contentsOf: await store.fileURL(blocked.file))
             guard Wire.hash(archive) == blocked.hash else { throw SyncFailure.localState("vo2_payload_corrupt") }
-            let page: (facts: [JSON], deleted: [String])
-            do { page = try VO2MaxNormalizer.blockedPage(archive) }
+            let facts: [JSON]
+            do { facts = try VO2MaxNormalizer.blockedPage(archive) }
             catch {
                 try await store.recordBlockedVO2ParserAttempt(expectedHash: blocked.hash, code: VO2Max.failureCode(error))
                 throw error
             }
-            try await store.stageBlockedVO2(expectedHash: blocked.hash, facts: page.facts, deleted: page.deleted, observedAt: Date())
+            try await store.stageBlockedVO2(expectedHash: blocked.hash, facts: facts, observedAt: Date())
             return
         }
         guard snapshot.scope != nil, flow.discoveryDue(wakeGeneration: snapshot.vo2WakeGeneration ?? 0) else { return }
@@ -496,7 +496,7 @@ extension SyncCoordinator {
             do {
                 let facts = try page.samples.map { try VO2MaxNormalizer.fact($0) }
                 try await store.stageVO2(previousAnchor: flow.anchor, candidateAnchor: page.anchor, facts: facts,
-                    deleted: page.deleted.map { $0.uuid.uuidString.lowercased() }, observedAt: Date(), hasMore: page.isFull,
+                    observedAt: Date(), hasMore: page.isFull,
                     wakeGeneration: snapshot.vo2WakeGeneration ?? 0)
                 return
             } catch SyncFailure.invalid("batch_too_large") where limit > 1 { limit = max(1, limit / 2) }
@@ -504,7 +504,7 @@ extension SyncCoordinator {
                 let category: String
                 switch error { case SyncFailure.invalid(let c): category = c; default: throw error }
                 // Protected local SDK archive only; never emitted to diagnostics.
-                let archive = try NSKeyedArchiver.archivedData(withRootObject: (page.samples as [NSObject]) + (page.deleted as [NSObject]), requiringSecureCoding: true)
+                let archive = try NSKeyedArchiver.archivedData(withRootObject: page.samples as [NSObject], requiringSecureCoding: true)
             // Whole-page archive: the completeness and VO2 streams still store
             // one blob per page. Counted apart from the per-sample meter.
             SampleArchiveMeter.recordObjectArchive()

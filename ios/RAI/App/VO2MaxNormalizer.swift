@@ -6,14 +6,13 @@ import CoreFoundation
 /// Only a genuine root VO2 quantity sample produces a fact. Event metadata
 /// (including HKVO2MaxValue) cannot create a second fact.
 enum VO2MaxNormalizer {
-    static func blockedPage(_ archive: Data) throws -> (facts: [JSON], deleted: [String]) {
+    static func blockedPage(_ archive: Data) throws -> [JSON] {
         guard let objects = try NSKeyedUnarchiver.unarchivedObject(
             ofClasses: [NSArray.self, HKSample.self, HKDeletedObject.self], from: archive) as? [NSObject],
               objects.allSatisfy({ $0 is HKSample || $0 is HKDeletedObject }) else {
             throw SyncFailure.localState("vo2_blocked_archive_invalid")
         }
-        return (try objects.compactMap { $0 as? HKSample }.map(fact),
-            objects.compactMap { $0 as? HKDeletedObject }.map { $0.uuid.uuidString.lowercased() })
+        return try objects.compactMap { $0 as? HKSample }.map(fact)
     }
     static let unit = HKUnit.literUnit(with: .milli).unitDivided(by: .gramUnit(with: .kilo)).unitDivided(by: .minute())
     static func quantity(_ quantity: HKQuantity) throws -> Double {
@@ -29,12 +28,16 @@ enum VO2MaxNormalizer {
         let start = try VO2Max.microseconds(sample.startDate), end = try VO2Max.microseconds(sample.endDate)
         guard value > 0, end >= start else { throw SyncFailure.invalid("invalid_value") }
         var metadata: [String: JSON] = [:]
-        guard (sample.metadata?.count ?? 0) <= 64 else { throw SyncFailure.invalid("unsupported_metadata") }
+        var extensions: [String: JSON] = [:]
         for (key, value) in sample.metadata ?? [:] {
             if key == HKMetadataKeyVO2MaxValue {
                 guard let q = value as? HKQuantity else { throw SyncFailure.invalid("unsupported_metadata") }
                 metadata[key] = try VO2Max.quantity(value: quantity(q))
-            } else { metadata[key] = try VO2Max.metadata(key: key, value: value) }
+            } else if VO2Max.isRegisteredMetadata(key) {
+                metadata[key] = try VO2Max.metadata(key: key, value: value)
+            } else if let raw = Normalizer.rawValue(value) {
+                extensions[key] = raw
+            }
         }
         guard (metadata[HKMetadataKeySyncIdentifier] == nil) == (metadata[HKMetadataKeySyncVersion] == nil) else { throw SyncFailure.invalid("unsupported_metadata") }
         let p = try provenance(sample)
@@ -42,7 +45,8 @@ enum VO2MaxNormalizer {
             "sourceEpochID": .string("sha256:" + Wire.hash(try p.data())), "typedMetadata": .object(metadata)])
         guard try context.data().count <= VO2Max.maxContextBytes else { throw SyncFailure.invalid("batch_too_large") }
         return .object(["uuid": .string(sample.uuid.uuidString.lowercased()), "startUs": .int(start), "endUs": .int(end),
-            "quantity": .object(["value": .number(value), "unit": .string("mL/kg/min")]), "provenance": p, "metadata": .object(metadata)])
+            "quantity": .object(["value": .number(value), "unit": .string("mL/kg/min")]), "provenance": p,
+            "metadata": .object(metadata.merging(extensions) { registered, _ in registered })])
     }
     static func provenance(_ sample: HKSample) throws -> JSON {
         func text(_ value: String?) throws -> JSON {

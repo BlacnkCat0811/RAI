@@ -85,13 +85,14 @@ type Preparation struct {
 }
 
 type EvidenceRef struct {
-	WorkoutID string  `json:"workoutID"`
-	Day       string  `json:"day"`
-	Type      string  `json:"type"`
-	Dimension string  `json:"dimension"`
-	Weight    float64 `json:"weight"`
-	Value     float64 `json:"value"`
-	Duration  float64 `json:"durationSeconds,omitempty"`
+	WorkoutID  string  `json:"workoutID"`
+	Day        string  `json:"day"`
+	Type       string  `json:"type"`
+	Dimension  string  `json:"dimension"`
+	Weight     float64 `json:"weight"`
+	Value      float64 `json:"value"`
+	Duration   float64 `json:"durationSeconds,omitempty"`
+	UsedForFit bool    `json:"usedForFit,omitempty"`
 }
 
 type State struct {
@@ -314,7 +315,7 @@ func calculateStateWithPolicy(p Policy, in StateInput) (State, map[string]bool) 
 			if w > 0 {
 				items = append(items, evidenceItem{o: fitObs{kind: obsA, x: math.Log(o.HR.A), w: w, g: [3]float64{1, 0, 0}, day: o.Day, workout: o.WorkoutID},
 					restricted: o.Indoor || o.NoUpgrade || o.HR.Mode == "unadjusted"})
-				out.Evidence = append(out.Evidence, EvidenceRef{o.WorkoutID, o.Day, "hr_normalized", "endurance", w, o.HR.A, o.HR.NetSeconds})
+				out.Evidence = append(out.Evidence, EvidenceRef{o.WorkoutID, o.Day, "hr_normalized", "endurance", w, o.HR.A, o.HR.NetSeconds, false})
 				hrDays[o.Day] = true
 				latestDaily = max(latestDaily, today-age)
 				latestEnd = max(latestEnd, o.End)
@@ -332,7 +333,7 @@ func calculateStateWithPolicy(p Policy, in StateInput) (State, map[string]bool) 
 			g, h := speedObs(p, o.Race.Seconds, p.BL0)
 			items = append(items, evidenceItem{o: fitObs{kind: obsRace, x: math.Log(o.Race.DistanceM / o.Race.Seconds), sigma: p.SigmaRace, w: w, g: g, h: h,
 				day: o.Day, workout: o.WorkoutID, duration: o.Race.Seconds, bLDependent: o.Race.Seconds > TT}, race: true, restricted: o.NoUpgrade})
-			out.Evidence = append(out.Evidence, EvidenceRef{o.WorkoutID, o.Day, o.Race.Kind, raceDimension(o.Race.Seconds), w, o.Race.DistanceM / o.Race.Seconds, o.Race.Seconds})
+			out.Evidence = append(out.Evidence, EvidenceRef{o.WorkoutID, o.Day, o.Race.Kind, raceDimension(o.Race.Seconds), w, o.Race.DistanceM / o.Race.Seconds, o.Race.Seconds, false})
 			latestRace = max(latestRace, today-age)
 			latestEnd = max(latestEnd, o.End)
 		}
@@ -427,7 +428,7 @@ func calculateStateWithPolicy(p Policy, in StateInput) (State, map[string]bool) 
 		sprintWs = append(sprintWs, s.w)
 		sprintDays[s.day] = true
 		sprintTest = sprintTest || s.test
-		out.Evidence = append(out.Evidence, EvidenceRef{s.works, s.day, map[bool]string{true: "sprint_test", false: "demonstrated_90s"}[s.test], "sprint", s.w, s.v, 90})
+		out.Evidence = append(out.Evidence, EvidenceRef{s.works, s.day, map[bool]string{true: "sprint_test", false: "demonstrated_90s"}[s.test], "sprint", s.w, s.v, 90, false})
 	}
 	// Only a confirmed sprint test measures the sprint anchor. The fastest 90
 	// seconds of ordinary runs is a demonstrated lower bound, however many days
@@ -517,12 +518,20 @@ func calculateStateWithPolicy(p Policy, in StateInput) (State, map[string]bool) 
 	}
 	applyEstimate(p, &out, est, obs, ageOf)
 	if est.ok && out.Status != "conflict" {
+		usedRaces := make(map[string]bool)
 		for _, it := range est.items {
+			if it.race && it.o.w > 0 {
+				usedRaces[it.o.workout] = true
+			}
 			if it.race && it.o.duration >= 720 && it.o.duration <= 5400 {
 				contributors[it.o.workout] = true
 			} else if out.Status != "race_only" && it.o.kind == obsA && it.o.w > 0 {
 				contributors[it.o.workout] = true
 			}
+		}
+		for i := range out.Evidence {
+			e := &out.Evidence[i]
+			e.UsedForFit = isRaceEvidenceType(e.Type) && usedRaces[e.WorkoutID]
 		}
 	}
 	finishReasons(&out)

@@ -154,13 +154,15 @@ func (m VO2Metadata) Validate() error {
 	}
 	return nil
 }
+
+var vo2MetadataRegistry = map[string]string{"HKVO2MaxTestType": "int64", "HKMetadataKeyAppleDeviceCalibrated": "boolean", "HKWasUserEntered": "boolean", "HKMetadataKeySyncIdentifier": "string", "HKMetadataKeySyncVersion": "int64", "HKTimeZone": "string", "HKAlgorithmVersion": "int64", "HKDateOfEarliestDataUsedForEstimate": "date", "HKVO2MaxValue": "quantity"}
+
 func validateVO2Metadata(m map[string]VO2Metadata) error {
 	if m == nil || len(m) > 64 {
 		return Fail(422, "unsupported_metadata")
 	}
-	registry := map[string]string{"HKVO2MaxTestType": "int64", "HKMetadataKeyAppleDeviceCalibrated": "boolean", "HKWasUserEntered": "boolean", "HKMetadataKeySyncIdentifier": "string", "HKMetadataKeySyncVersion": "int64", "HKTimeZone": "string", "HKAlgorithmVersion": "int64", "HKDateOfEarliestDataUsedForEstimate": "date", "HKVO2MaxValue": "quantity"}
 	for key, v := range m {
-		tag, ok := registry[key]
+		tag, ok := vo2MetadataRegistry[key]
 		if !ok {
 			return Fail(422, "unsupported_metadata")
 		}
@@ -261,16 +263,20 @@ func DecodeVO2Batch(raw []byte) (VO2Batch, error) {
 	if len(raw) > MaxVO2Bytes {
 		return b, Fail(413, "batch_too_large")
 	}
-	if err := DecodeStrictJSON(raw, &b); err != nil {
+
+	// Filter raw-only metadata before the typed decoder. Unknown carriers need
+	// not be representable in either the tag union or PostgreSQL JSONB.
+	var top map[string]json.RawMessage
+	if err := DecodeStrictJSON(raw, &top); err != nil {
 		return b, Fail(422, "invalid_payload")
 	}
 	if err := vo2Required(raw, strings.Fields("contract version metadataRegistryVersion datasetID datasetEpoch collectorEpoch streamID batchID clientSeq previousBatchID sampleType flowCreatedAtUs bootstrapStartUs queryFingerprint queryCompletedAtUs hasMore facts deletedUUIDs"), "previousBatchID"); err != nil {
 		return b, err
 	}
-	var top map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &top)
 	var facts []map[string]json.RawMessage
-	_ = json.Unmarshal(top["facts"], &facts)
+	if json.Unmarshal(top["facts"], &facts) != nil {
+		return b, Fail(422, "invalid_payload")
+	}
 	for _, f := range facts {
 		fraw, _ := json.Marshal(f)
 		if err := vo2Required(fraw, strings.Fields("uuid startUs endUs quantity provenance metadata")); err != nil {
@@ -298,6 +304,27 @@ func DecodeVO2Batch(raw []byte) (VO2Batch, error) {
 				return b, Fail(422, "source_invalid")
 			}
 		}
+		var extras map[string]json.RawMessage
+		if json.Unmarshal(f["metadata"], &extras) != nil {
+			return b, Fail(422, "invalid_payload")
+		}
+		for key := range extras {
+			if key == VO2Reserved {
+				return b, Fail(422, "unsupported_metadata")
+			}
+			if _, known := vo2MetadataRegistry[key]; !known {
+				delete(extras, key)
+			}
+		}
+		f["metadata"], _ = json.Marshal(extras)
+	}
+	top["facts"], _ = json.Marshal(facts)
+	projected, err := json.Marshal(top)
+	if err != nil {
+		return b, Fail(422, "invalid_payload")
+	}
+	if err := DecodeStrictJSON(projected, &b); err != nil {
+		return b, Fail(422, "invalid_payload")
 	}
 	return b, b.Validate()
 }
@@ -400,13 +427,10 @@ func (f VO2Fact) Context() map[string]any {
 	return map[string]any{"schemaVersion": VO2FactSchema, "provenance": f.Provenance, "sourceEpochID": f.Provenance.EpochID(), "typedMetadata": f.Metadata}
 }
 func (b VO2Batch) Events() []Event {
-	events := make([]Event, 0, len(b.Facts)+len(b.DeletedUUIDs))
+	events := make([]Event, 0, len(b.Facts))
 	for _, f := range b.Facts {
 		start, end, q := f.StartUs, f.EndUs, f.Quantity
 		events = append(events, Event{Op: "upsert", Kind: "sample", Type: VO2Type, UUID: f.UUID, StartUs: &start, EndUs: &end, Quantity: &q, Source: &Source{BundleID: f.Provenance.SourceRevision.Source.BundleIdentifier}, Metadata: map[string]any{VO2Reserved: f.Context()}})
-	}
-	for _, id := range b.DeletedUUIDs {
-		events = append(events, Event{Op: "delete", Kind: "sample", Type: VO2Type, UUID: id})
 	}
 	return events
 }

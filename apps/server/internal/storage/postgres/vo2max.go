@@ -91,8 +91,16 @@ func (s *Store) CommitVO2(ctx context.Context, p syncing.Principal, raw []byte, 
 			return nil, syncing.Fail(409, "stream_identity_conflict")
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO sync_batches(dataset_id,batch_id,stream_id,client_seq,dataset_epoch,envelope_sha256,payload_sha256,envelope,event_count)
- VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8)`, p.DatasetID, b.BatchID, b.StreamID, b.ClientSeq, b.DatasetEpoch, digest, raw, len(b.Facts)+len(b.DeletedUUIDs))
+	wireCount := len(b.Facts) + len(b.DeletedUUIDs)
+	// Old clients may have staged deletion UUIDs in an immutable page. Retain
+	// the original body and acknowledge its sequence without applying them.
+	b.DeletedUUIDs = []string{}
+	envelope, err := json.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO sync_batches(dataset_id,batch_id,stream_id,client_seq,dataset_epoch,envelope_sha256,payload_sha256,envelope,event_count,raw_request)
+ VALUES($1,$2,$3,$4,$5,$6,$6,$7,$8,$9)`, p.DatasetID, b.BatchID, b.StreamID, b.ClientSeq, b.DatasetEpoch, digest, envelope, wireCount, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -102,28 +110,10 @@ func (s *Store) CommitVO2(ctx context.Context, p syncing.Principal, raw []byte, 
 	}
 	r := syncing.VO2Receipt{Contract: syncing.VO2Contract, Version: 1, MetadataRegistryVersion: 1, BatchID: b.BatchID, DatasetID: p.DatasetID, DatasetEpoch: b.DatasetEpoch, CollectorEpoch: b.CollectorEpoch, StreamID: b.StreamID, ClientSeq: b.ClientSeq, RequestSHA256: hash, IngestStatus: "committed", CommitRevision: rev + 1, DeleteStatus: "none", AnalysisStatus: "awaiting_model_implementation"}
 	// Pipeline new facts using the existing immutable identity/tombstone logic.
-	upserts := make([]syncing.Event, 0, len(events))
-	deletes := make([]syncing.Event, 0, len(events))
-	for _, event := range events {
-		if event.Op == "upsert" {
-			upserts = append(upserts, event)
-		} else {
-			deletes = append(deletes, event)
-		}
-	}
 	scopes := sampleDirtyScopes{}
-	ordinal, err := applySampleUpsertsBatch(ctx, tx, p.DatasetID, b.BatchID, upserts, rev+1, &r.Counts, scopes)
+	ordinal, err := applySampleUpsertsBatch(ctx, tx, p.DatasetID, b.BatchID, events, rev+1, &r.Counts, scopes)
 	if err != nil {
 		return nil, err
-	}
-	for _, event := range deletes {
-		changed, _, err := applyEvent(ctx, tx, p.DatasetID, b.BatchID, event, rev+1, ordinal, &r.Counts, scopes)
-		if err != nil {
-			return nil, err
-		}
-		if changed {
-			ordinal++
-		}
 	}
 	if r.Counts.Suppressed > 0 {
 		r.DeleteStatus = "deleted_precedence"

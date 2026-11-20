@@ -7,7 +7,7 @@ public enum VO2Max {
     public static let maxChanges = 128, maxBytes = 524288, maxContextBytes = 65536
     public static let windowUs: Int64 = 90 * 86_400_000_000
     /// Local parser revision, not a wire registry/schema version.
-    public static let nativeMetadataParserRevision = 2
+    public static let nativeMetadataParserRevision = 3
     public static func fingerprint(startUs: Int64) -> String {
         "sha256:" + Wire.hash(Data("\(contract)|\(type)|\(startUs)|overlap-v1".utf8))
     }
@@ -40,6 +40,17 @@ public enum VO2Max {
         guard value.isFinite else { throw SyncFailure.invalid("invalid_value") }
         return .object(["type": .string("quantity"), "value": .number(value == 0 ? 0 : value), "unit": .string("mL/kg/min")])
     }
+    public static func isRegisteredMetadata(_ key: String) -> Bool {
+        switch key {
+        case "HKVO2MaxTestType", "HKMetadataKeySyncVersion", "HKAlgorithmVersion", "HKVO2MaxValue",
+             "HKWasUserEntered", "HKMetadataKeyAppleDeviceCalibrated", "HKMetadataKeySyncIdentifier",
+             "HKTimeZone", "HKDateOfEarliestDataUsedForEstimate":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Registry v1. HKQuantity conversion is performed by the SDK normalizer;
     /// arbitrary number/string/object keys never gain admission via this codec.
     public static func metadata(key: String, value: Any) throws -> JSON {
@@ -125,15 +136,15 @@ public struct VO2Flow: Codable, Sendable {
     public func discoveryDue(now: Date = Date(), wakeGeneration: Int64) -> Bool {
         pending == nil && blocked == nil && (hasMore || discoveryGeneration != wakeGeneration || lastDiscovery == nil || now.timeIntervalSince(lastDiscovery!) >= 900)
     }
-    public func body(scope: Scope, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, batchID: String) throws -> Data {
-        guard facts.count + deleted.count <= VO2Max.maxChanges else { throw SyncFailure.invalid("batch_too_large") }
+    public func body(scope: Scope, facts: [JSON], observedAt: Date, hasMore: Bool, batchID: String) throws -> Data {
+        guard facts.count <= VO2Max.maxChanges else { throw SyncFailure.invalid("batch_too_large") }
         var fields = scope.bundleFields; fields.removeValue(forKey: "protocolVersion")
         fields["contract"] = .string(VO2Max.contract); fields["version"] = .int(1); fields["metadataRegistryVersion"] = .int(1)
         fields["streamID"] = .string(streamID); fields["batchID"] = .string(batchID); fields["clientSeq"] = .int(sequence)
         fields["previousBatchID"] = previousBatchID.map(JSON.string) ?? .null; fields["sampleType"] = .string(VO2Max.type)
         fields["flowCreatedAtUs"] = .int(flowCreatedAtUs); fields["bootstrapStartUs"] = .int(bootstrapStartUs)
         fields["queryFingerprint"] = .string(fingerprint); fields["queryCompletedAtUs"] = .int(try VO2Max.microseconds(observedAt))
-        fields["hasMore"] = .bool(hasMore); fields["facts"] = .array(facts); fields["deletedUUIDs"] = .array(deleted.map(JSON.string))
+        fields["hasMore"] = .bool(hasMore); fields["facts"] = .array(facts); fields["deletedUUIDs"] = .array([])
         let raw = try JSON.object(fields).data()
         guard raw.count <= VO2Max.maxBytes else { throw SyncFailure.invalid("batch_too_large") }
         return raw
@@ -176,11 +187,11 @@ extension OutboxStore {
     public func markVO2Wake() throws {
         var next = state; next.vo2WakeGeneration = (next.vo2WakeGeneration ?? 0) + 1; try commit(next)
     }
-    public func stageVO2(previousAnchor: Data?, candidateAnchor: Data, facts: [JSON], deleted: [String], observedAt: Date, hasMore: Bool, wakeGeneration: Int64) throws {
+    public func stageVO2(previousAnchor: Data?, candidateAnchor: Data, facts: [JSON], observedAt: Date, hasMore: Bool, wakeGeneration: Int64) throws {
         guard var flow = state.vo2, flow.anchor == previousAnchor, flow.pending == nil, flow.blocked == nil,
               !candidateAnchor.isEmpty, let scope = state.scope else { throw SyncFailure.localState("vo2_state_conflict") }
         let batchID = Wire.id()
-        let raw = try flow.body(scope: scope, facts: facts, deleted: deleted, observedAt: observedAt, hasMore: hasMore, batchID: batchID)
+        let raw = try flow.body(scope: scope, facts: facts, observedAt: observedAt, hasMore: hasMore, batchID: batchID)
         let file = try savePayload(raw, suffix: "vo2.json")
         flow.pending = VO2Pending(batchID: batchID, file: file, hash: Wire.hash(raw), candidateAnchor: candidateAnchor, hasMore: hasMore)
         flow.lastDiscovery = observedAt; flow.discoveryGeneration = wakeGeneration; flow.error = nil
@@ -197,7 +208,7 @@ extension OutboxStore {
     }
     /// One atomic archive -> pending transition. The archive remains a GC root
     /// until a validated durable ACK commits its candidate anchor.
-    public func stageBlockedVO2(expectedHash: String, facts: [JSON], deleted: [String], observedAt: Date) throws {
+    public func stageBlockedVO2(expectedHash: String, facts: [JSON], observedAt: Date) throws {
         guard var flow = state.vo2, let blocked = flow.blocked, blocked.hash == expectedHash,
               flow.pending == nil, let scope = state.scope,
               Wire.hash(try Data(contentsOf: fileURL(blocked.file))) == expectedHash else {
@@ -206,7 +217,7 @@ extension OutboxStore {
         // Older archives did not retain query-fullness. Conservatively require
         // a fresh anchored continuation after their ACK before claiming end.
         let hasMore = blocked.hasMore ?? true, batchID = Wire.id()
-        let raw = try flow.body(scope: scope, facts: facts, deleted: deleted, observedAt: observedAt,
+        let raw = try flow.body(scope: scope, facts: facts, observedAt: observedAt,
             hasMore: hasMore, batchID: batchID)
         let file = try savePayload(raw, suffix: "vo2.json")
         flow.pending = VO2Pending(batchID: batchID, file: file, hash: Wire.hash(raw),
@@ -286,7 +297,20 @@ public struct VO2MaxDelivery: Sendable {
         do {
             try Task.checkCancellation()
             let file = try await store.fileURL(pending.file)
-            guard Wire.hash(try Data(contentsOf: file)) == pending.hash else { throw SyncFailure.localState("vo2_payload_corrupt") }
+            let raw = try Data(contentsOf: file)
+            guard Wire.hash(raw) == pending.hash else { throw SyncFailure.localState("vo2_payload_corrupt") }
+            if capabilities["vo2maxRawExtensions"] != .bool(true) {
+                let body = try JSON.decode(raw)
+                let needsUpdatedServer = !body["deletedUUIDs"].list.isEmpty || body["facts"].list.contains { fact in
+                    fact["metadata"].fields.keys.contains { !VO2Max.isRegisteredMetadata($0) }
+                }
+                if needsUpdatedServer {
+                    // Keep the frozen page until a server can preserve its
+                    // extensions and acknowledge legacy deletions safely.
+                    try await store.vo2Failure(code: "vo2_server_update_required", retryAfter: 900, now: now)
+                    return false
+                }
+            }
             let receipt = try await api.call("POST", "/v2/sync/vo2max-facts", file: file, identity: pending.batchID)
             try await store.acknowledgeVO2(receipt, transferCacheFile: api.cachedUploadResultFilename(pending.batchID)); api.discardUploadResult(pending.batchID)
             _ = try? await store.collectGarbage(dryRun: false)

@@ -222,6 +222,14 @@ func TestModelPerfRealistic(t *testing.T) {
 	}
 	pacePath("pace_today_dirty", 5)
 	read("athlete_today_dirty", 5, func() error { _, e := f.s.ReadAthleteProduct(ctx, f.p, time.Now().UTC()); return e })
+	read("running_statistics_week", 2, func() error {
+		_, e := f.s.RunningStatisticsWorkouts(ctx, f.p, now.AddDate(0, 0, -7), monthTo)
+		return e
+	})
+	read("running_statistics_month", 2, func() error {
+		_, e := f.s.RunningStatisticsWorkouts(ctx, f.p, monthFrom, monthTo)
+		return e
+	})
 	// A change before the run ended (as right after the run's own upload)
 	// leaves no usable published review: the read replays 90 days.
 	var latestStart time.Time

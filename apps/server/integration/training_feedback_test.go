@@ -5,7 +5,10 @@ package integration
 import (
 	"context"
 	"testing"
+	"time"
 
+	"rai/server/internal/modelinput"
+	"rai/server/internal/modelmanifest"
 	"rai/server/internal/syncing"
 	"rai/server/internal/training"
 )
@@ -17,7 +20,7 @@ func TestTrainingFeedbackLinksAnalysedRunOnPostgres(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	run := syncing.NewID()
-	runStackDay(t, f, []stackDayRun{{run, -1, "11.0", steadyHR}}, stackDayOptions{})
+	today, _ := runStackDay(t, f, []stackDayRun{{run, -1, "11.0", steadyHR}}, stackDayOptions{})
 	if _, err := f.s.Pool.Exec(ctx, `INSERT INTO analysis_model_channels SELECT (jsonb_populate_record(NULL::analysis_model_channels, to_jsonb(c)||'{"channel":"active"}')).*
  FROM analysis_model_channels c WHERE c.dataset_id=$1 AND c.channel='candidate'
  ON CONFLICT (dataset_id,channel) DO UPDATE SET stack_id=EXCLUDED.stack_id`, f.p.DatasetID); err != nil {
@@ -55,8 +58,8 @@ func TestTrainingFeedbackLinksAnalysedRunOnPostgres(t *testing.T) {
 		f.p.DatasetID, ex.ID, done.Revision).Scan(&runID, &stored, &status); err != nil {
 		t.Fatal(err)
 	}
-	if runID != nil || stored != evidence || status == "completed" {
-		t.Fatalf("feedback source run %v evidence match %v status %s", runID != nil, stored == evidence, status)
+	if runID != nil || len(stored) != 64 || stored == evidence || status == "completed" {
+		t.Fatalf("feedback source run %v evidence match %v status %s", runID != nil, len(stored) == 64, status)
 	}
 	// The worker's publication writes the same feedback again (no-op) and succeeds.
 	processTrainingJobs(t, f, datasetNow(t, f))
@@ -68,4 +71,40 @@ func TestTrainingFeedbackLinksAnalysedRunOnPostgres(t *testing.T) {
 	if err = f.s.Pool.QueryRow(ctx, `SELECT count(*) FROM training_feedback WHERE dataset_id=$1 AND execution_id=$2`, f.p.DatasetID, ex.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("feedback rows %d %v", n, err)
 	}
+	if len(done.Feedback) != 1 || done.Feedback[0].ActualLoad == nil {
+		t.Fatal("initial feedback is missing the load")
+	}
+	original := *done.Feedback[0].ActualLoad
+	update := modelinput.Request{ID: syncing.NewID(), SchemaVersion: modelinput.SchemaHRReferenceV3,
+		Kind: "hr_reference", SubjectKey: "athlete", EffectiveFrom: today.AddDate(0, 0, -2).Format(time.RFC3339),
+		Provenance: "synthetic", Payload: modelinput.Payload{"maxHR": map[string]any{
+			"value": 205, "basis": "user_setting", "method": "user_entered", "unit": "bpm",
+		}}}
+	if _, err = f.s.CommitModelInput(ctx, f.p, update); err != nil {
+		t.Fatal(err)
+	}
+	checkFeedback := func(wantVersions int, restored bool) {
+		t.Helper()
+		if processStackJobs(t, f) == 0 || processTrainingJobs(t, f, datasetNow(t, f)) == 0 {
+			t.Fatal("model and training re-publication did not run")
+		}
+		read, err := f.s.TrainingExecution(ctx, f.p, ex.ID)
+		if err != nil || len(read.Feedback) != wantVersions {
+			t.Fatalf("feedback revisions=%d want=%d err=%v", len(read.Feedback), wantVersions, err)
+		}
+		var load float64
+		if err := f.s.Pool.QueryRow(ctx, `SELECT (load->>'load')::float8 FROM model_workout_results
+			WHERE dataset_id=$1 AND workout_uuid=$2 AND stack_id=$3`, f.p.DatasetID, run, modelmanifest.StackID()).Scan(&load); err != nil {
+			t.Fatal(err)
+		}
+		latest := read.Feedback[len(read.Feedback)-1].ActualLoad
+		if (load == original) != restored || latest == nil || *latest != load {
+			t.Fatal("execution feedback did not follow the published load")
+		}
+	}
+	checkFeedback(2, false)
+	if _, err = f.s.RevokeModelInput(ctx, f.p, update.ID, "synthetic undo"); err != nil {
+		t.Fatal(err)
+	}
+	checkFeedback(3, true)
 }

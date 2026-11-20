@@ -18,6 +18,21 @@ type Page struct {
 	Items []Workout `json:"items"`
 	Next  string    `json:"next"`
 }
+
+type RunningStatisticsWorkout struct {
+	ID                  string            `json:"workoutID"`
+	StartUs             int64             `json:"startUs"`
+	DurationS           float64           `json:"durationS"`
+	DistanceM           *float64          `json:"distanceM"`
+	Load                *float64          `json:"load"`
+	AverageHeartRateBpm *float64          `json:"averageHeartRateBpm"`
+	PaceZones           []RunningPaceZone `json:"paceZones"`
+}
+
+type RunningPaceZone struct {
+	Zone           string  `json:"zone"`
+	DistanceMeters float64 `json:"distanceMeters"`
+}
 type Day struct {
 	Date      string   `json:"date"`
 	Count     int      `json:"count"`

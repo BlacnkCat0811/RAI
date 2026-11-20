@@ -749,6 +749,9 @@ type WorkoutIngest struct {
 	Attempts       int32
 	NextAttemptAt  pgtype.Timestamptz
 	LeaseUntil     pgtype.Timestamptz
+	ID             pgtype.Int8
+	PayloadSha256  []byte
+	LegacyIdentity bool
 }
 
 type WorkoutPackage struct {

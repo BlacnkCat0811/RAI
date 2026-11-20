@@ -57,10 +57,6 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 	}
 	digestText := syncing.BundleDigest(raw)
 	digest, _ := hex.DecodeString(digestText)
-	importJSON, err := workoutImportJSON(bundle, raw)
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	transactionDone := syncing.PhaseTimer(ctx, "import_transaction")
@@ -134,6 +130,12 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 		tolerant := tolerantRewrites(bundle)
 		if !tolerant || json.Unmarshal(oldWorkoutPayload, &prior) != nil || !syncing.WorkoutCoreEqual(prior, bundle.Workout) {
 			return nil, syncing.Fail(409, "workout_identity_conflict")
+		}
+	}
+
+	if bundle.ProtocolVersion == 6 {
+		if err := assignSnapshotFactIDs(ctx, tx, &bundle, workoutExists); err != nil {
+			return nil, err
 		}
 	}
 
@@ -339,6 +341,16 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 	if err != nil {
 		return nil, err
 	}
+	if bundle.ProtocolVersion == 6 && workoutExists {
+		if err := mergeWorkoutSnapshotSources(ctx, tx, &bundle); err != nil {
+			return nil, err
+		}
+	}
+	importJSON, err := workoutImportJSON(bundle, raw)
+	if err != nil {
+		return nil, err
+	}
+
 	if _, err = tx.Exec(ctx, `INSERT INTO workout_imports(dataset_id,workout_uuid,bundle_sha256,payload,receipt)
 		VALUES($1,$2,$3,$4::jsonb,$5)
 		ON CONFLICT(dataset_id,workout_uuid,bundle_sha256) DO NOTHING`,

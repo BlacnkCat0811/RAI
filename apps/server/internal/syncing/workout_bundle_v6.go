@@ -94,10 +94,9 @@ func decodeV6Envelope(raw []byte) (v6Envelope, error) {
 	return wire, nil
 }
 
-// V6FactUUID derives the server-owned identity of one projected fact. The name
-// format is part of the protocol: dataset, Workout, sample type, fact kind and
-// the wire array index (including entries the projection skipped). It never
-// uses randomness, time, sequences or global counters.
+// V6FactUUID derives the original positional identity. Activity IDs still
+// use it. For samples, series and routes it links the wire projection and
+// reads legacy imports. Storage matches those facts by content before commit.
 func V6FactUUID(datasetID, workoutID, sampleType, kind string, ordinal int) string {
 	name := fmt.Sprintf("rai/v1|%s|%s|%s|%s|%d", datasetID, workoutID, sampleType, kind, ordinal)
 	if kind == "route" || kind == "activity" {

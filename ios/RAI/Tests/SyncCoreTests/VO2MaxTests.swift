@@ -40,7 +40,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
         var old = await store.snapshot(); old.vo2?.blocked?.hasMore = nil; old.vo2?.blocked?.parserRevision = nil
         try await store.commit(old)
         let blocked = try #require(old.vo2?.blocked)
-        try await store.stageBlockedVO2(expectedHash: blocked.hash, facts: [], deleted: [], observedAt: Date())
+        try await store.stageBlockedVO2(expectedHash: blocked.hash, facts: [], observedAt: Date())
         let staged = await store.snapshot()
         #expect(staged.vo2?.anchor == nil && staged.vo2?.blocked != nil && staged.vo2?.pending?.hasMore == true)
         let pending = try #require(staged.vo2?.pending), raw = try Data(contentsOf: await store.fileURL(pending.file))
@@ -65,7 +65,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
         let before = await store.snapshot(), blocked = try #require(before.vo2?.blocked)
         let stateFile = dir.appendingPathComponent("state.json"), backup = dir.appendingPathComponent("saved-state")
         try FileManager.default.moveItem(at: stateFile, to: backup); try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: false)
-        do { try await store.stageBlockedVO2(expectedHash: blocked.hash, facts: [], deleted: [], observedAt: Date()); Issue.record("State failure accepted") } catch {}
+        do { try await store.stageBlockedVO2(expectedHash: blocked.hash, facts: [], observedAt: Date()); Issue.record("State failure accepted") } catch {}
         let failed = await store.snapshot()
         #expect(failed.vo2?.anchor == nil && failed.vo2?.pending == nil && failed.vo2?.blocked?.hash == blocked.hash)
         #expect(failed.vo2?.blocked?.parserRevision == before.vo2?.blocked?.parserRevision)
@@ -98,7 +98,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
     }
     @Test(arguments: [-1, 500, 429, 201]) func failuresAndLostACKKeepPending(status: Int) async throws {
         let (store, dir) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: dir) }
-        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([42]), facts: [], deleted: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([42]), facts: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
         let pending = try #require(await store.snapshot().vo2?.pending), raw = try Data(contentsOf: await store.fileURL(pending.file))
         let uploader = VO2Uploader(); uploader.mode.withLock { $0 = status }
         let api = RAIAPIClient(baseURL: URL(string: "https://synthetic.invalid")!, token: "synthetic", uploader: uploader)
@@ -114,7 +114,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
     }
     @Test func noCapabilityNoFallbackAndACKReplacementFailure() async throws {
         let (store, dir) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: dir) }
-        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([1]), facts: [], deleted: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([1]), facts: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
         let uploader = VO2Uploader(), api = RAIAPIClient(baseURL: URL(string: "https://synthetic.invalid")!, token: "synthetic", uploader: uploader)
         do { _ = try await VO2MaxDelivery(store: store, api: api).deliver(capabilities: .object([:])); Issue.record("missing capability uploaded") } catch {}
         #expect(uploader.bodies.withLock { $0.isEmpty })
@@ -147,7 +147,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
         let file = dir.appendingPathComponent("state.json"), backup = dir.appendingPathComponent("before-state")
         try FileManager.default.moveItem(at: file, to: backup); try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
         do {
-            try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([4]), facts: [], deleted: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+            try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([4]), facts: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
             Issue.record("failed state publish succeeded")
         } catch {}
         #expect(await store.snapshot().vo2?.pending == nil)
@@ -160,7 +160,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
     }
     @Test func transferCacheIsReclaimedWithACK() async throws {
         let (store, dir) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: dir) }
-        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([2]), facts: [], deleted: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([2]), facts: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
         let pending = try #require(await store.snapshot().vo2?.pending), body = try Data(contentsOf: await store.fileURL(pending.file))
         let cache = Wire.hash(Data(pending.batchID.utf8)) + ".transfer.json"
         try OutboxStore.write(Data(), to: dir.appendingPathComponent(cache))
@@ -172,7 +172,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
     }
     @Test func sharedContextBackoffAndSchedulerOpportunitySurviveRestart() async throws {
         let (store, dir) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: dir) }
-        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([8]), facts: [], deleted: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([8]), facts: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
         let before = try #require(await store.snapshot().vo2?.pending), now = Date()
         try await store.deferVO2Recovery(UploadError(code: "request_budget_exceeded", status: 429, retryAfter: 60), now: now)
         let reopened = try OutboxStore(directory: dir), flow = try await reopened.vo2Flow()
@@ -185,7 +185,7 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
     @Test(arguments: ["collector_fenced", "generation_conflict", "sample_identity_conflict", "unsupported_metadata"])
     func permanentRejectionStopsAutomaticWritesWithoutDiscardingPending(code: String) async throws {
         let (store, dir) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: dir) }
-        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([7]), facts: [], deleted: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([7]), facts: [], observedAt: Date(), hasMore: false, wakeGeneration: 0)
         let before = try #require(await store.snapshot().vo2?.pending)
         try await store.vo2Failure(code: code)
         try await store.deferVO2Recovery(UploadError(code: "network_error", status: 503))
@@ -197,6 +197,24 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
         #expect(uploader.bodies.withLock { $0.isEmpty })
         #expect(flow.anchor == nil)
     }
+    @Test func extendedPageWaitsForServerCapabilityAndRetriesExactBytes() async throws {
+        let (store, dir) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: dir) }
+        let fact: JSON = .object(["metadata": .object(["syntheticFuture": .string("value")])])
+        try await store.stageVO2(previousAnchor: nil, candidateAnchor: Data([8]), facts: [fact], observedAt: Date(), hasMore: false, wakeGeneration: 0)
+        let pending = try #require(await store.snapshot().vo2?.pending)
+        let raw = try Data(contentsOf: await store.fileURL(pending.file))
+        let uploader = VO2Uploader()
+        let api = RAIAPIClient(baseURL: URL(string: "https://synthetic.invalid")!, token: "synthetic", uploader: uploader)
+        let delivery = VO2MaxDelivery(store: store, api: api)
+        #expect(try await !delivery.deliver(capabilities: vo2Capabilities))
+        #expect(uploader.bodies.withLock { $0.isEmpty })
+        #expect(await store.snapshot().vo2?.anchor == nil)
+        var updated = vo2Capabilities.fields
+        updated["vo2maxRawExtensions"] = .bool(true)
+        #expect(try await delivery.deliver(capabilities: .object(updated), now: .distantFuture))
+        #expect(uploader.bodies.withLock { $0 == [raw] })
+        #expect(await store.snapshot().vo2?.anchor == Data([8]))
+    }
     @Test func canonicalGoldenAndLimits() async throws {
         let url = try #require(Bundle.module.url(forResource: "vo2max-provenance.canonical", withExtension: "json", subdirectory: "Fixtures"))
         let raw = try Data(contentsOf: url), p = try JSON.decode(raw)
@@ -204,13 +222,15 @@ private func vo2Store() async throws -> (OutboxStore, URL) {
         let (store, directory) = try await vo2Store(); defer { try? FileManager.default.removeItem(at: directory) }
         let flow = try await store.vo2Flow(), scope = try #require(await store.snapshot().scope)
         for n in [0, 1, 128] {
-            let body = try flow.body(scope: scope, facts: [], deleted: (0..<n).map { _ in Wire.id() }, observedAt: Date(), hasMore: false, batchID: Wire.id())
-            #expect(try JSON.decode(body)["deletedUUIDs"].list.count == n)
+            let body = try flow.body(scope: scope, facts: Array(repeating: .object([:]), count: n), observedAt: Date(), hasMore: false, batchID: Wire.id())
+            let decoded = try JSON.decode(body)
+            #expect(decoded["facts"].list.count == n)
+            #expect(decoded["deletedUUIDs"].list.isEmpty)
         }
-        for n in [129, 1024, 1025] {
-            #expect(throws: (any Error).self) { try flow.body(scope: scope, facts: [], deleted: (0..<n).map { _ in Wire.id() }, observedAt: Date(), hasMore: false, batchID: Wire.id()) }
+        #expect(throws: (any Error).self) {
+            try flow.body(scope: scope, facts: Array(repeating: .object([:]), count: 129), observedAt: Date(), hasMore: false, batchID: Wire.id())
         }
-        #expect(throws: (any Error).self) { try flow.body(scope: scope, facts: [.string(String(repeating: "x", count: VO2Max.maxBytes))], deleted: [], observedAt: Date(), hasMore: false, batchID: Wire.id()) }
+        #expect(throws: (any Error).self) { try flow.body(scope: scope, facts: [.string(String(repeating: "x", count: VO2Max.maxBytes))], observedAt: Date(), hasMore: false, batchID: Wire.id()) }
     }
     @Test func precisionAndRegistry() throws {
         for n in [Int64(9007199254740993), .min, .max] {

@@ -2,7 +2,9 @@ package postgres
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"rai/server/internal/syncing"
@@ -189,7 +191,29 @@ func (s *Store) ChangeTrainingExecution(ctx context.Context, p syncing.Principal
 }
 func writeTrainingFeedback(ctx context.Context, tx pgx.Tx, dataset string, e training.Execution, w *training.Workout) error {
 	f := training.Compare(e, w)
+	var previousID string
+	var unchanged bool
+	err := tx.QueryRow(ctx, `SELECT id::text, feedback-'feedbackID'=$4::jsonb-'feedbackID'
+		FROM training_feedback WHERE dataset_id=$1 AND execution_id=$2 AND execution_revision=$3
+		ORDER BY created_at DESC,id DESC LIMIT 1`, dataset, e.ID, e.Revision, trainingJSON(f)).Scan(&previousID, &unchanged)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if unchanged {
+		return nil
+	}
+	// Include the previous feedback identity so a later correction can return
+	// to a value already published for this execution revision.
+	hash, err := training.Hash(struct {
+		Feature, Previous string
+		Feedback          training.Feedback
+	}{f.SourceEvidence, previousID, f})
+	if err != nil {
+		return err
+	}
 	f.ID = syncing.NewID()
-	_, err := tx.Exec(ctx, `INSERT INTO training_feedback(dataset_id,id,execution_id,execution_revision,source_run_id,source_evidence,feedback) VALUES($1,$2,$3,$4,NULLIF($5,'')::uuid,NULLIF($6,''),$7) ON CONFLICT DO NOTHING`, dataset, f.ID, e.ID, e.Revision, f.SourceRunID, f.SourceEvidence, trainingJSON(f))
+	_, err = tx.Exec(ctx, `INSERT INTO training_feedback(dataset_id,id,execution_id,execution_revision,source_run_id,source_evidence,feedback,created_at)
+		VALUES($1,$2,$3,$4,NULLIF($5,'')::uuid,$6,$7,clock_timestamp()) ON CONFLICT DO NOTHING`,
+		dataset, f.ID, e.ID, e.Revision, f.SourceRunID, hex.EncodeToString(hash), trainingJSON(f))
 	return err
 }

@@ -17,7 +17,7 @@ import (
 func workoutSyncEvidence(ctx context.Context, tx pgx.Tx, dataset string) (rd.Sync, error) {
 	var s rd.Sync
 	var last pgtype.Timestamptz
-	if e := tx.QueryRow(ctx, `SELECT count(*), max(finished_at) FROM workout_ingests WHERE dataset_id=$1 AND state='committed'`, dataset).Scan(&s.CommittedWorkouts, &last); e != nil {
+	if e := tx.QueryRow(ctx, `SELECT count(DISTINCT workout_uuid), max(finished_at) FROM workout_ingests WHERE dataset_id=$1 AND state='committed'`, dataset).Scan(&s.CommittedWorkouts, &last); e != nil {
 		return s, e
 	}
 	if last.Valid {

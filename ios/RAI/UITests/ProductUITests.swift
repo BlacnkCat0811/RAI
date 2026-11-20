@@ -562,8 +562,25 @@ final class SportStyleOfflineUITests: XCTestCase {
     XCTAssertTrue(period.waitForExistence(timeout: 10))
     period.buttons["月"].tap()
     XCTAssertTrue(period.buttons["月"].isSelected)
+    period.buttons["年"].tap()
+    XCTAssertTrue(period.buttons["年"].isSelected)
+    let range = app.staticTexts["statistics.range"]
+    let currentYear = range.label
+    app.buttons["statistics.previous"].tap()
+    XCTAssertNotEqual(range.label, currentYear)
+    app.buttons["statistics.next"].tap()
+    XCTAssertEqual(range.label, currentYear)
+    let metric = app.segmentedControls["statistics.metric"]
+    XCTAssertTrue(metric.waitForExistence(timeout: 5))
+    metric.buttons["时间"].tap()
+    XCTAssertTrue(metric.buttons["时间"].isSelected)
+    metric.buttons["负荷"].tap()
+    XCTAssertTrue(metric.buttons["负荷"].isSelected)
     period.buttons["周"].tap()
     XCTAssertTrue(period.buttons["周"].isSelected)
+    XCTAssertTrue(metric.buttons["负荷"].isSelected)
+    metric.buttons["距离"].tap()
+    XCTAssertTrue(metric.buttons["距离"].isSelected)
     saveScreenshot(app, name: "Sport-Statistics")
     let analysis = app.descendants(matching: .any).matching(identifier: "statistics.analysis").firstMatch
     for _ in 0..<6 where !analysis.isHittable { app.swipeUp() }
@@ -577,6 +594,59 @@ final class SportStyleOfflineUITests: XCTestCase {
     attachment.name = name
     attachment.lifetime = .keepAlways
     add(attachment)
+  }
+}
+
+@MainActor
+final class RunningStatisticsLiveUITests: XCTestCase {
+  func testStatisticsWithSyntheticWorkouts() throws {
+    guard let path = ProcessInfo.processInfo.environment["RAI_STATISTICS_UI_CONFIG"] else {
+      throw XCTSkip("Requires the isolated perfsim API and Worker")
+    }
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchEnvironment["RAI_SYNTHETIC_ACCEPTANCE"] = "1"
+    app.launchEnvironment["RAI_ACCEPTANCE_CONFIG"] = try String(contentsOfFile: path, encoding: .utf8)
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    app.launch()
+    let tab = app.tabBars.buttons["统计"]
+    XCTAssertTrue(tab.waitForExistence(timeout: 25))
+    tab.tap()
+
+    let period = app.segmentedControls["statistics.period"]
+    let metric = app.segmentedControls["statistics.metric"]
+    let total = app.descendants(matching: .any)["statistics.metricTotal"].firstMatch
+    func assertMetric(_ label: String, unit: String) {
+      let predicate = NSPredicate(format: "exists == true AND label CONTAINS %@ AND label CONTAINS %@", label, unit)
+      let expectation = XCTNSPredicateExpectation(predicate: predicate, object: total)
+      XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 90), .completed)
+    }
+    assertMetric("总距离", unit: "km")
+    metric.buttons["时间"].tap()
+    assertMetric("总时间", unit: "分")
+    metric.buttons["负荷"].tap()
+    assertMetric("总负荷", unit: "AU")
+    period.buttons["月"].tap()
+    assertMetric("总负荷", unit: "AU")
+    period.buttons["年"].tap()
+    assertMetric("总负荷", unit: "AU")
+    metric.buttons["距离"].tap()
+    assertMetric("总距离", unit: "km")
+
+    let chart = XCTAttachment(screenshot: app.screenshot())
+    chart.name = "Yearly distance chart"
+    chart.lifetime = .keepAlways
+    add(chart)
+    let heart = app.descendants(matching: .any)["statistics.averageHeartRate"].firstMatch
+    app.swipeUp()
+    for _ in 0..<4 where !heart.isHittable { app.swipeUp() }
+    XCTAssertTrue(heart.label.contains("bpm"))
+    let zone = app.descendants(matching: .any)["statistics.dominantZone"].firstMatch
+    XCTAssertTrue(zone.label.contains("Z"))
+    let distribution = XCTAttachment(screenshot: app.screenshot())
+    distribution.name = "Yearly pace distribution and average heart rate"
+    distribution.lifetime = .keepAlways
+    add(distribution)
   }
 }
 

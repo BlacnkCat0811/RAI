@@ -193,12 +193,12 @@
       "paceReview": {
         "name": "workout_pace_review",
         "modelId": "rai.workout_pace_review",
-        "version": "v1",
-        "schema": "rai.workout_pace_reviews/1",
+        "version": "v2",
+        "schema": "rai.workout_pace_reviews/2",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "workout_pace_reviews",
-        "configHash": "1340b7ad701fbaee0d89446b250c7e4c4fb242b3374eadd033de785076c8d397",
-        "sourcePolicy": "recorded-running;running-fitness-replay-at-event;absolute-supported-signal/v1",
+        "configHash": "1f5c114718cb40068c392d03d04e063dc9cc28026ffbfcdf3861a2f3bb6beead",
+        "sourcePolicy": "recorded-running;running-fitness-replay-at-event;absolute-supported-signal;five-zone-vt-review/v2",
         "consumerSchema": "rai.workout_pace_analysis/1"
       }
     },
@@ -305,7 +305,7 @@
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "running_fitness",
         "configHash": "6d756834158ea21f550ea39248c8e8f4fb0e14668e34dd05d279bc515ffaea37",
-        "sourcePolicy": "recorded-running;stable-source-identity;hr-reference-at-event;effort-labels-known-at/v1",
+        "sourcePolicy": "recorded-running;stable-source-identity;hr-reference-at-event;effort-labels-known-at/v1;fit-evidence/v1",
         "annotationMode": "versioned-effort-annotation-known-at/v1",
         "consumerSchema": "rai.running_fitness/1"
       },
@@ -457,7 +457,7 @@
         "schema": "rai.workout_pace_reviews/2",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "workout_pace_reviews",
-        "configHash": "1f5c114718cb40068c392d03d04e063dc9cc28026ffbfcdf3861a2f3bb6beead",
+        "configHash": "a13802aa9c14850e35a277f6483d2e91384bae6af0e350f42425a2a4728d66af",
         "sourcePolicy": "recorded-running;running-fitness-replay-at-event;absolute-supported-signal;five-zone-vt-review/v2",
         "consumerSchema": "rai.workout_pace_analysis/1"
       }

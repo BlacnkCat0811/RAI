@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.24.0
+  version: 1.26.0
   description: >-
     Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
     explicit sync performs one handshake, then per selected Workout one
@@ -124,10 +124,11 @@ paths:
       summary: Commit an independent vo2max-facts/v1 raw batch
       operationId: commitVO2MaxFacts
       description: >-
-        At most 128 additions plus deletions and 524288 JSON bytes. Strict schema,
-        per-type ordered stream, immutable batch retry and delete precedence.
-        ACK follows atomic facts, tombstones, logs, dirty hooks and coverage commit.
-        No Workout association, physiological aggregation or model computation.
+        At most 128 entries and 524288 JSON bytes. Stores exact request bytes,
+        projects registered metadata and keeps unknown metadata in the raw request.
+        New clients send an empty deletedUUIDs array. Previously staged deletion
+        UUIDs are retained in the original body and ignored during projection.
+        ACK follows atomic facts, logs, invalidation and coverage commit.
       requestBody:
         required: true
         content:
@@ -162,10 +163,11 @@ paths:
       summary: Commit an independent Daily Facts Sync v1 batch
       operationId: commitDailyFacts
       description: >-
-        At most 128 additions plus deletions and 524288 JSON bytes. Strict schema,
-        per-type ordered stream, immutable batch retry and delete precedence.
-        ACK follows atomic facts, tombstones, logs, dirty hooks and coverage commit.
-        No Workout association, physiological aggregation or model computation.
+        At most 128 entries and 524288 JSON bytes. Stores exact request bytes,
+        projects registered metadata and keeps unknown metadata in the raw request.
+        New clients send an empty deletedUUIDs array. Previously staged deletion
+        UUIDs are retained in the original body and ignored during projection.
+        ACK follows atomic facts, logs, invalidation and coverage commit.
       requestBody:
         required: true
         content:
@@ -222,14 +224,12 @@ paths:
         (identity, epochs, protocolVersion 6, UTF-8, duplicate keys, nesting,
         size) is validated before the acceptance transaction; samples, streams
         and routes are parsed by the Worker. The 200 response is written only
-        after the acceptance row commits. Re-sending byte-identical content, or
-        sending while the previous copy is still waiting for the Worker,
-        replays the original acceptedAt. A newer snapshot replaces the stored
-        payload when the previous upload was rejected, or was committed with
-        different bytes (for example the Watch finished syncing heart rate
-        after the first upload); the row returns to `accepted`, is parsed
-        again and queues a new analysis. A replacement the facts contradict is
-        rejected by the Worker and leaves the earlier facts in place. Transient
+        after the acceptance row commits. Identical bytes for the same Workout
+        UUID replay that snapshot's acceptedAt. Each distinct body receives a
+        separate immutable row, even while the previous snapshot is pending.
+        The Worker processes snapshots for the same Workout in acceptance order
+        and appends newly observed facts. A rejected snapshot keeps its raw
+        bytes and leaves earlier facts and receipts intact. Transient
         Worker failures are retried with a capped backoff and never become a
         permanent rejection. A Workout that already exists without an ingest
         row returns 409 workout_ingest_missing_receipt, never a successful
@@ -438,6 +438,35 @@ paths:
     get: {"summary": "Read frozen execution and feedback history", "operationId": "getTrainingExecution", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/ID"}}], "responses": {"200": {"description": "Durable receipt or current version", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TrainingExecution"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}}, "x-response-byte-budget": 1048576}
   /v2/workouts:
     get: {"summary": "Read immutable Workout summaries with opaque keyset pagination, or every Workout of one time window", "operationId": "getProductWorkouts", "description": "fromUs and toUs (both or neither, not combined with before or limit) return every Workout starting in [fromUs, toUs) newest first in one page with next empty. The window spans at most 45 days and 200 Workouts (422 invalid_statistics_window / statistics_window_too_large); servers before 1.19.0 answer 422 invalid_product_query.", "parameters": [{"name": "before", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 128}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}, {"name": "fromUs", "in": "query", "required": false, "schema": {"type": "integer", "format": "int64", "minimum": 0}}, {"name": "toUs", "in": "query", "required": false, "schema": {"type": "integer", "format": "int64"}}], "responses": {"200": {"description": "Dataset-scoped read projection; missing values remain null", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProductWorkoutPage"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
+  /v2/workouts/running-statistics:
+    get:
+      summary: Read running summaries and personal five-zone distances for a time window
+      operationId: getRunningStatistics
+      description: >-
+        Returns running Workouts starting in [fromUs, toUs), oldest first, in one read snapshot.
+        A window may span at most 45 days and contain at most 200 running Workouts
+        (422 invalid_statistics_window or statistics_window_too_large). Clients combine monthly windows for a year.
+      parameters:
+        - {name: fromUs, in: query, required: true, schema: {type: integer, format: int64, minimum: 0}}
+        - {name: toUs, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: Dataset-scoped running statistics inputs
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    items: {$ref: '#/components/schemas/RunningStatisticsWorkout'}
+        '401': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
   /v2/workouts/distance-distributions:
     get: {"summary": "Read the distance distribution of every running Workout starting in [fromUs, toUs) for the statistics page", "operationId": "getWorkoutDistanceDistributions", "parameters": [{"name": "fromUs", "in": "query", "required": true, "schema": {"type": "integer", "format": "int64", "minimum": 0}}, {"name": "toUs", "in": "query", "required": true, "schema": {"type": "integer", "format": "int64"}}], "responses": {"200": {"description": "Same distribution as each Workout's /detail distanceDistribution (distance-zones/v1). status is available, unavailable (no distance to split) or failed (the Workout's own facts cannot be read).", "content": {"application/json": {"schema": {"type": "object", "additionalProperties": false, "required": ["items"], "properties": {"items": {"type": "array", "maxItems": 200, "items": {"type": "object", "additionalProperties": false, "required": ["workoutID", "status", "distanceDistribution"], "properties": {"workoutID": {"$ref": "#/components/schemas/ID"}, "status": {"enum": ["available", "unavailable", "failed"]}, "distanceDistribution": {"oneOf": [{"$ref": "#/components/schemas/WorkoutDistanceDistribution"}, {"type": "null"}]}}}}}}}}}, "401": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "description": "The window spans at most 45 days and 200 running Workouts (422 invalid_statistics_window / statistics_window_too_large). Read-only; results are kept in server memory keyed by every input."}
   /v2/workouts/{id}:
@@ -471,7 +500,7 @@ paths:
   /v2/analysis/running-fitness/history:
     get: {"summary": "Read the daily running-fitness history", "operationId": "getRunningFitnessHistory", "parameters": [{"name": "from", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "to", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "view", "in": "query", "required": false, "schema": {"type": "string", "enum": ["revised", "published", "as_known"], "default": "revised"}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 90, "default": 30}}, {"name": "cursor", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 1400}}], "description": "revised is the current clean publication of each day; published is the last result published for each day before that day ended; as_known returns 409 historical_input_unavailable. At most 366 days; missing days are omitted, never interpolated.", "responses": {"200": {"description": "Daily points", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessHistory"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/analysis/running-fitness/evidence:
-    get: {"summary": "Read the evidence list of one published running-fitness day state", "operationId": "getRunningFitnessEvidence", "parameters": [{"name": "date", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "dimension", "in": "query", "required": false, "schema": {"type": "string", "enum": ["endurance", "threshold", "speed", "sprint"]}}], "responses": {"200": {"description": "Evidence references with weights", "content": {"application/json": {"schema": {"type": "object"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
+    get: {"summary": "Read the evidence list of one published running-fitness day state", "operationId": "getRunningFitnessEvidence", "parameters": [{"name": "date", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "dimension", "in": "query", "required": false, "schema": {"type": "string", "enum": ["endurance", "threshold", "speed", "sprint"]}}], "responses": {"200": {"description": "Evidence references with weights. usedForFit=true identifies a race or test retained by the model fit.", "content": {"application/json": {"schema": {"type": "object"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/analysis/running-fitness/reanalyses:
     post: {"summary": "Queue a bounded running-fitness recomputation with the active algorithm", "operationId": "requestRunningFitnessReanalysis", "parameters": [{"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "minLength": 1, "maxLength": 128}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessReanalysisRequest"}}}}, "responses": {"202": {"description": "Queued only; poll the operation", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessReanalysis"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/analysis/running-fitness/reanalyses/{operationID}:
@@ -657,6 +686,7 @@ components:
         hrReferenceInputSchemas: {type: array, items: {enum: [rai.hr_reference/2, rai.hr_reference/3]}}
         vo2maxFactsVersion: {const: 1}
         vo2maxMetadataRegistryVersion: {const: 1}
+        vo2maxRawExtensions: {const: true, description: Accepts raw-only metadata extensions and ignores legacy deletion UUIDs}
         vo2maxMaxChanges: {const: 128}
         vo2maxMaxBytes: {const: 524288}
         dailyFactsVersion: {const: 1}
@@ -717,9 +747,8 @@ components:
       additionalProperties: false
       required: [workoutID, ingestStatus, acceptedAt]
       description: >-
-        Durable acceptance ACK. The first successful reception freezes these
-        values; later committed/rejected transitions replay the same
-        acceptedAt. A pre-existing Workout without an ingest row fails with 409
+        Durable acceptance ACK. Each Workout UUID and request digest freezes
+        one acceptedAt, which identical requests replay. A pre-existing Workout without an ingest row fails with 409
         workout_ingest_missing_receipt. already_imported is only a legacy GET
         status and is never a POST acceptance receipt.
       properties:
@@ -731,8 +760,8 @@ components:
       additionalProperties: false
       required: [workoutID, ingestStatus]
       description: >-
-        One-snapshot status. Priority is deleted > accepted/committed/rejected >
-        already_imported > 404. Only the caller's dataset is visible.
+        Status of the most recently accepted snapshot for the Workout. Priority
+        is deleted > accepted/committed/rejected > already_imported > 404. Only the caller's dataset is visible.
       properties:
         workoutID: {$ref: '#/components/schemas/ID'}
         ingestStatus: {enum: [deleted, accepted, committed, rejected, already_imported]}
@@ -771,6 +800,28 @@ components:
     TrainingExecution: {"type": "object", "additionalProperties": false, "required": ["executionID", "planID", "effectiveVersionID", "sessionID", "revision", "status", "snapshot", "startedAt", "completedAt", "notes", "feedback"], "properties": {"executionID": {"$ref": "#/components/schemas/ID"}, "planID": {"$ref": "#/components/schemas/ID"}, "effectiveVersionID": {"$ref": "#/components/schemas/ID"}, "sessionID": {"$ref": "#/components/schemas/ID"}, "revision": {"type": "integer"}, "status": {"enum": ["scheduled", "started", "completed", "skipped"]}, "snapshot": {"$ref": "#/components/schemas/TrainingSession"}, "startedAt": {"type": ["string", "null"], "format": "date-time"}, "completedAt": {"type": ["string", "null"], "format": "date-time"}, "workoutID": {"$ref": "#/components/schemas/ID"}, "notes": {"type": "string"}, "feedback": {"type": "array", "items": {"$ref": "#/components/schemas/TrainingFeedback"}}}}
     ProductWorkout: {"type": "object", "required": ["workoutID", "startUs", "activityType", "durationS", "distanceM", "analysisStatus", "metrics", "routeStatus"], "properties": {"workoutID": {"$ref": "#/components/schemas/ID"}, "startUs": {"type": "integer"}, "activityType": {"type": "integer"}, "durationS": {"type": "number"}, "distanceM": {"type": ["number", "null"]}, "indoor": {"type": "boolean", "description": "Recorded indoor flag when known"}, "analysisStatus": {"enum": ["pending", "published", "failed", "outside_analysis_window"], "description": "pending: no load yet and inside the recomputed history; outside_analysis_window: older than the history a deployed model stack recomputes (365 days), no load will be recorded, not waiting for anything"}, "metrics": {"type": "array", "items": {"$ref": "#/components/schemas/AnalysisMetric"}}, "routeStatus": {"const": "unavailable_no_read_api"}}}
     ProductWorkoutPage: {"type": "object", "required": ["items", "next"], "properties": {"items": {"type": "array", "maxItems": 50, "items": {"$ref": "#/components/schemas/ProductWorkout"}}, "next": {"type": "string", "description": "Opaque list cursor, never a sync download watermark"}}}
+    RunningStatisticsWorkout:
+      type: object
+      additionalProperties: false
+      required: [workoutID, startUs, durationS, distanceM, load, averageHeartRateBpm, paceZones]
+      properties:
+        workoutID: {$ref: '#/components/schemas/ID'}
+        startUs: {type: integer, format: int64, minimum: 0}
+        durationS: {type: number, minimum: 0}
+        distanceM: {type: [number, 'null'], minimum: 0}
+        load: {type: [number, 'null'], minimum: 0, description: Published active-stack Workout load in RAI arbitrary units}
+        averageHeartRateBpm: {type: [number, 'null'], description: Average from Workout statistics or the same observation fallback used by detail}
+        paceZones:
+          type: array
+          maxItems: 5
+          description: One entry per Z1–Z5 from the pace-zones/4 review when available, otherwise empty. Distances are integrated from speed observations.
+          items:
+            type: object
+            additionalProperties: false
+            required: [zone, distanceMeters]
+            properties:
+              zone: {type: string, enum: [Z1, Z2, Z3, Z4, Z5]}
+              distanceMeters: {type: number, minimum: 0}
     ProductDay: {"type": "object", "required": ["date", "count", "distanceM", "load"], "properties": {"date": {"type": "string", "format": "date"}, "count": {"type": "integer"}, "distanceM": {"type": ["number", "null"]}, "load": {"type": ["number", "null"]}}}
     ProductOverview: {"type": "object", "required": ["timezone", "today", "days"], "properties": {"timezone": {"type": "string"}, "today": {"type": "string", "format": "date"}, "days": {"type": "array", "minItems": 14, "maxItems": 14, "items": {"$ref": "#/components/schemas/ProductDay"}}}}
     ProductAnalysisHistory: {"type": "object", "required": ["metrics"], "properties": {"metrics": {"type": "array", "items": {"$ref": "#/components/schemas/AnalysisMetric"}}}}
@@ -830,11 +881,11 @@ components:
 
     VO2Provenance: {"type":"object","additionalProperties":false,"required":["schemaVersion","sourceRevision","device"],"properties":{"schemaVersion":{"const":"rai.healthkit.provenance/2"},"sourceRevision":{"type":"object","additionalProperties":false,"required":["source","version","productType","operatingSystemVersion"],"properties":{"source":{"type":"object","additionalProperties":false,"required":["bundleIdentifier","name"],"properties":{"bundleIdentifier":{"type":"string","minLength":1,"maxLength":255},"name":{"type":"string","maxLength":255}}},"version":{"type":["string","null"],"maxLength":255},"productType":{"type":["string","null"],"maxLength":255},"operatingSystemVersion":{"type":"object","additionalProperties":false,"required":["major","minor","patch"],"properties":{"major":{"type":"integer","format":"int64","minimum":0},"minor":{"type":"integer","format":"int64","minimum":0},"patch":{"type":"integer","format":"int64","minimum":0}}}}},"device":{"type":["object","null"],"additionalProperties":false,"required":["name","manufacturer","model","hardwareVersion","firmwareVersion","softwareVersion"],"properties":{"name":{"type":["string","null"],"maxLength":255},"manufacturer":{"type":["string","null"],"maxLength":255},"model":{"type":["string","null"],"maxLength":255},"hardwareVersion":{"type":["string","null"],"maxLength":255},"firmwareVersion":{"type":["string","null"],"maxLength":255},"softwareVersion":{"type":["string","null"],"maxLength":255}}}}}
 
-    VO2Metadata: {"type":"object","maxProperties":64,"propertyNames":{"enum":["HKVO2MaxTestType","HKMetadataKeyAppleDeviceCalibrated","HKWasUserEntered","HKMetadataKeySyncIdentifier","HKMetadataKeySyncVersion","HKTimeZone","HKAlgorithmVersion","HKDateOfEarliestDataUsedForEstimate","HKVO2MaxValue"]},"additionalProperties":{"oneOf":[{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"string"},"value":{"type":"string","maxLength":4096}}},{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"boolean"},"value":{"type":"boolean"}}},{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64"}}},{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"number"},"value":{"type":"number"}}},{"type":"object","additionalProperties":false,"required":["type","epochUs"],"properties":{"type":{"const":"date"},"epochUs":{"type":"integer","format":"int64"}}},{"type":"object","additionalProperties":false,"required":["type","value","unit"],"properties":{"type":{"const":"quantity"},"value":{"type":"number"},"unit":{"const":"mL/kg/min"}}}]},"description":"Registry v1 binds each approved key to exactly one tag. TestType is integer 1..4; unknown keys/types/enums and duplicate JSON keys fail closed. SyncIdentifier/Version occur together. No number key admitted in registry v1.","properties":{"HKVO2MaxTestType":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64","enum":[1,2,3,4]}}},"HKMetadataKeyAppleDeviceCalibrated":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"boolean"},"value":{"type":"boolean"}}},"HKWasUserEntered":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"boolean"},"value":{"type":"boolean"}}},"HKMetadataKeySyncIdentifier":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"string"},"value":{"type":"string","maxLength":255,"minLength":1}}},"HKMetadataKeySyncVersion":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64"}}},"HKTimeZone":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"string"},"value":{"type":"string","maxLength":128,"minLength":1}}},"HKAlgorithmVersion":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64"}}},"HKDateOfEarliestDataUsedForEstimate":{"type":"object","additionalProperties":false,"required":["type","epochUs"],"properties":{"type":{"const":"date"},"epochUs":{"type":"integer","format":"int64"}}},"HKVO2MaxValue":{"type":"object","additionalProperties":false,"required":["type","value","unit"],"properties":{"type":{"const":"quantity"},"value":{"type":"number"},"unit":{"const":"mL/kg/min"}}}},"dependentRequired":{"HKMetadataKeySyncIdentifier":["HKMetadataKeySyncVersion"],"HKMetadataKeySyncVersion":["HKMetadataKeySyncIdentifier"]}}
+    VO2Metadata: {"type":"object","additionalProperties":true,"description":"Registry v1 types apply to registered keys. Unknown metadata is retained in the original request and skipped by projection. SyncIdentifier and SyncVersion occur together.","properties":{"HKVO2MaxTestType":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64","enum":[1,2,3,4]}}},"HKMetadataKeyAppleDeviceCalibrated":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"boolean"},"value":{"type":"boolean"}}},"HKWasUserEntered":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"boolean"},"value":{"type":"boolean"}}},"HKMetadataKeySyncIdentifier":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"string"},"value":{"type":"string","maxLength":255,"minLength":1}}},"HKMetadataKeySyncVersion":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64"}}},"HKTimeZone":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"string"},"value":{"type":"string","maxLength":128,"minLength":1}}},"HKAlgorithmVersion":{"type":"object","additionalProperties":false,"required":["type","value"],"properties":{"type":{"const":"int64"},"value":{"type":"integer","format":"int64"}}},"HKDateOfEarliestDataUsedForEstimate":{"type":"object","additionalProperties":false,"required":["type","epochUs"],"properties":{"type":{"const":"date"},"epochUs":{"type":"integer","format":"int64"}}},"HKVO2MaxValue":{"type":"object","additionalProperties":false,"required":["type","value","unit"],"properties":{"type":{"const":"quantity"},"value":{"type":"number"},"unit":{"const":"mL/kg/min"}}}},"dependentRequired":{"HKMetadataKeySyncIdentifier":["HKMetadataKeySyncVersion"],"HKMetadataKeySyncVersion":["HKMetadataKeySyncIdentifier"]}}
 
     VO2Fact: {"type":"object","additionalProperties":false,"required":["uuid","startUs","endUs","quantity","provenance","metadata"],"properties":{"uuid":{"$ref":"#/components/schemas/ID"},"startUs":{"type":"integer","format":"int64"},"endUs":{"type":"integer","format":"int64"},"quantity":{"type":"object","additionalProperties":false,"required":["value","unit"],"properties":{"value":{"type":"number","exclusiveMinimum":0},"unit":{"const":"mL/kg/min"}}},"provenance":{"$ref":"#/components/schemas/VO2Provenance"},"metadata":{"$ref":"#/components/schemas/VO2Metadata"}}}
 
-    VO2Batch: {"type":"object","additionalProperties":false,"required":["version","datasetID","datasetEpoch","collectorEpoch","streamID","batchID","clientSeq","previousBatchID","sampleType","queryFingerprint","bootstrapStartUs","hasMore","facts","deletedUUIDs","contract","metadataRegistryVersion","flowCreatedAtUs","queryCompletedAtUs"],"properties":{"version":{"const":1},"datasetID":{"$ref":"#/components/schemas/ID"},"datasetEpoch":{"$ref":"#/components/schemas/ID"},"collectorEpoch":{"$ref":"#/components/schemas/ID"},"streamID":{"$ref":"#/components/schemas/ID"},"batchID":{"$ref":"#/components/schemas/ID"},"clientSeq":{"type":"integer","minimum":1},"previousBatchID":{"oneOf":[{"$ref":"#/components/schemas/ID"},{"type":"null"}]},"sampleType":{"const":"HKQuantityTypeIdentifierVO2Max"},"queryFingerprint":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"bootstrapStartUs":{"type":"integer","format":"int64"},"hasMore":{"type":"boolean"},"facts":{"type":"array","maxItems":128,"items":{"$ref":"#/components/schemas/VO2Fact"}},"deletedUUIDs":{"type":"array","maxItems":128,"items":{"$ref":"#/components/schemas/ID"}},"contract":{"const":"vo2max-facts/v1"},"metadataRegistryVersion":{"const":1},"flowCreatedAtUs":{"type":"integer","format":"int64"},"queryCompletedAtUs":{"type":"integer","format":"int64"}},"description":"Independent vo2max-facts/v1. Combined additions/deletions <=128; exact body <=524288 bytes; immutable raw-byte request SHA256. Fixed flowCreatedAtUs-bootstrapStartUs=90*24h. Query fingerprint and sequence chain follow VO2MAX_EXTERNAL_CONTRACT. ACK never means model completion."}
+    VO2Batch: {"type":"object","additionalProperties":false,"required":["version","datasetID","datasetEpoch","collectorEpoch","streamID","batchID","clientSeq","previousBatchID","sampleType","queryFingerprint","bootstrapStartUs","hasMore","facts","deletedUUIDs","contract","metadataRegistryVersion","flowCreatedAtUs","queryCompletedAtUs"],"properties":{"version":{"const":1},"datasetID":{"$ref":"#/components/schemas/ID"},"datasetEpoch":{"$ref":"#/components/schemas/ID"},"collectorEpoch":{"$ref":"#/components/schemas/ID"},"streamID":{"$ref":"#/components/schemas/ID"},"batchID":{"$ref":"#/components/schemas/ID"},"clientSeq":{"type":"integer","minimum":1},"previousBatchID":{"oneOf":[{"$ref":"#/components/schemas/ID"},{"type":"null"}]},"sampleType":{"const":"HKQuantityTypeIdentifierVO2Max"},"queryFingerprint":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"bootstrapStartUs":{"type":"integer","format":"int64"},"hasMore":{"type":"boolean"},"facts":{"type":"array","maxItems":128,"items":{"$ref":"#/components/schemas/VO2Fact"}},"deletedUUIDs":{"type":"array","maxItems":128,"items":{"$ref":"#/components/schemas/ID"},"description":"New clients send an empty array. Legacy UUIDs are retained only in the original request."},"contract":{"const":"vo2max-facts/v1"},"metadataRegistryVersion":{"const":1},"flowCreatedAtUs":{"type":"integer","format":"int64"},"queryCompletedAtUs":{"type":"integer","format":"int64"}},"description":"Independent vo2max-facts/v1 stream with at most 128 combined entries and 524288 request bytes. The original body and its receipt are immutable. Acknowledgement confirms fact and coverage commit."}
 
     VO2Receipt: {"type":"object","additionalProperties":false,"required":["version","batchID","datasetID","datasetEpoch","collectorEpoch","streamID","clientSeq","requestSHA256","ingestStatus","commitRevision","counts","deleteStatus","analysisStatus","contract","metadataRegistryVersion"],"properties":{"version":{"const":1},"batchID":{"$ref":"#/components/schemas/ID"},"datasetID":{"$ref":"#/components/schemas/ID"},"datasetEpoch":{"$ref":"#/components/schemas/ID"},"collectorEpoch":{"$ref":"#/components/schemas/ID"},"streamID":{"$ref":"#/components/schemas/ID"},"clientSeq":{"type":"integer","format":"int64"},"requestSHA256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"ingestStatus":{"const":"committed"},"commitRevision":{"type":"integer","format":"int64","minimum":1},"counts":{"type":"object","additionalProperties":false,"required":["inserted","unchanged","deleted","tombstoned","suppressed"],"properties":{"inserted":{"type":"integer","minimum":0},"unchanged":{"type":"integer","minimum":0},"deleted":{"type":"integer","minimum":0},"tombstoned":{"type":"integer","minimum":0},"suppressed":{"type":"integer","minimum":0}}},"deleteStatus":{"enum":["none","deleted_precedence"]},"analysisStatus":{"const":"awaiting_model_implementation"},"contract":{"const":"vo2max-facts/v1"},"metadataRegistryVersion":{"const":1}}}
 

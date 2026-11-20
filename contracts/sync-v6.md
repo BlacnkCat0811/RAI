@@ -7,10 +7,8 @@ series 分组和 route；服务端只解释已知字段，未知字段与坏点�
 `workoutUUIDIngestVersion=1` 和实际限额为准。v6 是唯一支持的 Workout 同步协议；
 v3/v4/v5 的构建器、解码器与兼容入口已删除，旧客户端必须升级。
 
-Workout v6 采用前台手动上传：只有用户显式触发“同步”才读取 HealthKit 并发送；
-启动、回到前台、健康数据变化都不自动上传。每轮先完成一次握手，然后逐条 Workout
-读取、组装、发送并展示本轮回执结果。客户端没有 Workout 上传队列、Outbox 恢复、
-后台 URLSession、自动重试或分析轮询。
+Workout v6 支持自动同步和手动补传。自动同步先查询最近跑步的接收状态，晚到数据可随新快照上传。
+HTTP 接收成功只确认对应原始字节已持久化，事实投影和分析由 Worker 执行。
 
 ## 1. 设计目标（历史差异说明）
 
@@ -18,8 +16,7 @@ RQrun 的打包过程是：读一次 Workout，按 series 循环，每个点只�
 `start_time`、`end_time`，追加到数组，顶层写一次设备/来源，最后序列化。它是单遍、
 无状态、无映射、无基线的。v6 采用同样的数据流，但保留 RAI 自己的合同边界：
 
-- **逐样本 UUID 不再上传**：服务端用 Workout UUID + 类型 + 事实种类 + 线上数组下标
-  生成确定性 UUIDv5。相同字节重放得到相同事实身份。
+- **逐样本 UUID 不再上传**：服务端按投影后的内容判定是否为同一观测，补传改变数组顺序时不移动既有身份。
 - **HealthKit 对象 UUID 只在顶层记录一次**：`workoutID` 是唯一上传的 HealthKit 对象
   标识。Workout 核心、活动分段、标量、series 父组与点、路线与轨迹点不携带对象 UUID，
   也不重复 `workoutID`。`datasetID`、`datasetEpoch`、`collectorEpoch` 是独立的会话身份字段。
@@ -41,17 +38,14 @@ RQrun 的打包过程是：读一次 Workout，按 series 循环，每个点只�
 
 v6 只有一个接收入口：
 
-- `POST /v2/sync/workout-ingests/{workoutID}`：首次成功接收的原始字节是该 UUID 的
-  唯一权威副本。客户端在用户显式同步时每 Workout 发送一次；返回 200 就表示原始
-  载荷已被持久接收，成功与否只取决于该响应，不等待事实投影或分析完成；
-- `GET` 同路径只用于显式读取服务端状态，不属于上传流程：上传前不查、成功后不轮询；
+- `POST /v2/sync/workout-ingests/{workoutID}`：每份不同的原始字节单独提交，200 表示该快照持久接收。
+- `GET` 同路径及批量状态查询返回最近接收的快照状态，显式删除屏障优先。
 - multipart 恰好一个 `file` part，`application/json`，或按握手 `bundleGzipPart`
   发送 `application/gzip`；
 - wire body 上限 32 MiB + 64 KiB；decoded JSON 上限 32 MiB；gzip 文件上限 8 MiB；
   解压比上限 100:1 + 64 KiB 启动余量；
 - UTF-8、重复对象键、深度 > 128 拒绝；未知顶层字段忽略并保留在原始载荷中；
-- 相同 Workout UUID 的重复接收只重放首次 `acceptedAt`，不增加 revision/job，也
-  不替换原字节。
+- 同一 Workout UUID 的相同字节重放该快照的 `acceptedAt`，不增加提交代次或任务。
 - POST 只将带有效 `acceptedAt` 的 `accepted` 回执视为成功。已有 Workout、没有接收行
   时返回 409 `workout_ingest_missing_receipt`；GET 的旧 `already_imported` 状态不代表
   本次原始字节已可靠接收。
@@ -64,13 +58,11 @@ GET 的 `commitRevision`、`analysisStatus` 与 `analysisJobIDs` 是接收提交
 上传与重传规则（个人使用场景）：
 
 - 字节完全相同的重复提交重放原回执，不产生新事实或新分析任务。
-- 同一 UUID 的**新快照**（Watch 在首次上传后才同步完心率、路线等）会替换已存的原文：
-  上一次为 `rejected`，或为 `committed` 但字节不同，则行回到 `accepted`，Worker 重新
-  投影并入队新的分析；仍在等待 Worker 的 `accepted` 行不被替换。若新快照与已提交事实
-  冲突（例如同一下标的样本值变了），该次替换被 Worker 拒绝并报告 `rejected`，先前事实保持不变。
+- 同一 UUID 的新快照可以在上一次仍为 `accepted` 时上传。Worker 按接收顺序处理，
+  在事实事务中写入新观测与最终回执。新快照被拒绝时，早先的原文、回执和事实保留。
 - Worker 遇到数据库抖动、超时等暂时性错误时按指数退避（上限 10 分钟）无限重试，不再
   因次数用尽而永久拒绝；只有解析/语义错误立即 `rejected`。
-- 客户端在跑完约 10 分钟后自动上传新记录，在上传后约 30 分钟内再补传一次（幂等）；失败的
+- 客户端在跑完约 1 分钟后自动上传新记录，在上传后约 30 分钟内再补传一次（幂等）；失败的
   单条请求按 1 s / 3 s / 8 s（尊重 `Retry-After`）最多重试三次。客户端用
   `POST /v2/sync/workout-ingests/status` 一次校准最多 200 条记录的服务端状态。
 
@@ -138,7 +130,7 @@ v6 字节仍遵循“原始载荷落库、服务端只解释已知字段、未�
 `workoutfeatures` 的 environment 投影只从这里读室内/室外与天气（`HKIndoorWorkout`、
 `HKWeatherTemperature`、`HKWeatherHumidity`）。省略不是“暂时缺省”：它让
 `environment.state` 变成 `missing`，随后 load、performance、CS、endurance、VO2 全部
-按 `environment_unknown` 降级。首次成功接收的原始字节是该 `workoutID` 的唯一权威副本，
+按 `environment_unknown` 降级。每份成功接收的字节是该快照的权威副本，
 事后重新读取或服务端补写都无法恢复，因此客户端必须上传。
 
 - 允许的 key 由 `contracts/workout-metadata-registry-v2.md` 的 workout scope 决定。
@@ -236,36 +228,10 @@ v6 字节仍遵循“原始载荷落库、服务端只解释已知字段、未�
 事实，仍然经过来源分类、UUID 冲突检查、根删除屏障、变更日志、分析待办和事务内
 回执。未知字段、未知 stream、错误 unit 和坏点保留在原始载荷中，不阻断整包。
 
-事实身份是服务端生成的确定性 UUIDv5（SHA-1），命名空间固定为：
-
-```
-c9f3e2a1-7b64-5d8e-9a0b-1c2d3e4f5a6b
-```
-
-名称格式：
-
-```
-rai/v1|<datasetID>|<workoutID>|<sampleType>|sample|<ordinal>
-rai/v1|<datasetID>|<workoutID>|<sampleType>|series|<ordinal>
-rai/v1|<datasetID>|<workoutID>|route|<ordinal>
-rai/v1|<datasetID>|<workoutID>|activity|<ordinal>
-```
-
-- `ordinal` 是该事实在客户端线上数组中的下标（从 0 开始）。
-- 即使某个条目被服务端跳过，它仍占用一个 ordinal；后续身份不会前移。
-- 身份生成不使用随机数、时间、序列、全局计数器或数据库状态。相同 Workout 的
-  相同字节重放得到完全相同的事实身份。
-- 事实 UUID 仍受根删除屏障约束：已删除的 Workout 不能被 v6 重放复活。
-
-测试向量（dataset `11111111-1111-4111-8111-111111111111`，workout
-`22222222-2222-4222-8222-222222222222`，类型
-`HKQuantityTypeIdentifierHeartRate`）：
-
-| 事实 | ordinal | UUID |
-| --- | --- | --- |
-| sample | 0 | `34635001-1772-53c6-b1be-0d0ee6697213` |
-| series | 0 | `e5920676-90e1-5960-9e25-7a82deac2d69` |
-| route（类型为空） | 0 | `c78232c5-3611-5aa0-97fd-ecc1f7ffb71c` |
+迁移 73 后，新样本、完整序列和路线使用 UUIDv8。键包含数据集、Workout、事实种类、投影后的
+观测内容及其在相同内容中的出现次数。样本键含采样类型、来源、起止时间、单位和数值或分类；
+完整序列额外含有序点块哈希，路线含来源和有序点块哈希。活动分段沿用数组下标生成的 UUIDv5。
+已经投影的同内容旧事实沿用原 UUID。快照缺席不会删除事实。Workout 和子事实的删除屏障继续生效。
 
 ## 5. 限额与错误
 
@@ -323,12 +289,8 @@ rai/v1|<datasetID>|<workoutID>|activity|<ordinal>
 
 ## 7. 客户端构建与上传规则（iOS）
 
-- Workout 上传只由用户在同步页面显式点击触发。启动、回到前台、HealthKit 观察回调、
-  后台任务完成都不自动读取或上传 Workout；日常事实/VO2 的自动路径与本协议无关。
-- 每轮同步先完成一次握手，然后逐条 Workout 依次执行“读取 → 组装 → 发送 → 记录本轮回执”。
-  用户可中途取消；取消后不再开始下一条，已完成条目的结果保留。
-- 关闭发起上传的列表页/详情页或进入后台时取消本轮；关闭其他详情页不影响列表页
-  已发起的批量操作。取消覆盖尚未开始的所选项，最终计为上传失败。
+- 启动、回前台和 Workout 观察者唤醒时，可按第 2 节的策略自动上传最近记录；历史补传由用户发起。
+- 使用握手能力协商并发和 gzip。每条记录独立读取、构建、上传与记录回执，已交给系统的后台传输可跨进程完成。
 - 历史列表按开始时间分页，边界时间相同的记录全部纳入同页（因此页数可超过请求
   条数）；下一页只查询更早的开始时间，不按结束时间筛选。
 - 每个 Workout 只读一次 `HKWorkout`；顶层 source 只取一次。
@@ -348,20 +310,16 @@ rai/v1|<datasetID>|<workoutID>|activity|<ordinal>
   登记 key 走 registry 类型化编码（数量写作 `{value, unit}`），未登记 key 以 JSON-safe
   形式保留、不阻断上传；空 metadata 不写该字段（省略等同空）。不使用会抛
   `metadata_requires_review` 的 `workoutMetadata`：一个陌生 key 不应让整条记录传不上去。
-- 不做逐样本查询、不落盘往返、不生成逐样本 UUID/来源/元数据，不调用
-  `Normalizer.source(sample)`。
+- 每类样本批量读取，样本明细省略 UUID、来源和元数据。
 - 排序确定：streams 按 type；samples 按 start/end/value；series 组按 start/end/
   value；组内点与 route 点按 start/end。相同输入得到相同字节；确定性用于服务端事实
   身份稳定和测试，不是客户端重试复用字节的依赖。
 - 已开始的任一 metric 查询报错、route 读取报错/中断或任一限额超限，该 Workout 本轮
   失败，不上传部分结果；未知字段、未知 stream、已知坏点仍按第 3、5 节处理。合法空
   stream、室内无路线可以上传。
-- 一次组装 JSON、一次序列化；gzip 与明文在发送前只选择一次，发送后不在本轮内换用
-  另一种表示。每个 Workout 只发一次 POST；不预先 `GET` 状态、不自动重试、不轮询、
-  不使用后台 URLSession、不写 Outbox。
-- 成功只表示服务端 200 持久接收（首次接收或同 UUID 重放）；不等待事实投影或分析完成。
-  失败显示服务端错误或本端读取/构建原因。批量同步只统计本轮成功/失败条数，不保存
-  跨轮待办；训练详情如需分析结果，另行读取服务端数据。
+- 选择 gzip 或明文之后，把 multipart 原文和请求身份保存到上传日志。网络重试及回到前台后的恢复复用同一字节。
+  重新读取 HealthKit 后得到不同原文时，服务端把它作为新的快照。
+- HTTP 200 表示该快照持久接收。自动状态核对可查到 Worker 的最终投影状态，训练结果通过分析读取接口获取。
 - 不生成 sample/route/Workout 删除；客户端没有删除上传。
 
 ## 8. 硬切与旧状态处理
@@ -369,12 +327,8 @@ rai/v1|<datasetID>|<workoutID>|activity|<ordinal>
 - 服务端只解码 `protocolVersion=6`；v3/v4/v5 解码器、旧 bundle 入口和
   `RAI_WORKOUT_PAYLOAD_V6` 开关均已删除。
 - iOS 只构建 v6；握手不满足 v6 能力时以 `unsupported_handshake` 失败。
-- 旧版本遗留的 Workout 上传任务、冻结载荷、Outbox 恢复与后台传输不再续传或自动
-  上传；重建索引时释放这些载荷。用户再次显式同步时从 HealthKit 重新读取并构建 v6，
-  服务端按 UUID 重放首次接收，不产生重复事实。
-- 旧版本已确认的任务与回执保留为只读历史；客户端不重新上传该 Workout 的旧字节，
-  也不自动读取其分析状态。
-- 新流程没有成功后的状态恢复路径，也不在任何失败路径上回退到 v3/v4/v5。
+- 迁移 73 保留当前能够读取的原始字节和接收回执。此前已经覆盖的原文无法从事实投影还原。
+  已有的同内容子事实继续使用迁移前的 UUID，旧删除屏障仍然生效。
 - 日常事实/VO2 是独立协议；`workout-sync-completeness` 已于 2026-11-10 下线，不属于 Workout
   v6 载荷，也不恢复客户端删除或快照缺失推断。
 

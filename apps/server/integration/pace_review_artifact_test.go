@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"rai/server/internal/modelmanifest"
+	"rai/server/internal/product"
 	"rai/server/internal/workoutdetail"
 )
 
@@ -78,6 +79,28 @@ func TestPaceReviewPrecomputedByDayReleaseMatchesReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	readStatistics := func() product.RunningStatisticsWorkout {
+		t.Helper()
+		start := today.AddDate(0, 0, -1)
+		items, err := f.s.RunningStatisticsWorkouts(ctx, f.p, start, today)
+		if err != nil || len(items) != 1 || items[0].ID != target || items[0].Load == nil {
+			t.Fatalf("statistics lost the target or its published load: %v", err)
+		}
+		return items[0]
+	}
+	assertZones := func(item product.RunningStatisticsWorkout, review *workoutdetail.PaceAnalysis) {
+		t.Helper()
+		want := review.FiveZoneReview.Summary.PaceExposure
+		if len(want) != 5 || len(item.PaceZones) != len(want) {
+			t.Fatalf("expected five zones, got %d from review and %d from statistics", len(want), len(item.PaceZones))
+		}
+		for i, zone := range item.PaceZones {
+			if zone.Zone != want[i].Zone || zone.DistanceMeters != want[i].DistanceMeters {
+				t.Fatalf("statistics zone %d differs from the workout review", i)
+			}
+		}
+	}
+	assertZones(readStatistics(), served.PaceAnalysis)
 	// A dirty day is never served; the replay answers instead.
 	if _, err := f.s.Pool.Exec(ctx, `UPDATE dirty_scopes SET generation=generation+1 WHERE dataset_id=$1 AND scope_key=$2`, f.p.DatasetID, scope); err != nil {
 		t.Fatal(err)
@@ -95,4 +118,5 @@ func TestPaceReviewPrecomputedByDayReleaseMatchesReplay(t *testing.T) {
 	if !bytes.Equal(a, c) {
 		t.Fatalf("precomputed review differs from the live replay:\n%s\n%s", a, c)
 	}
+	assertZones(readStatistics(), replayed.PaceAnalysis)
 }

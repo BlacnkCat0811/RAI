@@ -1499,6 +1499,10 @@ func publishedPaceReview(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	if err != nil {
 		return nil, false, err
 	}
+	return publishedPaceReviewForRelease(ctx, tx, dataset, id, start, end, act)
+}
+
+func publishedPaceReviewForRelease(ctx context.Context, tx pgx.Tx, dataset, id string, start, end time.Time, act activeFitness) (*workoutdetail.PaceAnalysis, bool, error) {
 	comp := act.release.Manifest.PaceReview
 	if comp == nil {
 		return nil, false, nil

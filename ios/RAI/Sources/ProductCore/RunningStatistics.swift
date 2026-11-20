@@ -2,48 +2,71 @@ import Foundation
 import SyncCore
 
 public enum RunningStatisticsPeriod: String, CaseIterable, Identifiable, Sendable {
-  case week, month
+  case week, month, year
   public var id: String { rawValue }
-  public var title: String { self == .week ? "周" : "月" }
+  public var title: String {
+    switch self {
+    case .week: "周"
+    case .month: "月"
+    case .year: "年"
+    }
+  }
+
+  fileprivate var component: Calendar.Component {
+    switch self {
+    case .week: .weekOfYear
+    case .month: .month
+    case .year: .year
+    }
+  }
+
+  fileprivate var bucketComponent: Calendar.Component { self == .year ? .month : .day }
 }
 
-/// All grouping uses one explicit Gregorian calendar; weeks always start Monday.
+/// All grouping uses the dataset's Gregorian calendar. Weeks start Monday.
 public struct RunningStatisticsWindow: Equatable, Sendable {
   public let period: RunningStatisticsPeriod
   public let start: Date
   public let end: Date
   public let timezone: String
-  public var calendar: Calendar {
-    var value = Calendar(identifier: .gregorian)
-    value.timeZone = TimeZone(identifier: timezone) ?? .current
-    value.firstWeekday = 2
-    value.minimumDaysInFirstWeek = 4
-    return value
-  }
-  public init(period: RunningStatisticsPeriod, containing date: Date, timezone: TimeZone) {
-    self.period = period
-    self.timezone = timezone.identifier
+  public var calendar: Calendar { Self.calendar(in: TimeZone(identifier: timezone) ?? .current) }
+
+  private static func calendar(in timezone: TimeZone) -> Calendar {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = timezone
     calendar.firstWeekday = 2
     calendar.minimumDaysInFirstWeek = 4
-    let interval = calendar.dateInterval(of: period == .week ? .weekOfYear : .month, for: date)!
+    return calendar
+  }
+
+  public init(period: RunningStatisticsPeriod, containing date: Date, timezone: TimeZone) {
+    self.period = period
+    self.timezone = timezone.identifier
+    let interval = Self.calendar(in: timezone).dateInterval(of: period.component, for: date)!
     start = interval.start
     end = interval.end
   }
+
   public func shifted(_ amount: Int) -> Self {
-    let date = calendar.date(byAdding: period == .week ? .weekOfYear : .month, value: amount, to: start)!
+    let date = calendar.date(byAdding: period.component, value: amount, to: start)!
     return Self(period: period, containing: date, timezone: calendar.timeZone)
   }
+
   public func contains(_ date: Date) -> Bool { date >= start && date < end }
-  public var days: [Date] {
-    var result: [Date] = []
+
+  public var chartIntervals: [DateInterval] {
+    let calendar = calendar
+    var result: [DateInterval] = []
     var date = start
-    while date < end {
-      result.append(date)
-      date = calendar.date(byAdding: .day, value: 1, to: date)!
+    while date < end, let interval = calendar.dateInterval(of: period.bucketComponent, for: date) {
+      result.append(interval)
+      date = interval.end
     }
     return result
+  }
+
+  fileprivate var readIntervals: [DateInterval] {
+    period == .year ? chartIntervals : [DateInterval(start: start, end: end)]
   }
 }
 
@@ -63,222 +86,209 @@ public struct WorkoutDistanceDistribution: Codable, Sendable {
   public let totalDistanceMeters: Double
 }
 
-public struct RunningStatisticsDay: Identifiable, Sendable {
+public struct RunningStatisticsBucket: Identifiable, Sendable {
   public let date: Date
-  public var distanceMeters: Double = 0
-  public var count: Int = 0
-  public var missingDistanceCount: Int = 0
+  public private(set) var distanceMeters: Double?
+  public private(set) var durationSeconds: Double = 0
+  public private(set) var load: Double?
+  public private(set) var count = 0
+  public private(set) var missingDistanceCount = 0
+  public private(set) var missingLoadCount = 0
   public var id: Date { date }
+
+  fileprivate mutating func add(_ workout: RunningStatisticsWorkout) {
+    count += 1
+    durationSeconds += workout.durationS
+    if let meters = workout.distanceM {
+      distanceMeters = (distanceMeters ?? 0) + meters
+    } else {
+      missingDistanceCount += 1
+    }
+    if let value = workout.load {
+      load = (load ?? 0) + value
+    } else {
+      missingLoadCount += 1
+    }
+  }
 }
+
 public struct RunningStatisticsZone: Identifiable, Sendable {
   public let id: String
-  public let title: String
-  public var distanceMeters: Double = 0
+  public var title: String { FiveZoneText.name(zone: id, label: "") }
+  public fileprivate(set) var distanceMeters: Double = 0
 }
+
 public struct RunningStatistics: Sendable {
   public let window: RunningStatisticsWindow
-  public var days: [RunningStatisticsDay]
-  public var distanceMeters: Double = 0
-  public var durationSeconds: Double = 0
-  public var count: Int = 0
-  public var missingDistanceCount: Int = 0
-  public var distributionFailureCount: Int = 0
-  public var unavailableDistributionCount: Int = 0
-  public var heartRateProfiles: Set<String> = []
-  public var pace = [
-    RunningStatisticsZone(id: "under_4", title: "< 4′00″"),
-    RunningStatisticsZone(id: "4_to_5", title: "4′00″–5′00″"),
-    RunningStatisticsZone(id: "5_to_6", title: "5′00″–6′00″"),
-    RunningStatisticsZone(id: "6_to_7", title: "6′00″–7′00″"),
-    RunningStatisticsZone(id: "over_7", title: "≥ 7′00″"),
-  ]
-  public var heartRate = [
-    RunningStatisticsZone(id: "recovery", title: "Z1 · < 60%"),
-    RunningStatisticsZone(id: "aerobic_base", title: "Z2 · 60–70%"),
-    RunningStatisticsZone(id: "aerobic_power", title: "Z3 · 70–80%"),
-    RunningStatisticsZone(id: "lactate_threshold", title: "Z4 · 80–90%"),
-    RunningStatisticsZone(id: "anaerobic", title: "Z5 · ≥ 90%"),
-  ]
-  public var paceUnknownMeters: Double { max(0, distanceMeters - pace.reduce(0) { $0 + $1.distanceMeters }) }
-  public var heartRateUnknownMeters: Double { max(0, distanceMeters - heartRate.reduce(0) { $0 + $1.distanceMeters }) }
-  public init(window: RunningStatisticsWindow) {
+  public let includesReview: Bool
+  public private(set) var total: RunningStatisticsBucket
+  public private(set) var buckets: [RunningStatisticsBucket]
+  public private(set) var pace = (1...5).map { RunningStatisticsZone(id: "Z\($0)") }
+  public private(set) var paceWorkoutCount = 0
+  public private(set) var heartRateWorkoutCount = 0
+  private var weightedHeartRate: Double = 0
+  private var heartRateDuration: Double = 0
+
+  public var averageHeartRate: Double? { heartRateDuration > 0 ? weightedHeartRate / heartRateDuration : nil }
+  public var classifiedMeters: Double { pace.reduce(0) { $0 + $1.distanceMeters } }
+  public var dominantZone: RunningStatisticsZone? {
+    pace.filter { $0.distanceMeters > 0 }.max { $0.distanceMeters < $1.distanceMeters }
+  }
+
+  public init(window: RunningStatisticsWindow, includesReview: Bool = true) {
     self.window = window
-    days = window.days.map { RunningStatisticsDay(date: $0) }
+    self.includesReview = includesReview
+    total = RunningStatisticsBucket(date: window.start)
+    buckets = window.chartIntervals.map { RunningStatisticsBucket(date: $0.start) }
   }
-  public mutating func add(_ workout: ProductWorkout, distribution: WorkoutDistanceDistribution?, failed: Bool = false) {
-    guard workout.raw.number("activityType") == 37, window.contains(workout.date) else { return }
-    count += 1
-    let rawDistance = workout.raw.number("distanceM")
-    let distance = rawDistance.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-    if distance == nil { missingDistanceCount += 1 }
-    let meters = distance ?? 0
-    distanceMeters += meters
-    if let duration = workout.raw.number("durationS"), duration.isFinite, duration >= 0 { durationSeconds += duration }
-    if let index = days.firstIndex(where: { window.calendar.isDate($0.date, inSameDayAs: workout.date) }) {
-      days[index].distanceMeters += meters
-      days[index].count += 1
-      if distance == nil { days[index].missingDistanceCount += 1 }
+
+  mutating func add(_ workout: RunningStatisticsWorkout) {
+    let date = workout.date
+    guard window.contains(date),
+      let bucket = window.calendar.dateInterval(of: window.period.bucketComponent, for: date),
+      let index = buckets.firstIndex(where: { $0.date == bucket.start })
+    else { return }
+
+    total.add(workout)
+    buckets[index].add(workout)
+    if let bpm = workout.averageHeartRateBpm, bpm.isFinite, bpm > 0, workout.durationS > 0 {
+      weightedHeartRate += bpm * workout.durationS
+      heartRateDuration += workout.durationS
+      heartRateWorkoutCount += 1
     }
-    if failed { distributionFailureCount += 1 }
-    guard let distribution, distribution.policyVersion == "distance-zones/v1" else {
-      if !failed { unavailableDistributionCount += 1 }
-      return
+
+    guard Set(workout.paceZones.map(\.zone)) == Set(pace.map(\.id)),
+      workout.paceZones.count == pace.count,
+      workout.paceZones.allSatisfy({ $0.distanceMeters.isFinite && $0.distanceMeters >= 0 }),
+      workout.paceZones.contains(where: { $0.distanceMeters > 0 })
+    else { return }
+
+    let distanceByZone = Dictionary(uniqueKeysWithValues: workout.paceZones.map { ($0.zone, $0.distanceMeters) })
+    for i in pace.indices {
+      pace[i].distanceMeters += distanceByZone[pace[i].id, default: 0]
     }
-    // A concurrently changed or malformed response must not overstate coverage.
-    guard distribution.totalDistanceMeters.isFinite,
-      abs(distribution.totalDistanceMeters - meters) <= max(1, meters * 0.001)
-    else { unavailableDistributionCount += 1; return }
-    Self.addZones(distribution.pace, to: &pace, maximum: meters)
-    Self.addZones(distribution.heartRate, to: &heartRate, maximum: meters)
-    if !distribution.heartRateProfileID.isEmpty { heartRateProfiles.insert(distribution.heartRateProfileID) }
-  }
-  private static func addZones(_ incoming: [WorkoutDistanceZone], to result: inout [RunningStatisticsZone], maximum: Double) {
-    var amounts = [String: Double]()
-    let ids = Set(result.map(\.id))
-    for zone in incoming where ids.contains(zone.zone) {
-      guard zone.distanceMeters.isFinite, zone.distanceMeters >= 0 else { return }
-      // Duplicate labels make the response ambiguous.
-      guard amounts[zone.zone] == nil else { return }
-      amounts[zone.zone] = zone.distanceMeters
-    }
-    guard amounts.values.reduce(0, +) <= maximum + 0.01 else { return }
-    for index in result.indices { result[index].distanceMeters += amounts[result[index].id] ?? 0 }
+    paceWorkoutCount += 1
   }
 }
 
-/// One Workout's entry in the server's statistics batch.
-public struct WorkoutDistanceItem: Codable, Sendable {
-  public let workoutID: String
-  public let status: String
-  public let distanceDistribution: WorkoutDistanceDistribution?
+struct RunningStatisticsWorkout: Decodable, Sendable {
+  let workoutID: String
+  let startUs: Int64
+  let durationS: Double
+  let distanceM: Double?
+  let load: Double?
+  let averageHeartRateBpm: Double?
+  let paceZones: [WorkoutDistanceZone]
+
+  var date: Date { Date(timeIntervalSince1970: Double(startUs) / 1_000_000) }
 }
 
-public enum RunningStatisticsReader {
-  /// Reads the cursor chain back to the window start; the home page cache is
-  /// deliberately not a data source. A failed list page fails the request, so
-  /// partial totals never look complete. Distributions come from one batch
-  /// read, started together with the list pages since it depends only on the
-  /// window. Only a server without the batch read (`batch` returns nil) falls
-  /// back to one detail read per Workout; a failed batch fails the request
-  /// instead of multiplying the load on a server that is already struggling.
-  /// Workouts the batch does not cover fall back to their detail.
-  public static func load(
+enum RunningStatisticsReader {
+  /// Windows are small enough for the bounded server read. The year uses one
+  /// window per month, with up to three reads in flight. A failed window
+  /// fails the period so totals never silently omit it.
+  static func read(
     window: RunningStatisticsWindow,
-    list: (@Sendable (RunningStatisticsWindow) async throws -> JSON?)? = nil,
-    page: @Sendable (String) async throws -> JSON,
-    batch: (@Sendable (RunningStatisticsWindow) async throws -> [WorkoutDistanceItem]?)? = nil,
-    distribution: @escaping @Sendable (String) async throws -> WorkoutDistanceDistribution?
+    batch: @escaping @Sendable (DateInterval) async throws -> [RunningStatisticsWorkout],
+    legacy: @Sendable () async throws -> [RunningStatisticsWorkout]
   ) async throws -> RunningStatistics {
-    async let batched = readBatch(batch, window)
-    var ids: Set<String> = []
-    var workouts: [ProductWorkout] = []
-    func take(_ response: JSON) throws -> (next: String, reachedStart: Bool) {
-      guard case .array(let items) = response["items"], case .string(let next) = response["next"] else {
-        throw SyncFailure.invalid("statistics_page_invalid")
-      }
-      var reachedStart = false
-      for item in items {
-        let workout = ProductWorkout(item)
-        guard !workout.id.isEmpty, item.number("startUs") != nil else {
-          throw SyncFailure.invalid("statistics_workout_invalid")
-        }
-        if workout.date < window.start { reachedStart = true }
-        if ids.insert(workout.id).inserted, item.number("activityType") == 37, window.contains(workout.date) {
-          workouts.append(workout)
-        }
-      }
-      return (next, reachedStart)
-    }
-    // A server with the window list returns the whole period in one read
-    // (`list` returns nil otherwise); older servers walk the cursor chain.
-    if let list, let response = try await list(window) {
-      guard try take(response).next.isEmpty else { throw SyncFailure.invalid("statistics_page_invalid") }
-    } else {
-      var cursor = ""
-      var cursors: Set<String> = []
-      // The list is newest first: once a page reaches before the window
-      // start, no later page can contain a Workout of this window.
-      var reachedStart = false
-      repeat {
-        try Task.checkCancellation()
-        guard cursors.insert(cursor).inserted else { throw SyncFailure.invalid("statistics_cursor_cycle") }
-        (cursor, reachedStart) = try take(try await page(cursor))
-      } while !cursor.isEmpty && !reachedStart
-    }
-    var result = RunningStatistics(window: window)
-    if let items = try await batched {
-      let byID = Dictionary(items.map { ($0.workoutID.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
-      var uncovered: [ProductWorkout] = []
-      for workout in workouts {
-        guard let item = byID[workout.id.lowercased()] else { uncovered.append(workout); continue }
-        result.add(workout, distribution: item.status == "available" ? item.distanceDistribution : nil, failed: item.status == "failed")
-      }
-      workouts = uncovered
-    }
-    try Task.checkCancellation()
-    // Bound simultaneous detail reads; results only publish when all reads finish.
-    for offset in stride(from: 0, to: workouts.count, by: 4) {
-      let batch = Array(workouts[offset..<min(offset + 4, workouts.count)])
-      let values = await withTaskGroup(of: (ProductWorkout, WorkoutDistanceDistribution?, Bool).self) { group in
-        for workout in batch {
-          group.addTask {
-            do { return (workout, try await distribution(workout.id), false) }
-            catch { return (workout, nil, true) }
+    do {
+      let intervals = window.readIntervals
+      var workouts = try await batch(intervals[0])
+      for start in stride(from: 1, to: intervals.count, by: 3) {
+        let next = try await withThrowingTaskGroup(of: [RunningStatisticsWorkout].self) { group in
+          for interval in intervals[start..<min(start + 3, intervals.count)] {
+            group.addTask { try await batch(interval) }
           }
+          var next: [RunningStatisticsWorkout] = []
+          for try await items in group { next += items }
+          return next
         }
-        var values: [(ProductWorkout, WorkoutDistanceDistribution?, Bool)] = []
-        for await value in group { values.append(value) }
-        return values
+        workouts += next
       }
-      try Task.checkCancellation()
-      for (workout, value, failed) in values { result.add(workout, distribution: value, failed: failed) }
+      return try summarize(workouts, in: window, includesReview: true)
+    } catch let error as UploadError where error.status == 404 || error.status == 405
+      || (error.status == 422 && error.code == "invalid_product_query")
+    {
+      return try summarize(await legacy(), in: window, includesReview: false)
+    }
+  }
+
+  private static func summarize(
+    _ workouts: [RunningStatisticsWorkout], in window: RunningStatisticsWindow, includesReview: Bool
+  ) throws -> RunningStatistics {
+    try Task.checkCancellation()
+    var result = RunningStatistics(window: window, includesReview: includesReview)
+    var ids: Set<String> = []
+    for workout in workouts.sorted(by: { ($0.startUs, $0.workoutID) < ($1.startUs, $1.workoutID) }) {
+      guard !workout.workoutID.isEmpty, workout.durationS.isFinite, workout.durationS >= 0,
+        workout.distanceM.map({ $0.isFinite && $0 >= 0 }) ?? true,
+        workout.load.map({ $0.isFinite && $0 >= 0 }) ?? true
+      else { throw SyncFailure.invalid("statistics_workout_invalid") }
+      if ids.insert(workout.workoutID.lowercased()).inserted { result.add(workout) }
     }
     return result
   }
 }
 
-extension RunningStatisticsReader {
-  fileprivate static func readBatch(
-    _ batch: (@Sendable (RunningStatisticsWindow) async throws -> [WorkoutDistanceItem]?)?, _ window: RunningStatisticsWindow
-  ) async throws -> [WorkoutDistanceItem]? {
-    guard let batch else { return nil }
-    return try await batch(window)
-  }
-}
-
 extension ProductAPI {
   public func runningStatistics(window: RunningStatisticsWindow) async throws -> RunningStatistics {
-    try await RunningStatisticsReader.load(window: window, list: { window in
-      // Older servers reject the window query as an unknown parameter.
-      do {
-        return try await self.get("/v2/workouts", query: [
-          "fromUs": String(Int64((window.start.timeIntervalSince1970 * 1e6).rounded())),
-          "toUs": String(Int64((window.end.timeIntervalSince1970 * 1e6).rounded())),
-        ])
-      } catch let failure as UploadError where failure.status == 422 && failure.code == "invalid_product_query" {
-        return nil
-      }
-    }, page: { cursor in
+    try await RunningStatisticsReader.read(window: window, batch: { interval in
+      try await self.runningStatisticsBatch(interval)
+    }, legacy: {
+      try await self.legacyStatisticsWorkouts(window)
+    })
+  }
+
+  private func runningStatisticsBatch(_ interval: DateInterval) async throws -> [RunningStatisticsWorkout] {
+    try Task.checkCancellation()
+    do {
+      let raw = try await get("/v2/workouts/running-statistics", query: [
+        "fromUs": String(Int64((interval.start.timeIntervalSince1970 * 1e6).rounded())),
+        "toUs": String(Int64((interval.end.timeIntervalSince1970 * 1e6).rounded())),
+      ])
+      struct Batch: Decodable { let items: [RunningStatisticsWorkout] }
+      return try JSONDecoder().decode(Batch.self, from: raw.data()).items
+    } catch let error as UploadError where interval.duration > 1
+      && ["statistics_window_too_large", "request_timeout"].contains(error.code)
+    {
+      // A dense window or many replayed reviews can exceed the list or
+      // request budget. Split it into disjoint reads before failing.
+      let middle = interval.start.addingTimeInterval(interval.duration / 2)
+      let first = try await runningStatisticsBatch(DateInterval(start: interval.start, end: middle))
+      let second = try await runningStatisticsBatch(DateInterval(start: middle, end: interval.end))
+      return first + second
+    }
+  }
+
+  private func legacyStatisticsWorkouts(_ window: RunningStatisticsWindow) async throws -> [RunningStatisticsWorkout] {
+    var workouts: [RunningStatisticsWorkout] = []
+    var cursor = ""
+    var cursors: Set<String> = []
+    repeat {
+      try Task.checkCancellation()
+      guard cursors.insert(cursor).inserted else { throw SyncFailure.invalid("statistics_cursor_cycle") }
       var query = ["limit": "50"]
       if !cursor.isEmpty { query["before"] = cursor }
-      return try await self.get("/v2/workouts", query: query)
-    }, batch: { window in
-      // Older servers do not have the batch read: fall back to details.
-      do {
-        let raw = try await self.get("/v2/workouts/distance-distributions", query: [
-          "fromUs": String(Int64((window.start.timeIntervalSince1970 * 1e6).rounded())),
-          "toUs": String(Int64((window.end.timeIntervalSince1970 * 1e6).rounded())),
-        ])
-        struct Page: Decodable { let items: [WorkoutDistanceItem] }
-        return try JSONDecoder().decode(Page.self, from: raw.data()).items
-      } catch let failure as UploadError where failure.status == 404 || failure.status == 405 {
-        return nil
+      let response = try await get("/v2/workouts", query: query)
+      guard case .array(let items) = response["items"], case .string(let next) = response["next"] else {
+        throw SyncFailure.invalid("statistics_page_invalid")
       }
-    }, distribution: { id in
-      let detail = try await self.workoutDetail(id)
-      guard detail.workout.workoutID == id else { throw SyncFailure.invalid("statistics_detail_mismatch") }
-      return detail.distanceDistribution
-    })
+      cursor = next
+      for item in items {
+        let workout = ProductWorkout(item)
+        guard !workout.id.isEmpty, case .int(let startUs) = item["startUs"] else {
+          throw SyncFailure.invalid("statistics_workout_invalid")
+        }
+        if workout.date < window.start { cursor = ""; break }
+        if window.contains(workout.date), item.number("activityType") == 37 {
+          workouts.append(RunningStatisticsWorkout(workoutID: workout.id, startUs: startUs,
+            durationS: item.number("durationS") ?? 0, distanceM: item.number("distanceM"),
+            load: workout.metric("workout_load"), averageHeartRateBpm: nil, paceZones: []))
+        }
+      }
+    } while !cursor.isEmpty
+    return workouts
   }
 }
 

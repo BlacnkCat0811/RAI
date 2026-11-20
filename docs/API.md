@@ -9,7 +9,8 @@
 ## 同步
 - `GET /v2/handshake` — 身份、数据集周期与能力
 - `POST /v2/sync/workout-ingests/{uuid}` — 上传一条 protocol-6 Workout（multipart `file`，gzip 或明文 JSON）
-- `GET /v2/sync/workout-ingests/{uuid}` — 单条接收状态
+  - 每份不同原文单独排队。相同字节重放自己的接收回执，补齐新样本时不用等上一份完成。
+- `GET /v2/sync/workout-ingests/{uuid}` — 最近接收的快照状态
 - `POST /v2/sync/workout-ingests/status` — 批量状态，body `{"workoutIDs":[…≤200]}`，返回 `items`（含 `not_found`）
 - `POST /v2/sync/daily-facts` / `GET /v2/sync/daily-facts/coverage` — HRV、静息心率、睡眠；每页新增+删除合计不超过握手
   `capabilities.dailyMaxChanges`（schema 54 起为 500，此前 128），请求体不超过 512 KiB。客户端保存最近一次握手的值，
@@ -20,7 +21,9 @@
   请求带 `queryEndUs`，窗口 `[bootstrapStartUs, queryEndUs]` 固定，指纹 `daily-history-v1|类型|起点|终点`，查询跨度不超过
   `dailyHistoryLookbackDays`（430）天，与首次查询或上传时间无关，事实 `startUs` 不得晚于 `queryEndUs`；其他类型 422 `unsupported_type`，续页窗口变化 409
   `stream_identity_conflict`。历史流不计入 coverage 读取和恢复覆盖判断
-- `POST /v2/sync/vo2max-facts` / `GET /v2/sync/vo2max-facts/coverage` — 外部 VO2
+- `POST /v2/sync/vo2max-facts` / `GET /v2/sync/vo2max-facts/coverage` — 外部 VO₂。握手
+  `vo2maxRawExtensions=true` 表示服务端逐字节保存原始页，元数据只投影登记字段。新页的 `deletedUUIDs`
+  为空，旧版已暂存页按原字节重试，其删除 UUID 仅保留在原文。
 - 上传并发：同一设备同时最多两个 Workout 上传和一个日常健康（daily / VO2）上传，分别由握手
   `limits.workoutUploads=2` / `healthUploads=1` 公告；超过各自额度返回 `429 device_upload_capacity_exceeded`。
   进程内总并发由 `limits.processUploads=3` 限制。iOS 对旧服务端缺失 `workoutUploads` 时退回单路上传
@@ -39,7 +42,7 @@
 - 运动：`GET /v2/workouts`、`/v2/workouts/{id}`、`/detail`、`/series`、`/freshness`、`/pace-analysis`
   - 运动摘要在记录了室内属性时返回布尔字段 `indoor`，户外记录为 `false`。
   - `GET /v2/workouts?fromUs=&toUs=`（OpenAPI 1.19.0）：一次返回开始时间在 `[fromUs,toUs)` 的全部运动（新到旧，`next` 为空），不能与 `before`／`limit` 混用；
-    窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。旧服务端返回 422 `invalid_product_query`。统计页用它代替游标翻页。
+    窗口 ≤45 天且 ≤200 次运动，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。未支持窗口读取的服务端返回 422 `invalid_product_query`。
   - `GET /v2/workouts/distance-distributions?fromUs=&toUs=`（OpenAPI 1.18.0）：返回 `{items:[{workoutID,status,distanceDistribution}]}`，
     覆盖开始时间在 `[fromUs,toUs)` 的每次跑步，`distanceDistribution` 与 `/detail` 相同；`status` 为 `available`／`unavailable`（无可分距离）／`failed`
     （该次跑步自身事实无法读取）。两处距离分区优先使用该次跑步的已发布心率参考。旧记录没有参考证据时才采用训练开始时有效且完整的 v2 设置。窗口 ≤45 天且 ≤200 次跑步，否则 422 `invalid_statistics_window`／`statistics_window_too_large`。只读，结果按全部输入为键缓存在服务端内存。
@@ -72,14 +75,19 @@
     `timing_unavailable`（暂停／时长不确定，可分析时长为 0）、`input_unavailable`（分析输入不可读或超限）。
     非 `available` 时 `paceExposure` 为空。配速分区独立于当天分析与心率发布；未发布分析的 `zoneSummary` 心率／刺激字段保持空或未分类。
     iOS 显示零暴露区间、证据不足的“—”、未分类时长；跑步详情不展示速度积分距离或刺激类型卡片。旧服务缺字段时显示可用信息或刷新提示。
-  - iOS 周／月统计完整读取列表游标链，仅请求所选周期跑步的详情；使用 overview 的数据集时区，周一为周起点，
-    跨午夜跑步按开始日计入。分区百分比以本期已知总距离为分母，包含未分类距离，不是心率时长占比。
+  - `GET /v2/workouts/running-statistics?fromUs=&toUs=`（OpenAPI 1.26.0）在同一只读快照里返回开始时间在 `[fromUs,toUs)` 的跑步（从旧到新）。
+    窗口 ≤45 天且 ≤200 次跑步。每条包含距离、时长、active 模型栈已发布的负荷和运动平均心率。五区里程取当次跑步的 `fiveZoneReview`，
+    优先用可用发布，缺发布时使用同版回放。`paceZones` 列出 Z1–Z5 的积分距离，缺可用五区时为空。缺距离、负荷或心率时相应字段为 null。
+  - iOS 按 overview 的数据集时区，用自然周、自然月、自然年和开始时间归类，周一为周起点。周／月图按日，年图按月，
+    可切换距离、时间和负荷。年统计分月请求；遇到请求时限或条数上限时拆分窗口。占比按已分区里程计算，主要区间为其中里程最多的一档，
+    周期平均心率按有心率的跑步时长加权。旧服务使用跑步列表显示距离、时间与已发布负荷，个人五区与平均心率显示为缺值。
 - 分析：`GET /v2/analysis/parameters`、`/vo2max-sources`、`/athlete`、`/athlete/history`、`/athlete/diagnostics`、
   `/running-fitness/current`、`/running-fitness/history`、`/running-fitness/evidence`；`POST /running-fitness/reanalyses`、
   `GET /running-fitness/reanalyses/{operationID}`（见下方“跑力”）
   （旧链路的 `/v2/analysis/state`、`/history`、`/workouts/{id}` 已删除，返回 404）
   - 运动列表的 `metrics` 只含 active stack 的 `workout_load`（单位 `RAI_AU`，`details.qualityTier`/`method`）；尚未产出结果时 `analysisStatus=pending`；当前事实代次的单条输入分析失败时为 `failed`，已发布为 `published`；没有负荷且早于模型栈重算范围（365 天）的跑步为 `outside_analysis_window`，不会再记录负荷，详情同样返回该值。失败不会作为等待状态展示，也不覆盖原始记录；成功重新分析会清除失败状态
   - 训练回执的 `analysisStatus=queued` 表示 v2 日模型栈已失效待算，`analysisJobIDs` 为空
+  - `/running-fitness/evidence` 的可选 `usedForFit=true` 标记实际进入拟合的比赛或测试。
   - `/parameters` 返回 `parameters`（旧 TRIMP 参数）、`hrReference`（当前生效的 `hr_reference`，用户本人录入值）与 `observedMaxHR`（近一年 30 秒心率中位数最大值，仅作建议）
   - `/vo2max-sources` 返回近一年的 Apple VO₂ 来源，每个设备/App 一项，`sourceEpoch` 即选择时提交的值；没有显式选择时外部 VO₂ 自动使用最近记录的来源（原因码 `source_auto_selected`），选择接口只在同一时刻多来源冲突时需要
   - `/athlete` 服务端只计算 schema4。`schemaVersion=rai.athlete_model/4`（当前 App）返回完整快照；不带参数（schema2）或

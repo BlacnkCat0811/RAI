@@ -990,7 +990,7 @@ enum Normalizer {
     /// JSON-safe carrier for a HealthKit metadata value. Kinds without a JSON
     /// equivalent are omitted rather than coerced; an HKQuantity stays opaque
     /// because it has no intrinsic unit.
-    private static func rawValue(_ value: Any) -> JSON? {
+    static func rawValue(_ value: Any) -> JSON? {
         switch value {
         case is NSNull: return .null
         case let text as String: return .string(text)

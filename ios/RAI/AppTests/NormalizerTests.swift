@@ -752,7 +752,7 @@ extension NormalizerTests {
         XCTAssertEqual(try Data(contentsOf: retainedURL), archive)
     }
 
-    func testR2FutureMetadataStillRetainsOriginalBlockedArchive() async throws {
+    func testVO2FutureMetadataRestagesOriginalBlockedArchive() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("rai-r2-future-" + Wire.id())
         defer { try? FileManager.default.removeItem(at: directory) }
         let date = Date(timeIntervalSince1970: 1793000000)
@@ -770,9 +770,11 @@ extension NormalizerTests {
         let reopened = try OutboxStore(directory: directory)
         try await SyncCoordinator(store: reopened, health: NoHealthReads(counters: CoordinatorCounters())).discoverVO2()
         let result = await reopened.snapshot()
-        XCTAssertNil(result.vo2?.anchor); XCTAssertNil(result.vo2?.pending)
-        XCTAssertEqual(result.vo2?.error, "unsupported_metadata")
-        XCTAssertEqual(result.vo2?.blocked?.parserRevision, VO2Max.nativeMetadataParserRevision)
+        XCTAssertNil(result.vo2?.anchor)
+        let pending = try XCTUnwrap(result.vo2?.pending)
+        let body = try JSON.decode(Data(contentsOf: await reopened.fileURL(pending.file)))
+        XCTAssertEqual(body["facts"].list.first?["metadata"]["futureSyntheticKey"], .int(2))
+        XCTAssertEqual(body["deletedUUIDs"], .array([]))
         let retainedURL = try await reopened.fileURL(try XCTUnwrap(result.vo2?.blocked).file)
         XCTAssertEqual(try Data(contentsOf: retainedURL), archive)
     }
@@ -802,7 +804,7 @@ extension NormalizerTests {
             let sample = syntheticVO2(HKQuantitySample(type: HKQuantityType(.vo2Max), quantity: HKQuantity(unit: VO2MaxNormalizer.unit, doubleValue: 42), start: date, end: date, metadata: [HKMetadataKeyAlgorithmVersion: NSNumber(value: integer)]))
             XCTAssertEqual(try VO2MaxNormalizer.fact(sample)["metadata"][HKMetadataKeyAlgorithmVersion]["value"], .int(integer))
         }
-        for metadata: [String: Any] in [["future": "x"], ["future": Data()], ["future": ["nested": 1]], [HKMetadataKeyVO2MaxTestType: NSNumber(value: 0)], [HKMetadataKeyVO2MaxTestType: NSNumber(value: 5)]] {
+        for metadata: [String: Any] in [[HKMetadataKeyVO2MaxTestType: NSNumber(value: 0)], [HKMetadataKeyVO2MaxTestType: NSNumber(value: 5)]] {
             let sample = syntheticVO2(HKQuantitySample(type: HKQuantityType(.vo2Max), quantity: HKQuantity(unit: VO2MaxNormalizer.unit, doubleValue: 42), start: date, end: date))
             // Deliberately invalid future metadata cannot be constructed by the
             // public SDK factory; inject only in this synthetic read fixture.
@@ -838,7 +840,11 @@ extension NormalizerTests {
         try await other.bind(CoordinatorReplies.identity); await badHealth.setUnknown()
         let blocked = SyncCoordinator(store: other, health: badHealth); try await blocked.discoverVO2()
         let bad = await other.snapshot()
-        XCTAssertNotNil(bad.vo2?.blocked); XCTAssertNil(bad.vo2?.pending); XCTAssertNil(bad.vo2?.anchor)
+        XCTAssertNil(bad.vo2?.blocked)
+        XCTAssertNil(bad.vo2?.anchor)
+        let rawPage = try XCTUnwrap(bad.vo2?.pending)
+        let extended = try JSON.decode(Data(contentsOf: await other.fileURL(rawPage.file)))
+        XCTAssertEqual(extended["facts"].list.first?["metadata"]["futureSyntheticKey"]["$data"], .string("AQ=="))
     }
     func testVO2SimulatorHTTPPostgresEndToEnd() async throws {
         guard let encoded = ProcessInfo.processInfo.environment["RAI_M4B2_SYNTHETIC"] else { throw XCTSkip("requires isolated PG18 Simulator harness") }
@@ -1080,7 +1086,7 @@ extension NormalizerTests {
             for page in 0..<max(1, (count + 127) / 128) {
                 let flow = try await store.vo2Flow(), begin = Date()
                 let chunk = Array(facts.dropFirst(page * 128).prefix(128))
-                try await store.stageVO2(previousAnchor: flow.anchor, candidateAnchor: Data([UInt8(page + 1)]), facts: chunk, deleted: [], observedAt: Date(), hasMore: (page + 1) * 128 < count, wakeGeneration: 0)
+                try await store.stageVO2(previousAnchor: flow.anchor, candidateAnchor: Data([UInt8(page + 1)]), facts: chunk, observedAt: Date(), hasMore: (page + 1) * 128 < count, wakeGeneration: 0)
                 persistenceUs += Int(Date().timeIntervalSince(begin)*1_000_000)
                 let stagedState = await store.snapshot()
                 let pending = try XCTUnwrap(stagedState.vo2?.pending)
