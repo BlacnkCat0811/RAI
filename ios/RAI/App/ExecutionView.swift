@@ -12,7 +12,7 @@ struct ExecutionView: View {
       VStack(alignment: .leading, spacing: 20) {
         VStack(alignment: .leading, spacing: 14) {
           RAITag(text: statusText(model.execution.string("status")), tone: .emphasis)
-          Text(session.title).font(.system(.largeTitle, design: .rounded, weight: .bold))
+          Text(session.title).font(RAITypography.pageTitle)
             .foregroundStyle(RAIColors.primary)
           Text(prescription(session)).font(.title2).monospacedDigit().foregroundStyle(RAIColors.primary)
           Text("本次训练内容").font(.caption).foregroundStyle(RAIColors.secondary)
@@ -74,8 +74,8 @@ struct ExecutionView: View {
           Task { await model.refreshExecution() }
         }.buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("execution.refresh")
         if let error = model.error { RAINotice(text: error) }
-      }.padding(20)
-    }.navigationTitle("训练").navigationBarTitleDisplayMode(.inline).raiScreen().task {
+      }.raiPagePadding()
+    }.navigationTitle("训练").navigationBarTitleDisplayMode(.inline).raiScreen(.forest).task {
       await model.refreshExecution()
       // The step is saved on every advance; pick it up again after a relaunch.
       currentStep = UserDefaults.standard.integer(
@@ -100,7 +100,7 @@ struct ExecutionView: View {
             }
             if !model.data.next.isEmpty { Button("加载更多") { Task { await model.loadMore() } }.buttonStyle(RAISecondaryButtonStyle()) }
             if model.data.workouts.isEmpty { Text("还没有已同步的跑步记录。").foregroundStyle(RAIColors.secondary) }
-          }.padding(RAISpacing.pageHorizontal)
+          }.raiPagePadding()
         }.raiScreen().navigationTitle("关联跑步").navigationBarTitleDisplayMode(.inline).toolbar { Button("关闭") { candidates = false } }
       }.raiSheet()
     }.accessibilityIdentifier("screen.execution")

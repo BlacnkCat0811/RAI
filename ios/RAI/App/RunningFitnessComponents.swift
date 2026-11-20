@@ -201,7 +201,7 @@ private struct FitnessAbilityBar: View {
       ZStack(alignment: .leading) {
         Capsule().fill(RAIChartStyle.track)
         if let rating, rating.isFinite {
-          Capsule().fill(RAIChartStyle.barGradient)
+          Capsule().fill(RAIChartStyle.accentBarGradient)
             .frame(width: geometry.size.width * max(0, min(1, rating / 100)))
         }
         HStack(spacing: 0) {

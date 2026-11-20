@@ -547,6 +547,34 @@ final class ModelStackLiveUITests: XCTestCase {
 /// Runs without an account, backend, HealthKit authorization or fixture data.
 @MainActor
 final class SportStyleOfflineUITests: XCTestCase {
+  func testTabHeadingsAndSettingsBackNavigation() throws {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    app.launch()
+
+    for (title, identifier) in [("运动", "activities"), ("训练", "training"), ("我的", "profile")] {
+      let tab = app.tabBars.buttons[title]
+      XCTAssertTrue(tab.waitForExistence(timeout: 15))
+      tab.tap()
+      XCTAssertTrue(app.descendants(matching: .any)["screen." + identifier].firstMatch.waitForExistence(timeout: 10))
+      XCTAssertTrue(app.staticTexts[title].isHittable)
+      saveScreenshot(app, name: "Sport-" + identifier)
+    }
+
+    let settings = app.buttons["profile.sync"]
+    for _ in 0..<4 where !settings.isHittable { app.swipeUp() }
+    XCTAssertTrue(settings.isHittable)
+    settings.tap()
+    let bar = app.navigationBars["服务器与健康授权"]
+    let back = bar.buttons.firstMatch
+    XCTAssertTrue(back.waitForExistence(timeout: 10))
+    XCTAssertTrue(back.isHittable)
+    saveScreenshot(app, name: "Sport-ServerSettings")
+    back.tap()
+    XCTAssertTrue(app.descendants(matching: .any)["screen.profile"].firstMatch.waitForExistence(timeout: 10))
+  }
+
   func testOfflineStatisticsAndAnalysisNavigation() throws {
     continueAfterFailure = false
     let app = XCUIApplication()

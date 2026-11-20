@@ -83,7 +83,7 @@ struct HeartRateSettingsView: View {
     .scrollContentBackground(.hidden)
     .listRowSeparatorTint(RAIColors.divider)
     .tint(RAIColors.graphite)
-    .navigationTitle("静息与最大心率").raiScreen().accessibilityIdentifier("screen.hr-settings")
+    .navigationTitle("静息与最大心率").raiScreen(.forest).accessibilityIdentifier("screen.hr-settings")
       .disabled(busy)
       .task { await load() }
   }

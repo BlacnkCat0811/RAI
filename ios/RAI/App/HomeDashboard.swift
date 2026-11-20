@@ -782,8 +782,8 @@ private struct MetricDetailPage<Content: View>: View {
           RAIRowLabel(title: title + "历史", icon: "calendar", detail: "按天查看")
         }.buttonStyle(RAIPressStyle()).accessibilityIdentifier(id + ".history")
         MetricsExplainerLink().frame(maxWidth: .infinity)
-      }.padding(RAISpacing.pageHorizontal)
-    }.navigationTitle(title).navigationBarTitleDisplayMode(.inline).raiScreen()
+      }.raiPagePadding()
+    }.navigationTitle(title).navigationBarTitleDisplayMode(.inline).raiScreen(.snowfield)
       .refreshable { await model.refresh() }
       .accessibilityIdentifier("screen." + id)
   }

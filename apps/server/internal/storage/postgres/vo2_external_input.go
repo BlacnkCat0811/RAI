@@ -21,18 +21,21 @@ func loadExternalFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analysis.Sna
 	in.Through = asOf
 	a.DatasetEpoch, a.Collector, a.Assignment, a.CapturedAt = epoch, collector, assignment, capture.UnixMicro()
 	// Stream and observation are captured in this same repeatable-read transaction.
-	// Multiple current streams are ambiguous rather than silently newest-wins.
-	// query_end_us (schema 70, daily history streams; always NULL for VO2) is
-	// left out so existing coverage hashes stay unchanged.
+	// A reinstalled App loses its outbox but keeps the collector lease, so it
+	// opens a new stream while the old one can never receive another batch:
+	// the most recently synced stream is the live one, as the coverage status
+	// endpoint already reports. query_end_us (schema 70, daily history
+	// streams; always NULL for VO2) is left out so existing coverage hashes
+	// stay unchanged.
 	rows, err := tx.Query(ctx, `SELECT s.id::text,s.query_fingerprint,s.last_client_seq,c.bootstrap_start_us,c.query_completed_at_us,
  c.bootstrap_complete AND NOT c.has_more AND c.anchor_present,
  to_jsonb(c)-'query_end_us' FROM daily_health_coverage c JOIN sync_streams s ON s.dataset_id=c.dataset_id AND s.id=c.stream_id
  JOIN sync_batches b ON b.dataset_id=s.dataset_id AND b.batch_id=s.last_batch_id AND b.dataset_epoch=$3
- WHERE c.dataset_id=$1 AND s.sample_type='HKQuantityTypeIdentifierVO2Max' AND s.collector_epoch::text=$2 AND b.envelope->>'contract'='vo2max-facts/v1' LIMIT 2`, l.DatasetID, a.Collector, a.DatasetEpoch)
+ WHERE c.dataset_id=$1 AND s.sample_type='HKQuantityTypeIdentifierVO2Max' AND s.collector_epoch::text=$2 AND b.envelope->>'contract'='vo2max-facts/v1'
+ ORDER BY c.last_sync_at DESC,s.id DESC LIMIT 1`, l.DatasetID, a.Collector, a.DatasetEpoch)
 	if err != nil {
 		return err
 	}
-	n := 0
 	for rows.Next() {
 		var c ve.Coverage
 		var raw []byte
@@ -42,15 +45,11 @@ func loadExternalFacts(ctx context.Context, tx pgx.Tx, l Lease, in *analysis.Sna
 		}
 		c.Hash = hashJSON(raw)
 		a.Coverage = c
-		n++
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
-	}
-	if n != 1 {
-		a.Coverage = ve.Coverage{}
 	}
 	rows, err = tx.Query(ctx, `SELECT id::text,encode(content_sha256,'hex'),effective_from,effective_through,created_at,COALESCE(supersedes_id::text,''),payload FROM athlete_model_inputs WHERE dataset_id=$1 AND kind='vo2max_source_selection' ORDER BY id LIMIT 129`, l.DatasetID)
 	if err != nil {

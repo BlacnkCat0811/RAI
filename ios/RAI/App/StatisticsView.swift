@@ -9,7 +9,7 @@ struct StatisticsView: View {
   @State private var selectedDate = Date()
   @State private var metric: StatisticsMetric = .distance
 
-  private var controlFill: Color { RAIColors.surface.opacity(reduceTransparency ? 1 : 0.76) }
+  private var controlFill: Color { reduceTransparency ? RAIColors.surface : RAIColors.translucentControlFill }
 
   private var window: RunningStatisticsWindow {
     RunningStatisticsWindow(period: period, containing: selectedDate, timezone: model.statisticsTimezone)
@@ -20,6 +20,7 @@ struct StatisticsView: View {
     let requestID = "\(ObjectIdentifier(model)):\(model.statisticsRevision):\(RunningStatisticsCache.key(window))"
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
+        RAIPageHeading(title: "统计").padding(.bottom, 4)
         Picker("统计周期", selection: $period) {
           ForEach(RunningStatisticsPeriod.allCases) { Text($0.title).tag($0) }
         }.pickerStyle(.segmented).background(controlFill, in: Capsule()).accessibilityIdentifier("statistics.period")
@@ -53,8 +54,8 @@ struct StatisticsView: View {
         } label: {
           RAIRowLabel(title: "运动模型", icon: "waveform.path.ecg", detail: "准备度、跑力、训练负荷")
         }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("statistics.analysis")
-      }.padding(.horizontal, RAISpacing.pageHorizontal).padding(.vertical, RAISpacing.pageVertical)
-    }.navigationTitle("统计").raiScreen(.statistics).accessibilityIdentifier("screen.statistics")
+      }.raiPagePadding()
+    }.raiTabScreen(.statistics).accessibilityIdentifier("screen.statistics")
       .task(id: requestID) { await model.loadStatistics(window) }
       .refreshable { await model.loadStatistics(window, force: true) }
   }
@@ -203,7 +204,7 @@ private struct StatisticsVolumeCard: View {
         Text("总\(metric.title)")
           .font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.secondary)
         Text(metric.formatted(total))
-          .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
+          .font(RAITypography.pageTitle).monospacedDigit()
       }.accessibilityElement(children: .combine).accessibilityIdentifier("statistics.metricTotal")
 
       if total.count == 0 {
@@ -323,7 +324,7 @@ private struct StatisticsPaceCard: View {
     let classified = statistics.classifiedMeters
     let dominant = statistics.dominantZone
     VStack(alignment: .leading, spacing: 16) {
-      Text("个人配速五区").font(.headline)
+      CardHeading(title: "个人配速五区", icon: "speedometer")
       let columns = [GridItem(.adaptive(minimum: 130), spacing: 12, alignment: .leading)]
       LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
         StatisticsValue(label: "主要运动区间", value: dominant.map { "\($0.id) \($0.title)" } ?? "—")
@@ -367,7 +368,7 @@ private struct StatisticsPaceCard: View {
       GeometryReader { proxy in
         Capsule().fill(RAIChartStyle.track)
           .overlay(alignment: .leading) {
-            Capsule().fill(highlighted ? RAIColors.primary : RAIColors.secondary)
+            Capsule().fill(highlighted ? RAIChartStyle.accentDeep : RAIChartStyle.accentBlue)
               .frame(width: proxy.size.width * fraction)
           }
       }.frame(height: 6).accessibilityHidden(true)

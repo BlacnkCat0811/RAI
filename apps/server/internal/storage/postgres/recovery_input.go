@@ -139,13 +139,17 @@ func loadRecoveryFactsForConfig(ctx context.Context, tx pgx.Tx, l Lease, in *ana
 		}{x.Type, x.ID, x.Revision, x.Start, x.End})
 		input.Tombstones = append(input.Tombstones, x)
 	}
-	cov, err := tx.Query(ctx, `SELECT s.sample_type,s.id::text,s.query_fingerprint,c.bootstrap_start_us,c.bootstrap_complete AND NOT c.has_more,c.last_discovery_at_us
- FROM daily_health_coverage c JOIN sync_streams s ON s.dataset_id=c.dataset_id AND s.id=c.stream_id WHERE c.dataset_id=$1 AND s.collector_epoch::text=$2 AND s.sample_type=ANY($3::text[]) AND c.query_end_us IS NULL ORDER BY s.sample_type,s.id LIMIT 7`, l.DatasetID, collector, []string{rc.HRV, rc.RHR, rc.Sleep})
+	// One forward stream per type: a reinstalled App opens a new stream under
+	// the same collector lease and the old one stops receiving batches, so the
+	// most recently synced stream is the live one (as the coverage status
+	// endpoint reports).
+	cov, err := tx.Query(ctx, `SELECT DISTINCT ON (s.sample_type) s.sample_type,s.id::text,s.query_fingerprint,c.bootstrap_start_us,c.bootstrap_complete AND NOT c.has_more,c.last_discovery_at_us
+ FROM daily_health_coverage c JOIN sync_streams s ON s.dataset_id=c.dataset_id AND s.id=c.stream_id WHERE c.dataset_id=$1 AND s.collector_epoch::text=$2 AND s.sample_type=ANY($3::text[]) AND c.query_end_us IS NULL
+ ORDER BY s.sample_type,c.last_sync_at DESC,s.id DESC`, l.DatasetID, collector, []string{rc.HRV, rc.RHR, rc.Sleep})
 	if err != nil {
 		return err
 	}
 	defer cov.Close()
-	counts := map[string]int{}
 	for cov.Next() {
 		var c rc.Coverage
 		var id, fingerprint string
@@ -153,7 +157,6 @@ func loadRecoveryFactsForConfig(ctx context.Context, tx pgx.Tx, l Lease, in *ana
 		if err = cov.Scan(&c.Type, &id, &fingerprint, &lower, &c.Complete, &known); err != nil {
 			return err
 		}
-		counts[c.Type]++
 		if known > input.AsOf {
 			known = input.AsOf
 		}
@@ -173,11 +176,6 @@ func loadRecoveryFactsForConfig(ctx context.Context, tx pgx.Tx, l Lease, in *ana
 	}
 	if err = cov.Err(); err != nil {
 		return err
-	}
-	for i, c := range input.Coverage {
-		if counts[c.Type] != 1 {
-			input.Coverage[i].Complete = false
-		}
 	}
 	*input = rc.Canonical(*input)
 	return nil

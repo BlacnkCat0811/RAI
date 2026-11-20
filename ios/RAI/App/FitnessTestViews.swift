@@ -94,8 +94,8 @@ struct FieldTestCenterView: View {
           ProgressView().frame(maxWidth: .infinity)
         }
         history
-      }.padding(18)
-    }.navigationTitle("能力测试").raiScreen()
+      }.raiPagePadding()
+    }.navigationTitle("能力测试").raiScreen(.dusk)
       .refreshable { await model.loadFieldTests(protocol: protocolID) }
       .task(id: protocolID) { await model.loadFieldTests(protocol: protocolID) }
       .sheet(isPresented: $scheduling) { scheduleSheet.raiSheet() }
@@ -423,8 +423,8 @@ struct FieldTestResultView: View {
         }.padding(20).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)
         compare
         if let refreshError { Label(refreshError, systemImage: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary) }
-      }.padding(18)
-    }.navigationTitle("测试结果").raiScreen()
+      }.raiPagePadding()
+    }.navigationTitle("测试结果").raiScreen(.dusk)
       .accessibilityIdentifier("screen.fieldTestResult")
       .refreshable { refreshError = await model.refreshFieldTestHistory() }
       .task(id: entry.effortID) {

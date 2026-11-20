@@ -50,7 +50,7 @@ struct HomeView: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   var body: some View {
     ScrollView {
-      VStack(spacing: 12) {
+      VStack(spacing: RAISpacing.cardGap) {
         greeting.padding(.bottom, 8)
         if needsSetup {
           SetupCard(sync: sync, connected: sync.activeSessionID != nil, authorized: authorized)
@@ -120,12 +120,9 @@ struct HomeView: View {
         if let error = model.error {
           RAINotice(text: error).accessibilityIdentifier("product.error")
         }
-      }.padding(.horizontal, RAISpacing.pageHorizontal).padding(.top, 8).padding(.bottom, 22)
-    }.raiScreen(.home).refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
-      .toolbar(.hidden, for: .navigationBar)
+      }.raiPagePadding()
+    }.raiTabScreen(.home).refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
       .task(id: model.data.athlete?.assignment.version) { await model.loadTrainingLoadHistory() }
-      // The bar is hidden, so keep scrolled cards cleanly tucked under the translucent status bar.
-      .raiTopSafeAreaGlass()
       .navigationDestination(item: $selectedSession) { session in
         SessionDetail(model: model, session: session, effective: model.data.effective).modifier(
           RAIDetailTransition(id: session.id, namespace: hero))
@@ -159,7 +156,8 @@ struct HomeView: View {
     HStack(alignment: .center, spacing: 12) {
       VStack(alignment: .leading, spacing: 2) {
         Text(HomeDates.header.string(from: Date())).font(.subheadline).foregroundStyle(RAIColors.secondary)
-        Text("今天").font(.system(.largeTitle, design: .rounded, weight: .bold)).foregroundStyle(RAIColors.primary)
+        Text("今天").font(RAITypography.pageTitle).foregroundStyle(RAIColors.primary)
+          .accessibilityAddTraits(.isHeader)
       }
     }
   }
@@ -281,24 +279,28 @@ struct ActivityRow: View {
   let workout: ProductWorkout
   var pending = false
   var body: some View {
-    HStack(spacing: 12) {
-      Image(systemName: "figure.run").font(.title).foregroundStyle(RAIColors.graphite)
-        .frame(width: 48, height: 52)
-        .raiInnerSurface(radius: RAIRadius.control)
+    HStack(spacing: RAISpacing.cardGap) {
+      Image(systemName: "figure.run").font(.body.weight(.semibold)).foregroundStyle(RAIColors.onDark)
+        .frame(width: 36, height: 36)
+        .background { RAIDarkGlassSurface(shape: Circle()) }
+        .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 8) {
-          Text(workout.title).font(.headline).foregroundStyle(RAIColors.primary)
+        Text(workout.title).font(RAITypography.rowTitle).foregroundStyle(RAIColors.primary)
+        Text(workout.detailLine.isEmpty ? "暂无数据" : workout.detailLine)
+          .font(.caption).monospacedDigit().foregroundStyle(RAIColors.graphite)
+        RAIFlowLayout {
+          Text(workout.date, format: .dateTime.month().day().hour().minute())
+            .font(.caption2).foregroundStyle(RAIColors.secondary)
           if workout.raw.string("analysisStatus") == "failed" {
             RAITag(text: "分析失败", tone: .attention, icon: "exclamationmark.triangle")
-          } else if pending { RAITag(text: "分析中", tone: .neutral) }
+          } else if pending {
+            RAITag(text: "分析中", tone: .neutral)
+          }
         }
-        Text(workout.detailLine.isEmpty ? "暂无数据" : workout.detailLine)
-          .font(.caption).monospacedDigit().foregroundStyle(RAIColors.primary)
-        Text(workout.date, format: .dateTime.month().day().hour().minute()).font(.caption2)
-          .foregroundStyle(RAIColors.secondary)
       }
       Spacer(minLength: 0)
-      Image(systemName: "chevron.right").font(.caption).foregroundStyle(RAIColors.tertiary)
+      Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.tertiary)
+        .accessibilityHidden(true)
     }.foregroundStyle(RAIColors.primary)
   }
 }
@@ -306,7 +308,8 @@ struct ActivitiesView: View {
   @Bindable var model: ProductModel
   var body: some View {
     ScrollView {
-      LazyVStack(spacing: 14) {
+      LazyVStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+        RAIPageHeading(title: "运动").padding(.bottom, 8)
         if model.data.workouts.isEmpty {
           EmptyCard(title: "还没有跑步记录", detail: "跑步同步到服务器后会出现在这里。", icon: "figure.run")
         }
@@ -314,28 +317,34 @@ struct ActivitiesView: View {
           NavigationLink {
             WorkoutDetail(model: model, workout: latest)
           } label: {
-            ActivityRow(workout: latest, pending: latest.raw.string("analysisStatus") == "pending")
-              .padding(16)
-              .frame(maxWidth: .infinity, alignment: .leading)
-              .raiGlass(.standard, radius: RAIRadius.tile)
+            VStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+              CardHeading(title: "最近运动", icon: "clock")
+              ActivityRow(workout: latest, pending: latest.raw.string("analysisStatus") == "pending")
+            }
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass(.standard)
           }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("workout.row")
         }
         let history = Array(model.data.workouts.dropFirst())
         if !history.isEmpty {
-          VStack(spacing: 0) {
+          VStack(alignment: .leading, spacing: 0) {
+            CardHeading(title: "历史记录", icon: "calendar")
+              .padding(.horizontal, RAISpacing.cardPadding)
+              .padding(.top, RAISpacing.cardPadding)
             ForEach(Array(history.enumerated()), id: \.element.id) { index, w in
               NavigationLink {
                 WorkoutDetail(model: model, workout: w)
               } label: {
                 ActivityRow(workout: w, pending: w.raw.string("analysisStatus") == "pending")
-                  .padding(.horizontal, 16)
+                  .padding(.horizontal, RAISpacing.cardPadding)
                   .padding(.vertical, 14)
-                  .opacity(index >= 6 ? 0.86 : 1)
                   .frame(maxWidth: .infinity, alignment: .leading)
                   .contentShape(Rectangle())
               }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("workout.row")
               if index < history.count - 1 {
-                Divider().overlay(RAIColors.divider).padding(.leading, 76)
+                Divider().overlay(RAIColors.divider)
+                  .padding(.leading, RAISpacing.cardPadding + 36 + RAISpacing.cardGap)
               }
             }
           }
@@ -343,9 +352,10 @@ struct ActivitiesView: View {
         }
         if !model.data.next.isEmpty {
           Button("加载更多") { Task { await model.loadMore() } }.buttonStyle(RAISecondaryButtonStyle())
+            .frame(maxWidth: .infinity)
         }
-      }.padding(RAISpacing.pageHorizontal)
-    }.navigationTitle("运动").raiScreen(.activities).refreshable { await model.refresh() }
+      }.raiPagePadding()
+    }.raiTabScreen(.activities).refreshable { await model.refresh() }
       .accessibilityIdentifier("screen.activities")
   }
 }
@@ -374,8 +384,8 @@ struct AnalysisView: View {
         }
         AthleteRefreshNotice(snapshot: model.data)
         MetricsExplainerLink()
-      }.padding(RAISpacing.pageHorizontal)
-    }.navigationTitle("运动模型").raiScreen()
+      }.raiPagePadding()
+    }.navigationTitle("运动模型").raiScreen(.meadow)
       .refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
       .task { await model.loadTrainingLoadHistory() }
       .accessibilityIdentifier("screen.analysis")
@@ -702,7 +712,7 @@ struct AthleteHistoryView: View {
     }
     .scrollContentBackground(.hidden)
     .listRowSeparatorTint(RAIColors.divider)
-    .raiScreen()
+    .raiScreen(.meadow)
     .navigationTitle("历史记录")
     .navigationBarTitleDisplayMode(.inline)
     .task(id: metric + ":" + String(model.data.athlete?.assignment.version ?? 0)) {
@@ -748,6 +758,11 @@ struct ProfileView: View {
   @AppStorage(ExperimentalMetrics.key) private var showExperimental = false
   var body: some View {
     Form {
+      Section {
+        RAIPageHeading(title: "我的")
+          .listRowInsets(EdgeInsets())
+          .listRowBackground(Color.clear)
+      }
       Section("个人资料") {
         LabeledContent("称呼") {
           TextField("跑者", text: $name).multilineTextAlignment(.trailing)
@@ -853,8 +868,10 @@ struct ProfileView: View {
         Text("RAI 只读取健康数据，不会写入或删除健康 App 中的记录。分析与训练建议由你自己的服务器计算。")
       }.raiFormRow()
       if let error = model.error { Section { RAINotice(text: error) }.raiFormRow() }
-    }.scrollContentBackground(.hidden).listRowSeparatorTint(RAIColors.divider)
-      .navigationTitle("我的").raiScreen(.profile).tint(RAIColors.graphite).accessibilityIdentifier("screen.profile")
+    }.scrollContentBackground(.hidden)
+      .contentMargins(.top, RAISpacing.pageTop, for: .scrollContent)
+      .listSectionSpacing(RAISpacing.cardGap)
+      .raiTabScreen(.profile).accessibilityIdentifier("screen.profile")
       .sheet(item: $modelInput) { ModelInputSheet(model: model, kind: $0).raiSheet() }
       .task(id: model.statisticsRevision) {
         let (response, supported) = await model.loadHRSettingsV3()
@@ -934,9 +951,9 @@ struct WorkoutSyncView: View {
         if let error = model.error {
           RAINotice(text: error)
         }
-      }.padding(RAISpacing.pageHorizontal)
+      }.raiPagePadding()
     }
-    .raiScreen()
+    .raiScreen(.forest)
     .navigationTitle("跑步记录同步")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -1295,8 +1312,8 @@ struct RunningFitnessDetailView: View {
               : "请先连接服务器。")
         }
         MetricsExplainerLink()
-      }.padding(RAISpacing.pageHorizontal)
-    }.navigationTitle("跑力").raiScreen().refreshable { await model.refresh() }
+      }.raiPagePadding()
+    }.navigationTitle("跑力").raiScreen(.dusk).refreshable { await model.refresh() }
       .task { await model.loadAthleteDiagnostics() }
       .accessibilityIdentifier("screen.runningFitness")
   }
@@ -1549,7 +1566,7 @@ struct RunningFitnessHistoryView: View {
     }
     .scrollContentBackground(.hidden)
     .listRowSeparatorTint(RAIColors.divider)
-    .raiScreen()
+    .raiScreen(.dusk)
     .navigationTitle("跑力历史")
     .navigationBarTitleDisplayMode(.inline)
     .task {
@@ -1708,8 +1725,8 @@ struct TrainingLoadDetailView: View {
         Text(
           "体能反映近 6 周的训练积累，疲劳反映近 1 周的训练压力。平衡 = 体能 − 疲劳：为正说明身体已恢复，为负说明还在消化训练。"
         ).font(.caption).foregroundStyle(RAIColors.secondary)
-      }.padding(RAISpacing.pageHorizontal)
-    }.navigationTitle("训练负荷").raiScreen()
+      }.raiPagePadding()
+    }.navigationTitle("训练负荷").raiScreen(.meadow)
       .refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
       .task { await model.loadTrainingLoadHistory() }
       .accessibilityIdentifier("screen.trainingLoad")
@@ -1744,13 +1761,13 @@ struct TrainingLoadDetailView: View {
       Chart(points) { point in
         if let value = point.fitness {
           LineMark(x: .value("日期", point.day), y: .value("体能", value), series: .value("系列", "体能"))
-            .foregroundStyle(RAIChartStyle.seriesPrimary)
+            .foregroundStyle(RAIChartStyle.accentBlue)
             .lineStyle(StrokeStyle(lineWidth: 2))
             .interpolationMethod(.catmullRom)
         }
         if let value = point.fatigue {
           LineMark(x: .value("日期", point.day), y: .value("疲劳", value), series: .value("系列", "疲劳"))
-            .foregroundStyle(RAIChartStyle.seriesSecondary)
+            .foregroundStyle(RAIChartStyle.accentLavender)
             .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
             .interpolationMethod(.catmullRom)
         }
@@ -1769,8 +1786,8 @@ struct TrainingLoadDetailView: View {
       }
         .frame(height: 210)
       HStack(spacing: 16) {
-        legend("体能", RAIChartStyle.seriesPrimary, dashed: false)
-        legend("疲劳", RAIChartStyle.seriesSecondary, dashed: true)
+        legend("体能", RAIChartStyle.accentBlue, dashed: false)
+        legend("疲劳", RAIChartStyle.accentLavender, dashed: true)
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.standard)
   }
@@ -1785,7 +1802,7 @@ struct TrainingLoadDetailView: View {
         Chart(Array(days.enumerated()), id: \.offset) { index, day in
           if let load = day.number("load") {
             BarMark(x: .value("日", index), y: .value("负荷", load), width: .ratio(0.55))
-              .foregroundStyle(RAIChartStyle.barGradient).cornerRadius(3)
+              .foregroundStyle(RAIChartStyle.accentBarGradient).cornerRadius(3)
           }
         }.chartXAxis {
           AxisMarks(values: Array(0..<days.count)) { value in

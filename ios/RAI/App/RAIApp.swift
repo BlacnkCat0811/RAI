@@ -973,7 +973,7 @@ struct SyncView: View {
         .navigationTitle("服务器与健康授权")
         .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(.hidden)
-            .raiScreen()
+            .raiScreen(.forest)
     }
     private func pasteLink() {
         configurationStatus = nil

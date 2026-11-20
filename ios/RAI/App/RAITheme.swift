@@ -42,6 +42,7 @@ enum RAIColors {
   static let ambientSilverShade = Color(white: 0.80).opacity(0.55)
   static let ambientGraphitePool = Color(white: 0.74).opacity(0.50)
   static let surface = Color(white: 0.98)
+  static let translucentControlFill = surface.opacity(0.48)
 
   static let glassHighlightTop = Color.white.opacity(0.92)
   static let glassHighlightMid = Color.white.opacity(0.32)
@@ -81,7 +82,8 @@ enum RAIRadius {
 
 enum RAISpacing {
   static let pageHorizontal: CGFloat = 18
-  static let pageVertical: CGFloat = 16
+  static let pageTop: CGFloat = 8
+  static let pageBottom: CGFloat = 22
   static let cardPadding: CGFloat = 18
   static let cardPaddingLarge: CGFloat = 20
   static let sectionGap: CGFloat = 14
@@ -101,6 +103,7 @@ enum RAIShadow {
 }
 
 enum RAITypography {
+  static let pageTitle = Font.system(.largeTitle, design: .rounded, weight: .bold)
   static let heroNumber = Font.system(size: 58, weight: .bold, design: .rounded)
   static let tileNumber = Font.system(size: 30, weight: .bold, design: .rounded)
   static let sectionTitle = Font.headline
@@ -110,35 +113,22 @@ enum RAITypography {
 }
 
 enum RAIChartStyle {
-  static let seriesPrimary = RAIColors.primary
-  static let seriesGraphite = RAIColors.graphite
   static let seriesSecondary = RAIColors.secondary
   static let track = RAIColors.track
   static let trackStrong = RAIColors.trackStrong
   static let gridLine = RAIColors.divider
 
-  static let barGradient = LinearGradient(
-    colors: [RAIColors.graphite, RAIColors.graphiteMid],
-    startPoint: .top,
-    endPoint: .bottom
-  )
-  static let areaGradient = LinearGradient(
-    colors: [RAIColors.graphite.opacity(0.16), RAIColors.graphite.opacity(0.01)],
-    startPoint: .top,
-    endPoint: .bottom
-  )
-  static let arcGradient = LinearGradient(
-    colors: [RAIColors.graphiteMid, RAIColors.primary],
-    startPoint: .leading,
-    endPoint: .trailing
-  )
-
-  // Sky-to-lavender accent for the home dashboard charts, matched to the home sky backdrop.
+  // The dashboard's sky-to-lavender accent carries across data visualizations.
   // Text stays graphite; only data marks carry colour.
   static let accentSky = Color(red: 0.58, green: 0.76, blue: 0.98)
   static let accentBlue = Color(red: 0.33, green: 0.54, blue: 0.95)
   static let accentLavender = Color(red: 0.63, green: 0.55, blue: 0.96)
   static let accentDeep = Color(red: 0.24, green: 0.38, blue: 0.86)
+  static let arcGradient = LinearGradient(
+    colors: [accentSky, accentBlue, accentLavender],
+    startPoint: .leading,
+    endPoint: .trailing
+  )
   static let accentBarGradient = LinearGradient(
     colors: [accentBlue, accentLavender.opacity(0.85)],
     startPoint: .top,
@@ -239,7 +229,7 @@ enum RAIAppAppearance {
     }
 
     let seg = UISegmentedControl.appearance()
-    seg.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.95)
+    seg.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.78)
     seg.backgroundColor = ink.withAlphaComponent(0.09)
     seg.setTitleTextAttributes([.foregroundColor: secondary, .font: UIFont.systemFont(ofSize: 13, weight: .medium)], for: .normal)
     seg.setTitleTextAttributes([.foregroundColor: ink, .font: UIFont.systemFont(ofSize: 13, weight: .semibold)], for: .selected)
@@ -283,6 +273,9 @@ struct AmbientBackground: View {
 enum RAIBackdrop {
   case ambient
   case home, activities, training, statistics, profile
+  /// Pushed detail pages: readiness and recovery, running fitness and field tests,
+  /// training load and models, and workout / session / settings pages.
+  case snowfield, dusk, meadow, forest
 
   var assetName: String? {
     switch self {
@@ -292,6 +285,22 @@ enum RAIBackdrop {
     case .training: "TrainingBackground"
     case .statistics: "StatisticsBackground"
     case .profile: "ProfileBackground"
+    case .snowfield: "SnowfieldBackground"
+    case .dusk: "DuskBackground"
+    case .meadow: "MeadowBackground"
+    case .forest: "ForestBackground"
+    }
+  }
+
+  /// The tab illustrations fade into pale cloud below the figure; the detail
+  /// illustrations are detailed edge to edge, so they get a painted-in veil instead.
+  /// Darker scenes (dusk, storm-lit meadow) need more lift behind graphite text.
+  var veil: Double {
+    switch self {
+    case .snowfield, .forest: 1
+    case .meadow: 1.15
+    case .dusk: 1.3
+    default: 0
     }
   }
 }
@@ -299,25 +308,60 @@ enum RAIBackdrop {
 /// A fixed illustration behind scrolling content and system bars.
 private struct IllustratedBackdrop: View {
   let image: UIImage
+  var veil: Double = 0
 
   var body: some View {
     GeometryReader { geometry in
-      Image(uiImage: image)
-        .resizable()
-        .scaledToFill()
-        .frame(width: geometry.size.width, height: geometry.size.height)
-        .clipped()
-        .overlay {
+      let size = geometry.size
+      ZStack {
+        picture(size)
+        if veil > 0 {
+          // The tab illustrations are painted soft and pale behind the cards. Detail
+          // illustrations are sharp edge to edge, so recreate that: crisp at the top,
+          // blurring and lifting toward white where cards sit, so glass shows only colour.
+          picture(size)
+            .blur(radius: 22, opaque: true)
+            .mask {
+              LinearGradient(
+                stops: [
+                  .init(color: .clear, location: 0.06),
+                  .init(color: .black, location: 0.22),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+              )
+            }
           LinearGradient(
-            colors: [Color.white.opacity(0.34), Color.white.opacity(0.06), .clear],
+            stops: [
+              .init(color: .white.opacity(0.08 * veil), location: 0),
+              .init(color: .white.opacity(0.02 * veil), location: 0.12),
+              .init(color: .white.opacity(0.24 * veil), location: 0.36),
+              .init(color: .white.opacity(0.34 * veil), location: 1),
+            ],
             startPoint: .top,
-            endPoint: UnitPoint(x: 0.5, y: 0.22)
+            endPoint: .bottom
           )
         }
+        LinearGradient(
+          colors: [Color.white.opacity(0.34), Color.white.opacity(0.06), .clear],
+          startPoint: .top,
+          endPoint: UnitPoint(x: 0.5, y: 0.22)
+        )
+      }
+      .frame(width: size.width, height: size.height)
+      .clipped()
     }
     .ignoresSafeArea()
     .allowsHitTesting(false)
     .accessibilityHidden(true)
+  }
+
+  private func picture(_ size: CGSize) -> some View {
+    Image(uiImage: image)
+      .resizable()
+      .scaledToFill()
+      .frame(width: size.width, height: size.height)
+      .clipped()
   }
 }
 
@@ -348,19 +392,15 @@ extension EnvironmentValues {
     set { self[RAITappableGlassKey.self] = newValue }
   }
 
-  /// True on a screen drawn over a photo. Photo detail (faces, clothing) would fight
-  /// the data through clear glass, so cards there use the frosted `.regular` variant.
+  /// True when the screen has an illustrated backdrop.
   var raiPhotoBackdrop: Bool {
     get { self[RAIPhotoBackdropKey.self] }
     set { self[RAIPhotoBackdropKey.self] = newValue }
   }
 }
 
-/// Every card is a lightly white-tinted native Liquid Glass surface on iOS 26.
-/// Over a smooth canvas it is clear glass, which frosts far less than `.regular`, so the
-/// backdrop and edge lensing read through the whole card; over a photo it is frosted
-/// `.regular` glass so the picture blurs behind the data. Lower levels keep a little more white.
-/// Cards that are the label of an `RAIPressStyle` button use interactive glass.
+/// Clear Liquid Glass keeps the illustration visible through the card. A light
+/// backing over illustrations softens contrast behind graphite text.
 struct RAIGlassSurface: ViewModifier {
   var level: RAIGlassLevel = .standard
   var radius: CGFloat = RAIRadius.card
@@ -375,15 +415,17 @@ struct RAIGlassSurface: ViewModifier {
       content
     } else if nested {
       content
-        .background(Color.white.opacity(reduceTransparency ? 1 : 0.66), in: shape)
+        .background(nestedFill, in: shape)
         .overlay { shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.75) }
         .overlay { shape.strokeBorder(RAIColors.divider, lineWidth: 0.5).padding(-0.5) }
     } else if #available(iOS 26, *), RAIRenderer.metalAvailable, !reduceTransparency {
       content
         .environment(\.raiInsideGlass, true)
         .background {
-          let glass = (photoBackdrop ? Glass.regular : Glass.clear).tint(Color.white.opacity(whiteTint))
-          Color.clear.glassEffect(tappable ? glass.interactive() : glass, in: shape)
+          let glass = Glass.clear.tint(Color.white.opacity(whiteTint))
+          Color.clear
+            .glassEffect(tappable ? glass.interactive() : glass, in: shape)
+            .background(photoBackdrop ? RAIColors.surface.opacity(0.30) : .clear, in: shape)
         }
     } else {
       content
@@ -402,6 +444,11 @@ struct RAIGlassSurface: ViewModifier {
           rimStroke(shape: shape)
         }
     }
+  }
+
+  private var nestedFill: Color {
+    if reduceTransparency { return RAIColors.surface }
+    return Color.white.opacity(photoBackdrop ? 0.28 : 0.66)
   }
 
   /// White tint inside the native glass: just enough to lift dark text off the backdrop.
@@ -424,6 +471,7 @@ struct RAIGlassSurface: ViewModifier {
       // Pre-iOS 26: frosted material plus the same white tint as the native glass.
       shape
         .fill(.ultraThinMaterial)
+        .opacity(photoBackdrop ? 0.58 : 1)
         .overlay { shape.fill(Color.white.opacity(whiteTint)) }
     } else {
       shape.fill(
@@ -432,7 +480,7 @@ struct RAIGlassSurface: ViewModifier {
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
-      )
+      ).opacity(photoBackdrop ? 0.70 : 1)
     }
   }
 
@@ -549,6 +597,7 @@ struct RAIInteractiveGlassModifier<S: InsettableShape>: ViewModifier {
   let shape: S
   let tone: RAIControlGlassTone
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.raiPhotoBackdrop) private var photoBackdrop
 
   func body(content: Content) -> some View {
     if reduceTransparency {
@@ -562,17 +611,20 @@ struct RAIInteractiveGlassModifier<S: InsettableShape>: ViewModifier {
         }
     } else if #available(iOS 26.0, *), RAIRenderer.metalAvailable {
       let glass: Glass = switch tone {
-      case .neutral: .regular
+      case .neutral: photoBackdrop ? .clear : .regular
       case .highlighted: .regular.tint(RAIColors.glassInteractiveTint)
       case .dark: .regular.tint(RAIColors.darkGlassTint)
       }
-      content.glassEffect(glass.interactive(), in: shape)
+      content
+        .glassEffect(glass.interactive(), in: shape)
+        .background(photoBackdrop && tone == .neutral ? RAIColors.surface.opacity(0.28) : .clear, in: shape)
     } else if tone == .dark {
       content.background { RAIDarkGlassSurface(shape: shape) }
     } else {
       content
         .background {
           fallbackBackdrop
+            .opacity(photoBackdrop ? 0.64 : 1)
             .overlay {
               shape.fill(
                 LinearGradient(
@@ -688,15 +740,34 @@ struct RAIInnerSurface: ViewModifier {
 
 /// Keep grouped rows legible while letting some backdrop color show through.
 struct RAIFormRowSurface: ViewModifier {
-  @Environment(\.raiPhotoBackdrop) private var photoBackdrop
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.raiPhotoBackdrop) private var photoBackdrop
 
   func body(content: Content) -> some View {
-    content.listRowBackground(RAIColors.surface.opacity(photoBackdrop && !reduceTransparency ? 0.84 : 1))
+    content
+      .listRowSeparatorTint(RAIColors.divider)
+      .listRowBackground(surface)
+  }
+
+  @ViewBuilder private var surface: some View {
+    if reduceTransparency {
+      RAIColors.surface
+    } else if photoBackdrop && RAIRenderer.metalAvailable {
+      Rectangle()
+        .fill(.ultraThinMaterial)
+        .opacity(0.55)
+        .overlay { RAIColors.surface.opacity(0.27) }
+    } else if RAIRenderer.metalAvailable {
+      Rectangle()
+        .fill(.thinMaterial)
+        .overlay { RAIColors.surface.opacity(0.3) }
+    } else {
+      RAIColors.surface.opacity(photoBackdrop ? 0.58 : 0.85)
+    }
   }
 }
 
-/// Translucent top safe-area scrim on Home where the system navigation bar is hidden.
+/// Translucent status-bar scrim above scrolling tab content.
 struct RAITopSafeAreaGlass: ViewModifier {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   func body(content: Content) -> some View {
@@ -704,20 +775,18 @@ struct RAITopSafeAreaGlass: ViewModifier {
       Color.clear
         .frame(height: 0)
         .background {
-          if !reduceTransparency && RAIRenderer.metalAvailable {
-            Rectangle()
-              .fill(.ultraThinMaterial)
-              .overlay {
-                LinearGradient(
-                  colors: [RAIColors.backgroundTop.opacity(0.38), RAIColors.backgroundTop.opacity(0.08)],
-                  startPoint: .top,
-                  endPoint: .bottom
-                )
-              }
-              .ignoresSafeArea(edges: .top)
+          if reduceTransparency {
+            RAIColors.surface.ignoresSafeArea(edges: .top)
           } else {
-            RAIColors.backgroundTop.opacity(0.92)
-              .ignoresSafeArea(edges: .top)
+            LinearGradient(
+              stops: [
+                .init(color: .white.opacity(0.58), location: 0),
+                .init(color: .white.opacity(0.38), location: 0.55),
+                .init(color: .clear, location: 1),
+              ],
+              startPoint: .top,
+              endPoint: .bottom
+            ).ignoresSafeArea(edges: .top)
           }
         }
         .accessibilityHidden(true)
@@ -774,8 +843,10 @@ extension View {
     modifier(RAIFormRowSurface())
   }
 
-  func raiTopSafeAreaGlass() -> some View {
-    modifier(RAITopSafeAreaGlass())
+  func raiPagePadding() -> some View {
+    padding(.horizontal, RAISpacing.pageHorizontal)
+      .padding(.top, RAISpacing.pageTop)
+      .padding(.bottom, RAISpacing.pageBottom)
   }
 
   func raiSheet() -> some View {
@@ -787,7 +858,7 @@ extension View {
     return frame(maxWidth: .infinity, maxHeight: .infinity)
       .background {
         if let image {
-          IllustratedBackdrop(image: image)
+          IllustratedBackdrop(image: image, veil: backdrop.veil)
         } else {
           AmbientBackground()
         }
@@ -798,9 +869,27 @@ extension View {
       .tint(RAIColors.graphite)
       .modifier(RAITabMaterialFallback())
   }
+
+  func raiTabScreen(_ backdrop: RAIBackdrop) -> some View {
+    raiScreen(backdrop)
+      .toolbar(.hidden, for: .navigationBar)
+      .modifier(RAITopSafeAreaGlass())
+  }
 }
 
 // MARK: - Controls & Shared Monochrome Components
+
+struct RAIPageHeading: View {
+  let title: String
+
+  var body: some View {
+    Text(title)
+      .font(RAITypography.pageTitle)
+      .foregroundStyle(RAIColors.primary)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityAddTraits(.isHeader)
+  }
+}
 
 struct RAIPressStyle: ButtonStyle {
   @Environment(\.accessibilityReduceMotion) private var reduced
@@ -830,7 +919,7 @@ struct MetricText: View {
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 4) {
       Text(value)
-        .font(.system(.largeTitle, design: .rounded, weight: .bold))
+        .font(RAITypography.pageTitle)
         .monospacedDigit()
         .foregroundStyle(RAIColors.primary)
       Text(unit).font(.subheadline).foregroundStyle(RAIColors.secondary)
@@ -1078,7 +1167,7 @@ struct RecordedBars: View {
               Color.clear
               if let value = entry.1 {
                 RoundedRectangle(cornerRadius: 3)
-                  .fill(RAIChartStyle.barGradient)
+                  .fill(RAIChartStyle.accentBarGradient)
                   .frame(
                     width: 12,
                     height: maximum > 0 ? plotHeight * CGFloat(max(0, value) / maximum) : 0

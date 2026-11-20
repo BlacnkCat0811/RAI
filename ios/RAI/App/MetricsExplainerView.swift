@@ -36,7 +36,7 @@ struct MetricsExplainerView: View {
     }
     .scrollContentBackground(.hidden)
     .listRowSeparatorTint(RAIColors.divider)
-    .navigationTitle("指标说明").raiScreen().accessibilityIdentifier("screen.explainer")
+    .navigationTitle("指标说明").raiScreen(.forest).accessibilityIdentifier("screen.explainer")
   }
 }
 

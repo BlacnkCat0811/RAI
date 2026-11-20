@@ -39,7 +39,7 @@ struct WorkoutDetail: View {
   var body: some View {
     ScrollView {
       if let detail {
-        LazyVStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: RAISpacing.sectionGap) {
           if let banner = DetailFreshnessBanner.make(detail: detail, freshness: freshness) {
             bannerCard(banner)
           }
@@ -83,14 +83,14 @@ struct WorkoutDetail: View {
           runFitnessPanel(detail.runFitness)
           effortPanel(detail.runFitness?.single.effortKind)
           if let override = detail.override { overridePanel(override) }
-        }.padding(.horizontal, RAISpacing.pageHorizontal).padding(.vertical, 14).padding(.bottom, 24)
+        }.raiPagePadding()
       } else if let error = model.workoutDetailError {
         VStack(spacing: 14) {
           EmptyCard(title: "跑步详情暂不可用", detail: error)
           RAIPrimaryButton(title: "重新加载", icon: "arrow.clockwise") {
             Task { await model.loadWorkoutDetail(workout.id) }
           }
-        }.padding(RAISpacing.pageHorizontal)
+        }.raiPagePadding()
       } else {
         ProgressView("正在读取").padding(.top, 80)
       }
@@ -98,7 +98,7 @@ struct WorkoutDetail: View {
     .navigationTitle("跑步详情")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.visible, for: .navigationBar)
-    .raiScreen()
+    .raiScreen(.forest)
     .task(id: taskKey) {
       guard scenePhase == .active else { return }
       await model.loadWorkoutDetail(workout.id)
@@ -373,7 +373,7 @@ struct WorkoutDetail: View {
       HStack(spacing: 22) {
         VStack(alignment: .leading, spacing: 5) {
           Text(ProductFormat.decimal(w.distanceKM, digits: 2))
-            .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
+            .font(RAITypography.pageTitle).monospacedDigit()
             .foregroundStyle(RAIColors.primary)
           Text("距离（公里）").font(.caption).foregroundStyle(RAIColors.secondary)
         }
@@ -640,7 +640,8 @@ struct WorkoutDetail: View {
                 .foregroundStyle(RAIColors.primary).frame(width: 52, alignment: .leading)
               GeometryReader { g in
                 Capsule().fill(RAIChartStyle.track).frame(height: 6).overlay(alignment: .leading) {
-                  Capsule().fill(RAIChartStyle.seriesGraphite).frame(width: max(4, g.size.width * min(1, split.averagePaceSPerKm / maxPace)), height: 6)
+                  Capsule().fill(RAIChartStyle.accentBarGradient)
+                    .frame(width: max(4, g.size.width * min(1, split.averagePaceSPerKm / maxPace)), height: 6)
                 }
               }.frame(height: 6)
               Text(paceValue(split.averagePaceSPerKm)).font(.caption.weight(.bold).monospacedDigit())
@@ -915,16 +916,16 @@ struct WorkoutRouteMap: View {
     ZStack(alignment: .bottomTrailing) {
       Map(initialPosition: .region(region), interactionModes: interactive ? .all : []) {
         MapPolyline(coordinates: coordinates)
-          .stroke(RAIColors.primary, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+          .stroke(RAIChartStyle.accentDeep, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
         if let first = coordinates.first {
           Annotation("起点", coordinate: first) {
             Circle().fill(RAIColors.surface).frame(width: 12, height: 12)
-              .overlay(Circle().stroke(RAIColors.primary, lineWidth: 2.5))
+              .overlay(Circle().stroke(RAIChartStyle.accentDeep, lineWidth: 2.5))
           }
         }
         if let last = coordinates.last {
           Annotation("终点", coordinate: last) {
-            Circle().fill(RAIColors.primary).frame(width: 12, height: 12)
+            Circle().fill(RAIChartStyle.accentDeep).frame(width: 12, height: 12)
               .overlay(Circle().stroke(RAIColors.onDark, lineWidth: 2))
           }
         }
@@ -972,9 +973,6 @@ struct WorkoutSeriesChart: View {
   @State private var selected: Double?
   @ScaledMetric(relativeTo: .caption) private var height: CGFloat = 180
 
-  private var accent: Color {
-    RAIChartStyle.seriesGraphite
-  }
   private var selectedPoint: WorkoutMetricPoint? {
     guard let selected else { return nil }
     return series.points.min { abs($0.minutes - selected) < abs($1.minutes - selected) }
@@ -1004,9 +1002,10 @@ struct WorkoutSeriesChart: View {
         Chart {
           ForEach(series.points) { point in
             LineMark(x: .value("分钟", point.minutes), y: .value(metric.title, point.value))
-              .foregroundStyle(accent).interpolationMethod(.linear).lineStyle(StrokeStyle(lineWidth: 2))
+              .foregroundStyle(RAIChartStyle.accentDeep).interpolationMethod(.linear).lineStyle(StrokeStyle(lineWidth: 2))
             if series.points.count == 1 {
-              PointMark(x: .value("分钟", point.minutes), y: .value(metric.title, point.value)).foregroundStyle(accent)
+              PointMark(x: .value("分钟", point.minutes), y: .value(metric.title, point.value))
+                .foregroundStyle(RAIChartStyle.accentDeep)
             }
           }
           if let selectedPoint {
@@ -1179,7 +1178,8 @@ struct WorkoutStatLine: View {
       if let fraction {
         GeometryReader { g in
           Capsule().fill(RAIChartStyle.track).frame(height: 4).overlay(alignment: .leading) {
-            Capsule().fill(RAIChartStyle.seriesGraphite).frame(width: g.size.width * min(1, max(0, fraction)), height: 4)
+            Capsule().fill(RAIChartStyle.accentBarGradient)
+              .frame(width: g.size.width * min(1, max(0, fraction)), height: 4)
           }
         }.frame(height: 4)
       }
