@@ -39,22 +39,25 @@ enum DailyHealthNormalizer {
         var metadata: [String: JSON] = [:]
         for (key, value) in rawMetadata {
             if integerKeys.contains(key) {
-                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { throw SyncFailure.invalid("unsupported_metadata") }
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite else { continue }
                 // Preserve Int64 metadata beyond Double's exact integer range.
-                guard let integer = Int64(number.stringValue) ?? Int64(exactly: number.doubleValue) else { throw SyncFailure.invalid("unsupported_metadata") }
+                guard let integer = Int64(number.stringValue) ?? Int64(exactly: number.doubleValue) else { continue }
                 metadata[key] = .int(integer)
             } else if key == HKMetadataKeyTimeZone {
-                guard let text = value as? String, !text.isEmpty, TimeZone(identifier: text) != nil else { throw SyncFailure.invalid("unsupported_metadata") }
+                guard let text = value as? String, !text.isEmpty, text.utf8.count <= 128, TimeZone(identifier: text) != nil else { continue }
                 metadata[key] = .string(text)
             } else if key == HKMetadataKeyWasUserEntered {
                 guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { throw SyncFailure.invalid("unsupported_metadata") }
                 metadata[key] = .bool(number.boolValue)
             } else if key == HKMetadataKeySyncIdentifier {
-                guard let text = value as? String, !text.isEmpty else { throw SyncFailure.invalid("unsupported_metadata") }
+                guard let text = value as? String, !text.isEmpty, text.utf8.count <= 255 else { continue }
                 metadata[key] = .string(text)
-            } else { throw SyncFailure.invalid("unsupported_metadata") }
+            }
         }
-        guard (metadata[HKMetadataKeySyncIdentifier] == nil) == (metadata[HKMetadataKeySyncVersion] == nil) else { throw SyncFailure.invalid("unsupported_metadata") }
+        if (metadata[HKMetadataKeySyncIdentifier] == nil) != (metadata[HKMetadataKeySyncVersion] == nil) {
+            metadata.removeValue(forKey: HKMetadataKeySyncIdentifier)
+            metadata.removeValue(forKey: HKMetadataKeySyncVersion)
+        }
         if !metadata.isEmpty { fact["metadata"] = .object(metadata) }
         return .object(fact)
     }

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.26.0
+  version: 1.26.3
   description: >-
     Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
     explicit sync performs one handshake, then per selected Workout one
@@ -225,15 +225,20 @@ paths:
         size) is validated before the acceptance transaction; samples, streams
         and routes are parsed by the Worker. The 200 response is written only
         after the acceptance row commits. Identical bytes for the same Workout
-        UUID replay that snapshot's acceptedAt. Each distinct body receives a
+        UUID replay the original acceptance receipt while the snapshot is
+        accepted or committed. Replaying a rejected snapshot returns 409
+        with the stored rejection code. Each distinct body receives a
         separate immutable row, even while the previous snapshot is pending.
         The Worker processes snapshots for the same Workout in acceptance order
         and appends newly observed facts. A rejected snapshot keeps its raw
-        bytes and leaves earlier facts and receipts intact. Transient
-        Worker failures are retried with a capped backoff and never become a
-        permanent rejection. A Workout that already exists without an ingest
-        row returns 409 workout_ingest_missing_receipt, never a successful
-        upload receipt. A root tombstone returns 409 workout_deleted.
+        bytes and leaves earlier facts and receipts intact. The Worker makes
+        at most three attempts per snapshot and backs off after transient
+        failures. Exhaustion, including expiry of the final lease, yields
+        rejected with errorCode processing_attempts_exhausted so later snapshots
+        can proceed. A Workout that already exists without an ingest
+        row returns 409 workout_ingest_missing_receipt. A root tombstone
+        returns 409 workout_deleted. The per-dataset backlog limit is 200
+        pending snapshots or 512 MiB of pending payloads.
       requestBody:
         required: true
         content:
@@ -271,8 +276,8 @@ paths:
         commitRevision, analysisStatus and analysisJobIDs; rejected includes
         errorCode. analysisStatus and analysisJobIDs are the snapshot taken when
         the acceptance committed, so analysisStatus stays queued after the Worker
-        finishes; read /v2/jobs/{id} for a job's live state and
-        /v2/analysis/workouts/{id} for published analysis. A 404 is never
+        finishes; read /v2/jobs/{id} for a job's live state when an ID is present,
+        and /v2/workouts/{id}/detail for published Workout metrics. A 404 is never
         deletion evidence.
       responses:
         '200':
@@ -377,41 +382,33 @@ paths:
         '401': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/RateLimited'}
         default: {$ref: '#/components/responses/Error'}
-  /v2/analysis/workouts/{id}:
+  /v2/analysis/vo2max-sources:
     get:
-      summary: Read the current published Workout analysis
-      operationId: getWorkoutAnalysis
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema: {$ref: '#/components/schemas/ID'}
+      summary: List recent VO2 max sources for the dataset
+      operationId: getVO2MaxSources
+      description: >-
+        Groups up to 2000 of the latest VO2 max facts from the past 365 days by stable
+        source, newest first. Each sourceEpoch identifies the latest source
+        revision in its group and can be used in a VO2 max source selection.
       responses:
         '200':
-          description: Current clean publication; deleted or dirty Workouts are hidden
+          description: Source options, or an empty list when there are no recent sources
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/CurrentAnalysis'}
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sources]
+                properties:
+                  sources:
+                    type: array
+                    items: {$ref: '#/components/schemas/VO2MaxSource'}
         '401': {$ref: '#/components/responses/Error'}
-        '404': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        '429': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error', description: invalid_analysis_query when query parameters are supplied}
+        '429': {$ref: '#/components/responses/RateLimited'}
         '503': {$ref: '#/components/responses/Error'}
-  /v2/analysis/state:
-    get:
-      summary: Read today's clean published training state in dataset timezone
-      operationId: getTrainingState
-      responses:
-        '200':
-          description: Load-only state; insufficient inputs produce nullable metrics
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/CurrentAnalysis'}
-        '401': {$ref: '#/components/responses/Error'}
-        '404': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        '429': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /v2/analysis/parameters:
     get: {"summary": "Read the latest explicit personal TRIMP parameters", "operationId": "getAnalysisParameters", "responses": {"200": {"description": "Latest append-only parameter set, or null when none was explicitly saved", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AnalysisParametersResponse"}}}}, "401": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/training/plans:
@@ -483,8 +480,6 @@ paths:
     get: {"summary": "Suggest the main segment of a Workout as a field test (read-only)", "operationId": "getWorkoutTestSuggestion", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/ID"}}, {"name": "protocol", "in": "query", "required": false, "schema": {"type": "string", "enum": ["rai.tt30/1", "rai.speed6/1"], "default": "rai.tt30/1"}}, {"name": "startOffsetSeconds", "in": "query", "required": false, "description": "Evaluate this start (whole seconds from the Workout start) instead of searching; 422 invalid_start_offset when negative or not an integer", "schema": {"type": "integer", "minimum": 0, "maximum": 86400}}], "responses": {"200": {"description": "rai.field_test_suggestion/1: fits, segment {protocol, startOffsetSeconds, durationSeconds, coverage, meanSpeedMPS, distanceM, halfSplitRatio, expectedStatus supported|limited|not_counted, checks[{code, level invalid|limited|advice}]}. The segment is the whole-minute start the model would count with the most steady distance; confirming it is POST /v2/model-inputs/workout-efforts. 409 features_not_ready when the Workout has no running features yet.", "content": {"application/json": {"schema": {"type": "object"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/product/overview:
     get: {"summary": "Read two calendar weeks of recorded running totals in dataset timezone", "operationId": "getProductOverview", "parameters": [], "responses": {"200": {"description": "Dataset-scoped read projection; missing values remain null", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProductOverview"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
-  /v2/analysis/history:
-    get: {"summary": "Read clean published state history; never trigger recomputation", "operationId": "getProductAnalysisHistory", "parameters": [{"name": "days", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 90, "default": 14}}], "responses": {"200": {"description": "Dataset-scoped read projection; missing values remain null", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ProductAnalysisHistory"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/training/plans/{id}/effective/{version}/audit:
     get: {"summary": "Read an immutable training audit page", "operationId": "getTrainingAuditPage", "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/ID"}}, {"name": "version", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/ID"}}, {"name": "after", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}}, {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20}}], "x-response-byte-budget": 262144, "responses": {"401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "200": {"description": "Immutable bounded page (<=262144 UTF-8 bytes including newline). Return fewer than limit to respect byte budget; next=0 means complete.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TrainingAuditPage"}}}}}}
   /v2/training/plans/{id}/effective/{version}/detail:
@@ -495,6 +490,26 @@ paths:
     get: {"summary": "Read the active athlete model. The server computes schema4; schemaVersion 2 (default) and 3 are projections of it for older Apps", "operationId": "getAthleteModel", "responses": {"200": {"description": "Versioned dataset-scoped response", "content": {"application/json": {"schema": {"oneOf": [{"$ref": "#/components/schemas/AthleteModelV2"}, {"$ref": "#/components/schemas/AthleteModelV3"}, {"$ref": "#/components/schemas/AthleteModelV4"}]}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "parameters": [{"name": "schemaVersion", "in": "query", "required": false, "schema": {"type": "string", "enum": ["rai.athlete_model/2", "rai.athlete_model/3", "rai.athlete_model/4"]}}]}
   /v2/analysis/athlete/history:
     get: {"summary": "Read bounded model history from published results", "operationId": "getAthleteModelHistory", "responses": {"200": {"description": "Versioned dataset-scoped response", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AthleteModelHistoryV2"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}, "parameters": [{"name": "metric", "in": "query", "required": true, "schema": {"type": "string", "enum": ["trainingLoad", "runningAbility", "physiologicalRecovery", "trainingReadiness", "externalVO2Max", "raiVO2Max", "sessionRecovery", "loadFocus", "abilityEstimate", "runningFitness"]}}, {"name": "from", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "to", "in": "query", "required": false, "schema": {"type": "string", "format": "date"}}, {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 90, "default": 30}}, {"name": "cursor", "in": "query", "required": false, "schema": {"type": "string", "maxLength": 1400}}, {"name": "view", "in": "query", "required": false, "schema": {"type": "string", "enum": ["revised", "as_known"], "default": "revised"}}], "description": "At most 366 calendar days. The cursor binds the active assignment, date range, metric and view. An unreconstructable as_known request returns 409 historical_input_unavailable."}
+  /v2/analysis/athlete/diagnostics:
+    get:
+      summary: Read published athlete research diagnostics
+      operationId: getAthleteDiagnostics
+      description: >-
+        Returns status, support and display values from the latest clean release
+        per research diagnostic for the active model stack. The list may be empty
+        when the stack has no published diagnostics.
+      responses:
+        '200':
+          description: Dataset-scoped experimental diagnostic snapshot
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AthleteDiagnostics'}
+        '401': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error', description: not_product_activated when the dataset has no active product stack}
+        '422': {$ref: '#/components/responses/Error', description: invalid_athlete_query when query parameters are supplied}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Error', description: athlete_diagnostics_unavailable when the projection cannot be read}
+        default: {$ref: '#/components/responses/Error'}
   /v2/analysis/running-fitness/current:
     get: {"summary": "Read the published running-fitness state of the active schema4 stack", "operationId": "getRunningFitnessCurrent", "responses": {"200": {"description": "schemaVersion rai.running_fitness/1 with the runningFitness metric (overall, params, four dimensions, predictions, six zones, race paces, preparation, support, stability, single-run points). On stacks enabling pace-zones/4, value.paceProfile is the five-zone pace profile (see RunningFitnessPaceProfile). value.lactateThreshold (optional, rai.lactate_threshold/1) is the same-generation RAI working threshold: pace (the running-fitness vT, conservative training band) and heart rate with independent basis, range, freshness and reason codes; it is not a lab measurement and never derived from a maximum heart rate.", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RunningFitnessCurrent"}}}}, "401": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}}}
   /v2/analysis/running-fitness/history:
@@ -519,6 +534,35 @@ paths:
     post: {"summary": "Append a typed workout overlap resolution", "operationId": "commitWorkoutOverlapResolution", "responses": {"200": {"description": "Versioned dataset-scoped response", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelInputReceipt"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/WorkoutOverlapResolutionInput"}}}}}
   /v2/model-inputs/source-context-selections:
     post: {"summary": "Append a typed source context selection", "operationId": "commitSourceContextSelection", "responses": {"200": {"description": "Versioned dataset-scoped response", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelInputReceipt"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SourceContextSelectionInput"}}}}}
+  /v2/model-inputs/vo2max-source-selections:
+    post:
+      summary: Append an external VO2 max source selection or withdrawal
+      operationId: commitVO2MaxSourceSelection
+      description: >-
+        Submit a sourceEpoch from GET /v2/analysis/vo2max-sources. A dataset can
+        store up to 128 entries of this kind. Replaying an accepted input returns
+        its original receipt. Reusing its ID with different valid content returns 409.
+      x-request-byte-budget: 65536
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VO2MaxSourceSelectionInput'}
+      responses:
+        '200':
+          description: Durable model input receipt
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ModelInputReceipt'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error', description: model_input_too_large when the request exceeds 65536 bytes}
+        '422': {$ref: '#/components/responses/Error', description: invalid_model_input for invalid requests or exhausted selection capacity}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /v2/model-inputs/trimp-parameters:
     post: {"summary": "Append explicit personal resting/max HR and TRIMP coefficients, then re-queue recent workouts", "operationId": "commitTRIMPParameters", "responses": {"200": {"description": "Versioned dataset-scoped response with parameterVersion and workoutCount", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelInputReceipt"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TRIMPParametersInput"}}}}}
   /v2/model-inputs/{id}/revocations:
@@ -562,6 +606,124 @@ components:
               field: {type: string, description: "Bundle field path, with zero-based array indices; $ for document errors"}
               reason: {type: string, description: "Stable validation category, never a health value"}
   schemas:
+    AthleteDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, asOfUs, calendarDate, assignment, experimental, items]
+      properties:
+        schemaVersion: {type: string, const: rai.athlete_diagnostics/1}
+        asOfUs: {type: integer, format: int64, description: Snapshot evaluation time in UTC microseconds}
+        calendarDate: {type: string, format: date, description: Evaluation date in the dataset timezone}
+        assignment:
+          type: object
+          additionalProperties: false
+          required: [channel, stackID, version]
+          properties:
+            channel: {type: string, const: active}
+            stackID: {type: string}
+            version: {type: integer, format: int64}
+        experimental: {type: boolean, const: true}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AthleteDiagnosticItem'}
+    AthleteDiagnosticItem:
+      type: object
+      additionalProperties: false
+      required: [key, model, version, schemaVersion, experimental, status, reasonCodes, support, asOfUs, publishedAtUs, day]
+      description: The key selects the result field, which can be omitted when no value was produced.
+      properties:
+        key: {type: string, enum: [workout_durability, aerobic_efficiency, critical_speed, load_settling]}
+        model: {type: string}
+        version: {type: string}
+        schemaVersion: {type: string}
+        experimental: {type: boolean, const: true}
+        status: {type: string, enum: [available, partial, collecting, insufficient, unstable]}
+        reasonCodes: {type: array, items: {type: string}}
+        support:
+          type: object
+          additionalProperties: false
+          required: [level, fraction, count]
+          properties:
+            level: {type: string, enum: [high, moderate, low, none]}
+            fraction: {type: number, minimum: 0, maximum: 1}
+            count: {type: integer, minimum: 0, description: Independent observations}
+        asOfUs: {type: integer, format: int64}
+        publishedAtUs: {type: integer, format: int64}
+        day: {type: string, format: date}
+        durability:
+          type: object
+          additionalProperties: false
+          required: [workoutID, durationSeconds, analyzedSeconds]
+          properties:
+            workoutID: {$ref: '#/components/schemas/ID'}
+            durationSeconds: {type: number}
+            analyzedSeconds: {type: number}
+            ef1: {type: number}
+            ef2: {type: number}
+            decoupling: {type: number}
+            paceDecay: {type: number}
+        efficiency:
+          type: object
+          additionalProperties: false
+          required: [workoutID, validSeconds]
+          properties:
+            workoutID: {$ref: '#/components/schemas/ID'}
+            efficiencyMPerBeat: {type: number}
+            speedMPerMin: {type: number}
+            heartRateBPM: {type: number}
+            validSeconds: {type: number}
+        criticalSpeed:
+          type: object
+          additionalProperties: false
+          required: [workoutCount]
+          properties:
+            csMPS: {type: number}
+            dPrimeMeters: {type: number}
+            r2: {type: number}
+            workoutCount: {type: integer}
+        loadSettling:
+          type: object
+          additionalProperties: false
+          required: [load, baseline, score]
+          properties:
+            hours: {type: number}
+            bucket: {type: string}
+            load: {type: [number, 'null']}
+            baseline: {type: number}
+            score: {type: number}
+    VO2MaxSourceEpoch: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+    VO2MaxSource:
+      type: object
+      additionalProperties: false
+      required: [sourceEpoch, bundleIdentifier, latestDate, samples]
+      properties:
+        sourceEpoch: {$ref: '#/components/schemas/VO2MaxSourceEpoch'}
+        bundleIdentifier: {type: string}
+        productType: {type: string}
+        latestDate: {type: string, format: date, description: UTC date of the latest sample}
+        samples: {type: integer, minimum: 1, description: Samples for this source within the returned fact window}
+    VO2MaxSourceSelectionInput:
+      type: object
+      additionalProperties: false
+      required: [id, kind, subjectKey, effectiveFrom, provenance, payload]
+      properties:
+        schemaVersion: {type: string, const: rai.vo2max.source_selection/1}
+        id: {$ref: '#/components/schemas/ID'}
+        kind: {type: string, const: vo2max_source_selection}
+        subjectKey: {type: string, const: athlete}
+        effectiveFrom: {type: string, format: date-time}
+        effectiveThrough: {type: string, format: date-time, description: Must be later than effectiveFrom when supplied}
+        supersedesId: {$ref: '#/components/schemas/ID', description: Earlier selection to replace during this input's effective interval}
+        provenance: {type: string, minLength: 1, maxLength: 200, description: Non-blank provenance of at most 200 UTF-8 bytes}
+        payload:
+          type: object
+          additionalProperties: false
+          required: [sourceEpoch, revoked]
+          properties:
+            sourceEpoch: {$ref: '#/components/schemas/VO2MaxSourceEpoch'}
+            revoked:
+              type: boolean
+              description: False selects the source. To withdraw an existing selection, use true with its ID in supersedesId.
     AthleteModelV2: {"type": "object", "properties": {"schemaVersion": {"const": "rai.athlete_model/2"}, "assignment": {"type": "object"}, "responseState": {"enum": ["complete_response", "partial_response", "unavailable_response"]}, "updating": {"type": "boolean", "description": "true when today's previous complete release is served while a sync has it recomputed; notices then include model_result_updating. Absent otherwise."}, "trainingLoad": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "runningAbility": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "physiologicalRecovery": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "trainingReadiness": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "externalVO2Max": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "raiVO2Max": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}}, "required": ["schemaVersion", "assignment", "responseState", "trainingLoad", "runningAbility", "physiologicalRecovery", "trainingReadiness", "externalVO2Max", "raiVO2Max"]}
     AthleteModelV3: {"type": "object", "properties": {"schemaVersion": {"const": "rai.athlete_model/3"}, "assignment": {"type": "object"}, "responseState": {"enum": ["complete_response", "partial_response", "unavailable_response"]}, "updating": {"type": "boolean", "description": "true when today's previous complete release is served while a sync has it recomputed; notices then include model_result_updating. Absent otherwise."}, "trainingLoad": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "runningAbility": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "physiologicalRecovery": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "trainingReadiness": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "externalVO2Max": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "raiVO2Max": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "sessionRecovery": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "loadFocus": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}}, "required": ["schemaVersion", "assignment", "responseState", "trainingLoad", "runningAbility", "physiologicalRecovery", "trainingReadiness", "externalVO2Max", "raiVO2Max", "sessionRecovery", "loadFocus"]}
     AthleteModelV4: {"type": "object", "properties": {"schemaVersion": {"const": "rai.athlete_model/4"}, "assignment": {"type": "object"}, "responseState": {"enum": ["complete_response", "partial_response", "unavailable_response"]}, "updating": {"type": "boolean", "description": "true when today's previous complete release is served while a sync has it recomputed; notices then include model_result_updating. Absent otherwise."}, "trainingLoad": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "runningAbility": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "runningFitness": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "physiologicalRecovery": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "trainingReadiness": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "externalVO2Max": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "raiVO2Max": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "sessionRecovery": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}, "loadFocus": {"type": "object", "properties": {"envelope": {"type": "object"}, "value": {"type": ["object", "null"]}, "trend": {"type": "object"}, "explanation": {"type": "object"}}, "required": ["envelope", "value", "trend", "explanation"]}}, "required": ["schemaVersion", "assignment", "responseState", "trainingLoad", "runningAbility", "runningFitness", "physiologicalRecovery", "trainingReadiness", "externalVO2Max", "raiVO2Max", "sessionRecovery", "loadFocus"], "description": "runningAbility is retired and always model_update_required with a null value."}
@@ -585,35 +747,6 @@ components:
     WorkoutEffortInput: {"type": "object", "properties": {"id": {"$ref": "#/components/schemas/ID"}, "kind": {"const": "workout_effort"}, "subjectKey": {"const": "athlete"}, "effectiveFrom": {"type": "string", "format": "date-time"}, "effectiveThrough": {"type": "string", "format": "date-time"}, "supersedesId": {"$ref": "#/components/schemas/ID"}, "provenance": {"type": "string", "minLength": 1, "maxLength": 200}, "payload": {"type": "object", "properties": {"workoutID": {"$ref": "#/components/schemas/ID"}, "mode": {"enum": ["race", "threshold_test", "speed_test", "sprint_test", "maximal_time_trial", "controlled_threshold", "maximal_supported"], "description": "maximal_supported is the legacy all-out label and is read as race. threshold_test, speed_test and maximal_time_trial count as performances only through segment; race without segment is the whole record; controlled_threshold is never a performance."}, "userConfirmed": {"const": true}, "independentlyVerified": {"const": false}, "segment": {"type": "object", "description": "Main segment from the Workout start. Required for maximal_time_trial (rai.tt30/1, 1680-1920 s) and controlled_threshold (rai.controlled25/1, 1380-1620 s); user_defined/1 needs at least 60 s. rai.speed6/1 requires speed_test and a duration of 330–390 s.", "properties": {"startOffsetSeconds": {"type": "integer", "minimum": 0, "maximum": 86400}, "durationSeconds": {"type": "integer", "minimum": 1, "maximum": 86400}, "protocol": {"enum": ["rai.tt30/1", "rai.controlled25/1", "user_defined/1", "rai.speed6/1"]}}, "required": ["startOffsetSeconds", "durationSeconds", "protocol"], "additionalProperties": false}}, "required": ["workoutID", "mode", "userConfirmed"], "additionalProperties": false, "allOf": [{"if": {"required": ["segment"], "properties": {"segment": {"properties": {"protocol": {"const": "rai.speed6/1"}}}}}, "then": {"properties": {"mode": {"const": "speed_test"}, "segment": {"properties": {"durationSeconds": {"minimum": 330, "maximum": 390}}}}}}]}}, "required": ["id", "kind", "subjectKey", "effectiveFrom", "provenance", "payload"], "additionalProperties": false}
     WorkoutOverlapResolutionInput: {"type": "object", "properties": {"id": {"$ref": "#/components/schemas/ID"}, "kind": {"const": "workout_overlap_resolution"}, "subjectKey": {"const": "athlete"}, "effectiveFrom": {"type": "string", "format": "date-time"}, "effectiveThrough": {"type": "string", "format": "date-time"}, "supersedesId": {"$ref": "#/components/schemas/ID"}, "provenance": {"type": "string", "minLength": 1, "maxLength": 200}, "payload": {"type": "object", "properties": {"primaryWorkoutID": {"$ref": "#/components/schemas/ID"}, "duplicateWorkoutID": {"$ref": "#/components/schemas/ID"}}, "required": ["primaryWorkoutID", "duplicateWorkoutID"], "additionalProperties": false}}, "required": ["id", "kind", "subjectKey", "effectiveFrom", "provenance", "payload"], "additionalProperties": false}
     SourceContextSelectionInput: {"type": "object", "properties": {"id": {"$ref": "#/components/schemas/ID"}, "kind": {"const": "source_context_selection"}, "subjectKey": {"const": "athlete"}, "effectiveFrom": {"type": "string", "format": "date-time"}, "effectiveThrough": {"type": "string", "format": "date-time"}, "supersedesId": {"$ref": "#/components/schemas/ID"}, "provenance": {"type": "string", "minLength": 1, "maxLength": 200}, "payload": {"type": "object", "properties": {"sourceEpoch": {"type": "string", "minLength": 1, "maxLength": 200}}, "required": ["sourceEpoch"], "additionalProperties": false}}, "required": ["id", "kind", "subjectKey", "effectiveFrom", "provenance", "payload"], "additionalProperties": false}
-    CurrentAnalysis:
-      type: object
-      additionalProperties: false
-      required: [scopeKey, runID, generation, algorithm, algorithmVersion, inputVersion, inputHash, publishedAt, computedAt, metrics]
-      properties:
-        scopeKey: {type: string}
-        runID: {$ref: '#/components/schemas/ID'}
-        generation: {type: integer, minimum: 1}
-        algorithm: {type: string}
-        algorithmVersion: {type: string}
-        inputVersion: {type: string}
-        inputHash: {type: string, pattern: '^[0-9a-f]{64}$'}
-        publishedAt: {type: string, format: date-time}
-        computedAt: {type: string, format: date-time}
-        metrics:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [metric, algorithm, algorithmVersion, value, unit, quality, details]
-            properties:
-              day: {type: string, format: date, description: Present for daily state only}
-              metric: {type: string}
-              algorithm: {type: string}
-              algorithmVersion: {type: string}
-              value: {type: [number, 'null']}
-              unit: {type: string}
-              quality: {type: string, enum: [available, partial, insufficient]}
-              details: {type: object, additionalProperties: true}
     ChangePage:
       type: object
       additionalProperties: false
@@ -711,6 +844,7 @@ components:
         workouts: {const: true}
         workoutType: {const: HKWorkoutTypeIdentifier}
         workoutPayloadVersion: {const: 6, description: The only raw Workout payload version this deployment accepts}
+        workoutSourcePolicyVersion: {type: string, const: rai.workout.source_policy.apple_watch_only/v1, description: Workout source eligibility policy version}
         bundleGzipPart: {const: true, description: Protocol-6 JSON part may be sent gzip-compressed}
         workoutUUIDIngestVersion: {const: 1, description: Workout UUID ingest contract version}
         workoutUUIDIngestAccepting: {type: boolean, description: True only while POST /v2/sync/workout-ingests accepts new raw payloads; status reads and replays remain available in every mode}
@@ -824,7 +958,6 @@ components:
               distanceMeters: {type: number, minimum: 0}
     ProductDay: {"type": "object", "required": ["date", "count", "distanceM", "load"], "properties": {"date": {"type": "string", "format": "date"}, "count": {"type": "integer"}, "distanceM": {"type": ["number", "null"]}, "load": {"type": ["number", "null"]}}}
     ProductOverview: {"type": "object", "required": ["timezone", "today", "days"], "properties": {"timezone": {"type": "string"}, "today": {"type": "string", "format": "date"}, "days": {"type": "array", "minItems": 14, "maxItems": 14, "items": {"$ref": "#/components/schemas/ProductDay"}}}}
-    ProductAnalysisHistory: {"type": "object", "required": ["metrics"], "properties": {"metrics": {"type": "array", "items": {"$ref": "#/components/schemas/AnalysisMetric"}}}}
     AnalysisMetric: {type: object, required: [metric, algorithm, algorithmVersion, value, unit, quality, details], properties: {day: {type: string}, metric: {type: string}, algorithm: {type: string}, algorithmVersion: {type: string}, value: {type: [number, 'null']}, unit: {type: string}, quality: {enum: [available, partial, insufficient]}, details: {type: object, additionalProperties: true}}}
     TrainingVersionSummary: {"type": "object", "additionalProperties": false, "required": ["effectiveVersionID", "version", "planID", "baseVersionID", "overrideRevision", "mergeVersion", "timezone", "createdAt"], "properties": {"effectiveVersionID": {"$ref": "#/components/schemas/ID"}, "version": {"type": "integer", "minimum": 1}, "planID": {"$ref": "#/components/schemas/ID"}, "baseVersionID": {"$ref": "#/components/schemas/ID"}, "overrideRevision": {"type": "integer", "minimum": 0}, "mergeVersion": {"type": "string", "enum": ["training_merge/v1", "training_merge/v2"]}, "timezone": {"type": "string"}, "createdAt": {"type": "string", "format": "date-time"}}}
     TrainingEffectiveMetadata: {"type": "object", "additionalProperties": false, "required": ["effectiveVersionID", "version", "planID", "baseVersionID", "overrideRevision", "timezone", "recommendations"], "properties": {"effectiveVersionID": {"$ref": "#/components/schemas/ID"}, "version": {"type": "integer"}, "planID": {"$ref": "#/components/schemas/ID"}, "baseVersionID": {"$ref": "#/components/schemas/ID"}, "overrideRevision": {"type": "integer"}, "timezone": {"type": "string"}, "recommendations": {"type": "array", "items": {"type": "string"}}, "mergeVersion": {"type": "string", "enum": ["training_merge/v1", "training_merge/v2"], "description": "Omitted in immutable pre-v2 versions means training_merge/v1; new projections record training_merge/v2."}}}

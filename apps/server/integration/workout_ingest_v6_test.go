@@ -91,6 +91,20 @@ func TestWorkoutUUIDIngestV6ActivitiesWithoutClientUUIDs(t *testing.T) {
 	if state != "committed" || !bytes.Equal(stored, raw) {
 		t.Fatal("projection changed the original bytes or commit state")
 	}
+
+	// A different raw digest still reuses the previously sealed chunks.
+	payload["future"] = true
+	supplement, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acceptIngest(t, f, f.p, supplement)
+	if outcome := processIngest(t, f.s); outcome.Status != "committed" {
+		t.Fatalf("snapshot with unchanged chunks: %+v", outcome)
+	}
+	if count(t, f, "series_chunks") != 1 || count(t, f, "route_chunks") != 1 {
+		t.Fatal("unchanged chunks were written again")
+	}
 }
 
 func TestWorkoutUUIDIngestV6RejectsBodyMismatch(t *testing.T) {

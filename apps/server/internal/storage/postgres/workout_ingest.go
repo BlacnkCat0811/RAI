@@ -63,12 +63,15 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 	digest := sha256.Sum256(raw)
 	var deleted, legacyImport bool
 	var acceptedAt *time.Time
+	var state, errorCode string
 	err = tx.QueryRow(ctx, `SELECT
 		EXISTS(SELECT 1 FROM entity_tombstones WHERE dataset_id=$1 AND sample_type=$2 AND sample_uuid=$3),
-		(SELECT accepted_at FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$3 AND payload_sha256=$4),
+		i.accepted_at, COALESCE(i.state,''), COALESCE(i.error_code,''),
 		EXISTS(SELECT 1 FROM workouts WHERE dataset_id=$1 AND workout_uuid=$3)
-			AND NOT EXISTS(SELECT 1 FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$3)`,
-		p.DatasetID, syncing.WorkoutType, envelope.WorkoutID, digest[:]).Scan(&deleted, &acceptedAt, &legacyImport)
+			AND NOT EXISTS(SELECT 1 FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$3)
+		FROM (SELECT 1) AS one
+		LEFT JOIN workout_ingests i ON i.dataset_id=$1 AND i.workout_uuid=$3 AND i.payload_sha256=$4`,
+		p.DatasetID, syncing.WorkoutType, envelope.WorkoutID, digest[:]).Scan(&deleted, &acceptedAt, &state, &errorCode, &legacyImport)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +79,12 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 		return nil, syncing.Fail(409, "workout_deleted")
 	}
 	if acceptedAt != nil {
+		if state == "rejected" {
+			if errorCode == "" {
+				errorCode = "workout_ingest_rejected"
+			}
+			return nil, syncing.Fail(409, errorCode)
+		}
 		if err = tx.Commit(ctx); err != nil {
 			return nil, err
 		}
@@ -185,10 +194,6 @@ func (s *Store) WorkoutIngest(ctx context.Context, p syncing.Principal, workoutI
 	return syncing.WorkoutIngestStatus{}, syncing.Fail(404, "workout_ingest_not_found")
 }
 
-// workoutIngestRetryCap bounds the backoff between attempts after a transient
-// failure.
-const workoutIngestRetryCap = 10 * time.Minute
-
 // WorkoutIngestStatuses is the batch form of WorkoutIngest: one statement, one
 // snapshot, answers in the order requested. Unknown UUIDs come back as
 // "not_found" instead of failing the whole request.
@@ -238,6 +243,8 @@ func (s *Store) WorkoutIngestStatuses(ctx context.Context, p syncing.Principal, 
 	return out, rows.Err()
 }
 
+const workoutIngestAttemptsExhausted = "processing_attempts_exhausted"
+
 type workoutIngestClaim struct {
 	id             int64
 	datasetID      string
@@ -260,9 +267,10 @@ func (s *Store) claimWorkoutIngest(ctx context.Context) (workoutIngestClaim, boo
 	err = tx.QueryRow(ctx, `WITH candidate AS (
 		SELECT q.id FROM workout_ingests q
 		WHERE q.state='accepted' AND raw_json IS NOT NULL
+			AND q.attempts < $2
 			AND next_attempt_at <= clock_timestamp()
 			AND (lease_until IS NULL OR lease_until <= clock_timestamp())
-		AND NOT EXISTS (SELECT 1 FROM workout_ingests earlier
+			AND NOT EXISTS (SELECT 1 FROM workout_ingests earlier
 				WHERE earlier.dataset_id=q.dataset_id AND earlier.workout_uuid=q.workout_uuid
 					AND earlier.state='accepted' AND earlier.id<q.id)
 		ORDER BY q.next_attempt_at, q.id
@@ -274,7 +282,7 @@ func (s *Store) claimWorkoutIngest(ctx context.Context) (workoutIngestClaim, boo
 	FROM candidate c
 	WHERE i.id=c.id
 	RETURNING i.id, i.dataset_id::text, i.workout_uuid::text, i.raw_json, i.device_id::text,
-		i.dataset_epoch::text, i.collector_epoch::text, i.attempts`, leaseSeconds).
+		i.dataset_epoch::text, i.collector_epoch::text, i.attempts`, leaseSeconds, syncing.WorkoutIngestAttempts).
 		Scan(&claim.id, &claim.datasetID, &claim.workoutID, &claim.raw, &claim.deviceID,
 			&claim.datasetEpoch, &claim.collectorEpoch, &claim.attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -306,39 +314,20 @@ func (s *Store) ProcessNextWorkoutIngest(ctx context.Context) (syncing.WorkoutIn
 		return outcome, nil
 	}
 	outcome.ErrorCode = code
-	if permanent {
-		if code == "workout_ingest_lease_lost" {
-			outcome.Status = "lease_lost"
-			return outcome, nil
-		}
-		clearRaw := code == "workout_deleted"
-		applied, finishErr := s.finishWorkoutIngest(ctx, claim, "rejected", code, clearRaw, time.Time{})
-		if finishErr != nil {
-			return outcome, finishErr
-		}
-		if !applied {
-			outcome.Status = "lease_lost"
-			return outcome, nil
-		}
-		outcome.Status = "rejected"
+	if code == "workout_ingest_lease_lost" {
+		outcome.Status = "lease_lost"
 		return outcome, nil
 	}
-	// Transient trouble (database hiccup, timeout) never turns into a permanent
-	// rejection: back off exponentially, capped, and keep trying. Crash loops
-	// are still stopped by RecoverExpiredWorkoutIngests.
-	shift := claim.attempts - 1
-	if shift < 0 {
-		shift = 0
+	state, status := "rejected", "rejected"
+	var next time.Time
+	switch {
+	case !permanent && claim.attempts < syncing.WorkoutIngestAttempts:
+		state, status = "accepted", "retry"
+		next = time.Now().Add(syncing.WorkoutIngestRetryDelay << (claim.attempts - 1))
+	case !permanent:
+		outcome.ErrorCode = workoutIngestAttemptsExhausted
 	}
-	if shift > 7 {
-		shift = 7
-	}
-	delay := syncing.WorkoutIngestRetryDelay << uint(shift)
-	if delay > workoutIngestRetryCap {
-		delay = workoutIngestRetryCap
-	}
-	next := time.Now().Add(delay)
-	applied, finishErr := s.finishWorkoutIngest(ctx, claim, "accepted", code, false, next)
+	applied, finishErr := s.finishWorkoutIngest(ctx, claim, state, outcome.ErrorCode, code == "workout_deleted", next)
 	if finishErr != nil {
 		return outcome, finishErr
 	}
@@ -346,7 +335,7 @@ func (s *Store) ProcessNextWorkoutIngest(ctx context.Context) (syncing.WorkoutIn
 		outcome.Status = "lease_lost"
 		return outcome, nil
 	}
-	outcome.Status = "retry"
+	outcome.Status = status
 	return outcome, nil
 }
 
@@ -440,15 +429,15 @@ func nullableTime(value time.Time) *time.Time {
 	return &value
 }
 
-// RecoverExpiredWorkoutIngests rejects attempts whose last claim is gone. A
-// claimed row that is still inside its lease is never touched.
+// RecoverExpiredWorkoutIngests rejects exhausted rows after their final lease
+// expires, including legacy exhausted rows that already released their lease.
 func (s *Store) RecoverExpiredWorkoutIngests(ctx context.Context) (int, error) {
 	tag, err := s.Pool.Exec(ctx, `UPDATE workout_ingests
-		SET state='rejected', error_code='processing_attempts_exhausted',
+		SET state='rejected', error_code=$2,
 			finished_at=clock_timestamp(), lease_until=NULL
 		WHERE state='accepted' AND attempts >= $1
-			AND lease_until IS NOT NULL AND lease_until <= clock_timestamp()`,
-		syncing.WorkoutIngestAttempts)
+			AND (lease_until IS NULL OR lease_until <= clock_timestamp())`,
+		syncing.WorkoutIngestAttempts, workoutIngestAttemptsExhausted)
 	if err != nil {
 		return 0, err
 	}

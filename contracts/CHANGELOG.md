@@ -1,3 +1,17 @@
+## 2026-11-20 — Workout 拒绝回执 / OpenAPI 1.26.3
+
+- 按原文 SHA-256 重传已拒绝的 Workout 快照时，返回 409 及已记录的拒绝码。待处理和已提交的快照继续重放原接收回执。
+
+## 2026-11-20 — 分析路由与握手合同校正 / OpenAPI 1.26.2
+
+- 移除已下线的 `GET /v2/analysis/state`、`/v2/analysis/history`、`/v2/analysis/workouts/{id}`。摄取状态说明改指向 `GET /v2/workouts/{id}/detail` 查看已发布的运动指标。
+- 补齐现有的 `GET /v2/analysis/vo2max-sources`、`GET /v2/analysis/athlete/diagnostics` 和 `POST /v2/model-inputs/vo2max-source-selections`，包含请求、响应及错误合同。
+- 在 `HandshakeCapabilities` 声明服务端已返回的 `workoutSourcePolicyVersion`，使握手示例通过严格校验。
+
+## 2026-11-20 — Workout 摄取重试上限 / OpenAPI 1.26.1
+
+- 每份 Workout 快照最多领取三次。瞬态失败用尽次数、末次租约过期或旧记录已超限且无租约时，快照进入 `rejected`，状态查询返回 `processing_attempts_exhausted`。原始字节及接收回执保留，同一 Workout 后续快照继续按接收顺序处理。
+
 ## 2026-11-20 — 跑步周期统计 / OpenAPI 1.26.0
 
 - 新增 `GET /v2/workouts/running-statistics`，按开始时间窗口批量返回跑步的距离、时长、已发布负荷、平均心率和个人配速五区 `pace-zones/4` 积分距离。
@@ -301,4 +315,3 @@ wire semantics remain frozen. See `docs/DAILY_HEALTH_SYNC_CONTRACT.md`.
 ## 2026-11-12 Workout Training Effect v1
 
 `GET /v2/workouts/{id}/detail` 新增可选顶层 `trainingEffect`（`rai.training_effect/1`）：有氧/无氧训练效果各 0.0–5.0、等级标签、状态与原因码，以及 EPOC 代理峰值、训练等级、无氧做功/储备/峰值、高强度秒数与段数。缺数据时 `value` 为 `null` 并带原因码，绝不以 0 冒充。仅新模型栈的 Workout 结果携带该字段，旧栈、未分析与非跑步缺省。无 migration，athlete model schema、同步协议与上传语义不变。
-

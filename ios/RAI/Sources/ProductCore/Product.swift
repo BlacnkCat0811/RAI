@@ -173,6 +173,7 @@ public actor ProductAPI {
         }
       }
       for await (key, result) in group {
+        if Task.isCancelled { break }
         results[key] = result
         if let arrived, results.count < reads.count {
           await arrived(Self.assemble(results), Set(results.keys))
@@ -271,13 +272,19 @@ public actor ProductAPI {
   private func request(
     _ method: String, _ path: String, body: Data? = nil, query: [String: String] = [:], headers: [String: String] = [:]
   ) async throws -> JSON {
+    var rateLimitWaitRemaining = WorkoutIngestDelivery.maxRetryAfter
     for attempt in 0..<4 {
       try Task.checkCancellation()
       do {
         return try await client.call(method, path, body: body, query: query, headers: headers)
       } catch let error as UploadError {
+        try Task.checkCancellation()
         if error.status == 429 && attempt < 3 {
-          try await Task.sleep(for: .seconds(max(1, error.retryAfter ?? 2)))
+          let delay = max(1, error.retryAfter ?? 2)
+          // Release the refresh if the server asks for more time than we can wait.
+          guard delay <= rateLimitWaitRemaining else { throw error }
+          rateLimitWaitRemaining -= delay
+          try await Task.sleep(for: .seconds(delay))
         } else if method == "GET", path == "/v2/analysis/athlete", attempt < 2,
           error.status == 503 || error.code == "network_" + String(URLError.timedOut.rawValue),
           (error.retryAfter ?? 0) <= 10

@@ -385,13 +385,16 @@ func steadySegment(sec []rfSecond, hrSmooth, speedSmooth []float64, a, b int, st
 			hs = append(hs, hrSmooth[i])
 		}
 	}
-	if both < 30 {
+	if both < 30 || speedSum <= 0 {
+		return RunFitnessSegment{}, false
+	}
+	speedCV, ok := cv(ss)
+	if !ok {
 		return RunFitnessSegment{}, false
 	}
 	seg := RunFitnessSegment{Kind: "steady", Start: start + int64(a)*1e6, End: start + int64(b)*1e6, Seconds: float64(b - a), RunningAt: runningAt,
-		Speed: speedSum / both, HR: hrSum / both, Coverage: both / float64(b-a), SpeedEpoch: speedEpoch, HREpoch: hrEpoch, MinSpeed: minSpeed}
+		Speed: speedSum / both, HR: hrSum / both, Coverage: both / float64(b-a), SpeedEpoch: speedEpoch, HREpoch: hrEpoch, MinSpeed: minSpeed, SpeedCV: speedCV}
 	seg.HRTrend = slope(ts, hs) * 60
-	seg.SpeedCV = cv(ss)
 	seg.FlatSpeed, seg.Grade, seg.MaxAbsGrade, seg.GradeSupport = flatSpeed(sec, a, b)
 	return seg, true
 }
@@ -418,23 +421,23 @@ func slope(x, y []float64) float64 {
 	return num / den
 }
 
-func cv(xs []float64) float64 {
+func cv(xs []float64) (float64, bool) {
 	if len(xs) < 2 {
-		return 0
+		return 0, len(xs) == 1 && xs[0] > 0
 	}
 	m := 0.0
 	for _, x := range xs {
 		m += x
 	}
 	m /= float64(len(xs))
-	if m <= 0 {
-		return math.Inf(1)
+	if m <= 0 || !finite(m) {
+		return 0, false
 	}
 	v := 0.0
 	for _, x := range xs {
 		v += (x - m) * (x - m)
 	}
-	return math.Sqrt(v/float64(len(xs)-1)) / m
+	return math.Sqrt(v/float64(len(xs)-1)) / m, true
 }
 
 // cycleSegment recognises >=3 consecutive complete fast+recovery cycles that
@@ -615,10 +618,14 @@ func longRunBlocks(sec []rfSecond, hrSmooth, speedSmooth []float64, start int64)
 				hrSum += hrSmooth[i]
 			}
 		}
-		if both == 0 {
+		if both == 0 || speedSum <= 0 {
 			continue
 		}
-		block := RunFitnessBlock{Start: start + int64(a)*1e6, End: start + int64(b)*1e6, Speed: speedSum / both, HR: hrSum / both, Coverage: both / float64(b-a), SpeedCV: cv(ss), Epoch: epoch}
+		speedCV, ok := cv(ss)
+		if !ok {
+			continue
+		}
+		block := RunFitnessBlock{Start: start + int64(a)*1e6, End: start + int64(b)*1e6, Speed: speedSum / both, HR: hrSum / both, Coverage: both / float64(b-a), SpeedCV: speedCV, Epoch: epoch}
 		block.FlatSpeed, _, block.MaxGrade, _ = flatSpeed(sec, a, b)
 		blocks = append(blocks, block)
 	}

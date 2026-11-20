@@ -521,6 +521,70 @@ func TestEnduranceRequiresTerrainAcrossComparableHalves(t *testing.T) {
 		t.Fatal("small GPS fragment certified whole long run")
 	}
 }
+
+func TestZeroSpeedTimelineKeepsMovingFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		first, last, block int64
+	}{
+		{"stationary_first_half", 600, 2100, 600},
+		{"stationary_second_half", 2100, 3600, 2400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := synthetic(3600)
+			pause := BuildPause(s)
+			epoch := s.Provenance[0].Epoch
+			stopStart, stopEnd := s.Start+tc.first*1e6, s.Start+tc.last*1e6
+			// Inject supported zero-speed spans below the raw-sample filter.
+			speed := Signal{Spans: []Span{
+				{Start: s.Start, End: stopStart, V0: 3, V1: 3, Epoch: epoch},
+				{Start: stopStart, End: stopEnd, Epoch: epoch},
+			}}
+			if stopEnd < s.End {
+				speed.Spans = append(speed.Spans, Span{Start: stopEnd, End: s.End, V0: 3, V1: 3, Epoch: epoch})
+			}
+			route := RouteSupport{Grades: []Span{{Start: s.Start, End: s.End, Epoch: epoch}}}
+			timeline := BuildAnalysisIndex(s, pause, BuildSignal(s, pause, HR), speed, route)
+			env := environment(s)
+			f := WorkoutFeatures{
+				Steady:     ExtractSteady(s, timeline, env, &s.Parameters[0], "synthetic"),
+				LongRun:    ExtractLongRun(timeline),
+				RunFitness: runFitnessFeatures(s, timeline, DistanceChoice{}, env),
+			}
+			if _, _, err := f.MarshalArtifact(); err != nil {
+				t.Error(err)
+			}
+			if len(f.Steady) != 5 {
+				t.Errorf("got %d steady segments, want 5 moving segments", len(f.Steady))
+			}
+			for _, seg := range f.Steady {
+				if seg.Window.Distance <= 0 || seg.Qualification.Status != "eligible" {
+					t.Errorf("unexpected steady segment: %+v", seg)
+				}
+			}
+			if f.LongRun.LongestContinuousDuration != 3600 || f.LongRun.First != nil || f.LongRun.Second != nil {
+				t.Errorf("stationary half should prevent comparison: %+v", f.LongRun)
+			}
+			if len(f.RunFitness.Segments) == 0 {
+				t.Error("missing moving run-fitness segments")
+			}
+			for _, seg := range f.RunFitness.Segments {
+				if seg.Speed <= 0 || !finite(seg.SpeedCV) {
+					t.Errorf("invalid run-fitness segment at %d: speed %g, CV %g", seg.Start, seg.Speed, seg.SpeedCV)
+				}
+			}
+			if len(f.RunFitness.Blocks) != 2 {
+				t.Errorf("got %d run-fitness blocks, want 2 with movement", len(f.RunFitness.Blocks))
+			}
+			for _, block := range f.RunFitness.Blocks {
+				if block.Start == s.Start+tc.block*1e6 || block.Speed <= 0 || !finite(block.SpeedCV) {
+					t.Errorf("invalid run-fitness block at %d: speed %g, CV %g", block.Start, block.Speed, block.SpeedCV)
+				}
+			}
+		})
+	}
+}
+
 func TestGradeQualificationUsesDistanceRatherThanTime(t *testing.T) {
 	s := synthetic(1800)
 	for i := range s.Quantities {

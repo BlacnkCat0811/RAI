@@ -229,7 +229,29 @@ func legacyWireChildDeleted(ctx context.Context, tx pgx.Tx, dataset, workout str
 	return false, nil
 }
 
-func assignSnapshotFactIDs(ctx context.Context, tx pgx.Tx, b *syncing.WorkoutBundle, workoutExists bool) error {
+type snapshotSampleIdentity struct {
+	key    snapshotFactKey
+	series *syncing.WorkoutBundleSeries
+}
+
+func snapshotSampleIdentities(b *syncing.WorkoutBundle, seriesHashes [][][]byte) []snapshotSampleIdentity {
+	seriesBySample := make(map[sampleKey]int, len(b.Series))
+	for i, series := range b.Series {
+		seriesBySample[sampleKey{series.SampleType, series.SampleUUID}] = i
+	}
+	identities := make([]snapshotSampleIdentity, len(b.Samples))
+	for i, sample := range b.Samples {
+		var hashes [][]byte
+		if index, found := seriesBySample[sampleKey{sample.Type, sample.UUID}]; found {
+			hashes = seriesHashes[index]
+			identities[i].series = &b.Series[index]
+		}
+		identities[i].key = snapshotSampleKey(sample, hashes)
+	}
+	return identities
+}
+
+func assignSnapshotFactIDs(ctx context.Context, tx pgx.Tx, b *syncing.WorkoutBundle, workoutExists bool, samples []snapshotSampleIdentity, routes []snapshotFactKey) error {
 	var aliases map[snapshotFactKey][]string
 	if workoutExists {
 		var err error
@@ -255,24 +277,14 @@ func assignSnapshotFactIDs(ctx context.Context, tx pgx.Tx, b *syncing.WorkoutBun
 		id[6], id[8] = id[6]&0x0f|0x80, id[8]&0x3f|0x80
 		return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16])
 	}
-	seriesBySample := make(map[sampleKey]*syncing.WorkoutBundleSeries, len(b.Series))
-	for i := range b.Series {
-		s := &b.Series[i]
-		seriesBySample[sampleKey{s.SampleType, s.SampleUUID}] = s
-	}
 	attribution := b.SourceTable
 	sampleSources := make(map[string]syncing.HealthKitSource, len(b.Samples))
 	for i := range b.Samples {
 		s := &b.Samples[i]
-		var hashes [][]byte
-		series := seriesBySample[sampleKey{s.Type, s.UUID}]
-		if series != nil {
-			hashes = snapshotSeriesHashes(series.Points)
-		}
-		id := identity(snapshotSampleKey(*s, hashes))
+		id := identity(samples[i].key)
 		sampleSources[s.Type+":"+id] = attribution.Samples[s.Type+":"+s.UUID]
 		s.UUID = id
-		if series != nil {
+		if series := samples[i].series; series != nil {
 			series.SampleUUID = id
 		}
 	}
@@ -280,7 +292,7 @@ func assignSnapshotFactIDs(ctx context.Context, tx pgx.Tx, b *syncing.WorkoutBun
 	routeSources := make(map[string]syncing.HealthKitSource, len(b.Routes))
 	for i := range b.Routes {
 		r := &b.Routes[i]
-		id := identity(snapshotRouteKey(r.Source.BundleID, snapshotRouteHashes(*r)))
+		id := identity(routes[i])
 		routeSources[id] = attribution.Routes[r.RouteID]
 		r.RouteID = id
 	}

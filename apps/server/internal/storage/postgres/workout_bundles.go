@@ -57,6 +57,26 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 	}
 	digestText := syncing.BundleDigest(raw)
 	digest, _ := hex.DecodeString(digestText)
+	canonicalWorkout, workoutHash := bundle.Workout.Canonical()
+	// Point canonicalization is independent of database state. Hash each chunk
+	// before the dataset lock and reuse the hashes for identity and manifests.
+	seriesHashes := make([][][]byte, len(bundle.Series))
+	for i, series := range bundle.Series {
+		seriesHashes[i] = snapshotSeriesHashes(series.Points)
+	}
+	routeHashes := make([][][]byte, len(bundle.Routes))
+	for i, route := range bundle.Routes {
+		routeHashes[i] = snapshotRouteHashes(route)
+	}
+	var sampleIdentities []snapshotSampleIdentity
+	var routeKeys []snapshotFactKey
+	if bundle.ProtocolVersion == 6 {
+		sampleIdentities = snapshotSampleIdentities(&bundle, seriesHashes)
+		routeKeys = make([]snapshotFactKey, len(bundle.Routes))
+		for i, route := range bundle.Routes {
+			routeKeys[i] = snapshotRouteKey(route.Source.BundleID, routeHashes[i])
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	transactionDone := syncing.PhaseTimer(ctx, "import_transaction")
@@ -66,7 +86,7 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	// Three transaction-scoped settings, none of which changes a global default:
+	// Transaction-scoped settings leave the pool defaults untouched:
 	//
 	// statement_timeout: the connection default is 2s, which bounds one small
 	// request statement. A single batch statement here carries up to a thousand
@@ -74,6 +94,8 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 	// the 45s transaction budget.
 	//
 	// transaction_timeout: the outer bound for the whole import.
+	// idle_in_transaction_session_timeout: match the outer bound so local
+	// encoding and identity checks between statements can use that budget.
 	//
 	// plan_cache_mode: a pooled connection reuses one prepared statement, and
 	// PostgreSQL switches to a generic plan after a few executions. For the
@@ -83,7 +105,10 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 	// (measured). Every import on a warm pool would pay that on replay, so the
 	// transaction asks for custom plans explicitly. Planning costs ~1.5ms per
 	// statement here.
-	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout='30s'; SET LOCAL transaction_timeout='45s'; SET LOCAL plan_cache_mode='force_custom_plan'`); err != nil {
+	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout='30s';
+		SET LOCAL transaction_timeout='45s';
+		SET LOCAL idle_in_transaction_session_timeout='45s';
+		SET LOCAL plan_cache_mode='force_custom_plan'`); err != nil {
 		return nil, err
 	}
 	// Lock wait and fencing are their own phase so a slow commit path can be
@@ -117,7 +142,6 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 		return nil, syncing.Fail(409, "deletion_only_requires_workout_barrier")
 	}
 
-	canonicalWorkout, workoutHash := bundle.Workout.Canonical()
 	var oldWorkoutHash, oldWorkoutPayload []byte
 	err = tx.QueryRow(ctx, `SELECT content_sha256,payload FROM workouts WHERE dataset_id=$1 AND workout_uuid=$2`,
 		p.DatasetID, bundle.WorkoutID).Scan(&oldWorkoutHash, &oldWorkoutPayload)
@@ -134,7 +158,7 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 	}
 
 	if bundle.ProtocolVersion == 6 {
-		if err := assignSnapshotFactIDs(ctx, tx, &bundle, workoutExists); err != nil {
+		if err := assignSnapshotFactIDs(ctx, tx, &bundle, workoutExists, sampleIdentities, routeKeys); err != nil {
 			return nil, err
 		}
 	}
@@ -176,12 +200,12 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 		}
 	}
 
-	seriesWrite, err := seriesIdentity(ctx, tx, p.DatasetID, bundle.Series)
+	seriesWrite, err := seriesIdentity(ctx, tx, p.DatasetID, bundle.Series, seriesHashes)
 	if err != nil {
 		return nil, err
 	}
 	seriesChanged := anyTrue(seriesWrite)
-	routeWrite, err := routeIdentity(ctx, tx, p.DatasetID, bundle.WorkoutID, bundle.Routes)
+	routeWrite, err := routeIdentity(ctx, tx, p.DatasetID, bundle.WorkoutID, bundle.Routes, routeHashes)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +286,7 @@ func (s *Store) importWorkoutBundle(ctx context.Context, p syncing.Principal, bu
 		if !seriesWrite[index] {
 			continue
 		}
-		if err = insertBundleSeries(ctx, tx, p.DatasetID, bundle, series, nextRev); err != nil {
+		if err = insertBundleSeries(ctx, tx, p.DatasetID, bundle, series, seriesHashes[index], nextRev); err != nil {
 			return nil, err
 		}
 		seriesInserted++
@@ -390,7 +414,7 @@ func bundleSeriesChunks(points []syncing.SeriesPoint) [][]syncing.SeriesPoint {
 // insertBundleSeries writes one series whose identity was already resolved by
 // seriesIdentity in the same transaction. The identity pass is not repeated
 // here: that would restore one query set per series.
-func insertBundleSeries(ctx context.Context, tx pgx.Tx, dataset string, bundle syncing.WorkoutBundle, series syncing.WorkoutBundleSeries, rev int64) error {
+func insertBundleSeries(ctx context.Context, tx pgx.Tx, dataset string, bundle syncing.WorkoutBundle, series syncing.WorkoutBundleSeries, hashes [][]byte, rev int64) error {
 	var parentStartTime, parentEndTime time.Time
 	if err := tx.QueryRow(ctx, `SELECT event_start,event_end
 		FROM health_samples WHERE dataset_id=$1 AND sample_type=$2 AND sample_uuid=$3`,
@@ -400,8 +424,7 @@ func insertBundleSeries(ctx context.Context, tx pgx.Tx, dataset string, bundle s
 	parentStart, parentEnd := parentStartTime.UnixMicro(), parentEndTime.UnixMicro()
 	chunks := bundleSeriesChunks(series.Points)
 	manifest := syncing.EmptySeriesManifest()
-	for _, chunk := range chunks {
-		_, digest := syncing.SeriesPointsCanonical(chunk)
+	for _, digest := range hashes {
 		manifest = syncing.AdvanceSeriesManifest(manifest, digest)
 	}
 	seriesID := syncing.NewID()

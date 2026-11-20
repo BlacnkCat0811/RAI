@@ -80,7 +80,12 @@ actor SyncCoordinator {
             #if DEBUG
             let queryMs = Date().timeIntervalSince(queryStarted) * 1000, normalizationStarted = Date()
             #endif
-            let facts = try page.samples.map { try DailyHealthNormalizer.fact($0, version: version) }
+            let normalized = try page.samples.compactMap { sample -> (HKSample, JSON)? in
+                do { return (sample, try DailyHealthNormalizer.fact(sample, version: version)) }
+                catch SyncFailure.invalid { return nil }
+            }
+            let facts = normalized.map { $0.1 }
+            try Task.checkCancellation()
             #if DEBUG
             let normalizationMs = Date().timeIntervalSince(normalizationStarted) * 1000
             #endif
@@ -102,14 +107,15 @@ actor SyncCoordinator {
                         if let category = fact["category"].integer, (0..<6).contains(category) { categories[names[Int(category)], default: 0] += 1 }
                     }
                     try? await DailyDeviceDiagnostics.shared.event("query_staged", fields: ["type": .string(key),
-                        "additions": .int(Int64(page.samples.count)), "deletions": .int(Int64(page.deleted.count)), "hasMore": .bool(page.isFull),
+                        "additions": .int(Int64(facts.count)), "skipped": .int(Int64(page.samples.count - facts.count)),
+                        "deletions": .int(Int64(page.deleted.count)), "hasMore": .bool(page.isFull),
                         "usedCommittedAnchor": .bool(flow.anchor != nil), "candidateAnchorProduced": .bool(!page.anchor.isEmpty),
                         "queryMs": .number(queryMs), "normalizationMs": .number(normalizationMs),
                         "sourceClasses": .object(sources.mapValues { .int(Int64($0)) }), "categories": .object(categories.mapValues { .int(Int64($0)) }),
                         "sourceRevisionCount": .int(Int64(facts.filter { $0["source"]["version"] != .null }.count)),
                         "deviceContextCount": .int(Int64(facts.filter { $0["source"]["device"] != .null }.count)),
-                        "identityPreserved": .bool(zip(page.samples, facts).allSatisfy { $0.uuid.uuidString.lowercased() == $1["uuid"].text }),
-                        "intervalsPreserved": .bool(zip(page.samples, facts).allSatisfy { Normalizer.us($0.startDate) == $1["startUs"].integer && Normalizer.us($0.endDate) == $1["endUs"].integer })])
+                        "identityPreserved": .bool(normalized.allSatisfy { sample, fact in sample.uuid.uuidString.lowercased() == fact["uuid"].text }),
+                        "intervalsPreserved": .bool(normalized.allSatisfy { sample, fact in Normalizer.us(sample.startDate) == fact["startUs"].integer && Normalizer.us(sample.endDate) == fact["endUs"].integer })])
                     try? await DailyDeviceDiagnostics.shared.snapshot("page_staged", store: store)
                 }
                 #endif

@@ -100,8 +100,15 @@ private final class AthleteRetryProtocol: URLProtocol, @unchecked Sendable {
     #expect(athleteRequests == 1)
   }
 
-  @Test func cancellationStopsBackoff() async throws {
-    let client = api([.init(status: 503)])
+  @Test func longRateLimitReturnsFailureToRefreshWithoutRetrying() async {
+    let loaded = await api([.init(status: 429, body: Data(#"{"code":"device_rate_exceeded"}"#.utf8), retryAfter: "300")]).load()
+    #expect(loaded.failures["athlete"] == "device_rate_exceeded")
+    #expect(ProductLoadFailures.needsRetry(loaded.failures))
+    #expect(athleteRequests == 1)
+  }
+
+  @Test(arguments: [429, 503]) func cancellationStopsBackoff(status: Int) async throws {
+    let client = api([.init(status: status, retryAfter: status == 429 ? "30" : nil)])
     let task = Task { try await client.athleteSnapshot() }
     for _ in 0..<100 {
       if athleteRequests > 0 { break }

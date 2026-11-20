@@ -606,10 +606,12 @@ extension NormalizerTests {
         let restored = try XCTUnwrap(NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: raw))
         XCTAssertEqual(anchor, restored)
         XCTAssertThrowsError(try Normalizer.quantity(HKQuantity(unit: .meter(), doubleValue: 1), type: DailyHealth.hrv))
-        let unsupported = HKQuantitySample(type: HKQuantityType(.heartRateVariabilitySDNN), quantity: HKQuantity(unit: .second(), doubleValue: 0.04), start: date, end: date, metadata: ["future_metadata": "preserve_by_not_advancing"])
-        XCTAssertThrowsError(try DailyHealthNormalizer.fact(unsupported))
+        let unsupported = HKQuantitySample(type: HKQuantityType(.heartRateVariabilitySDNN), quantity: HKQuantity(unit: .second(), doubleValue: 0.04), start: date, end: date, metadata: ["future_metadata": "synthetic", HKMetadataKeyWasUserEntered: true])
+        let legacyFact = try DailyHealthNormalizer.fact(unsupported)
+        XCTAssertEqual(legacyFact["metadata"]["future_metadata"], .null)
+        XCTAssertEqual(legacyFact["metadata"][HKMetadataKeyWasUserEntered], .bool(true))
         XCTAssertEqual(try DailyHealthNormalizer.fact(unsupported, version: 2)["metadata"]["future_metadata"],
-                       .string("preserve_by_not_advancing"))
+                       .string("synthetic"))
         XCTAssertEqual(try DailyHealthNormalizer.fact(precise, version: 2)["metadata"][HKMetadataKeySyncVersion], .int(largeVersion))
     }
     func testDailyHealthSideSyntheticHistoryCost() throws {
@@ -640,7 +642,13 @@ private actor SyntheticDailyHealth: HealthKitReading {
         let samples: [HKSample]
         if anchor != nil { samples = [] }
         else if type.identifier == DailyHealth.sleep { samples = [HKCategorySample(type: HKCategoryType(.sleepAnalysis), value: 3, start: date, end: date.addingTimeInterval(3600))] }
-        else { let quantityType = type as! HKQuantityType; let unit: HKUnit = type.identifier == DailyHealth.hrv ? .secondUnit(with: .milli) : .count().unitDivided(by: .minute()); samples = [HKQuantitySample(type: quantityType, quantity: HKQuantity(unit: unit, doubleValue: 42), start: date, end: date)] }
+        else {
+            let unit: HKUnit = type.identifier == DailyHealth.hrv ? .secondUnit(with: .milli) : .count().unitDivided(by: .minute())
+            let unsupported = HKQuantitySample(type: HKQuantityType(.stepCount), quantity: HKQuantity(unit: .count(), doubleValue: 1), start: date, end: date)
+            let valid = HKQuantitySample(type: type as! HKQuantityType, quantity: HKQuantity(unit: unit, doubleValue: 42), start: date, end: date,
+                metadata: ["future_metadata": "synthetic", HKMetadataKeyWasUserEntered: false])
+            samples = [unsupported, valid]
+        }
         let next = HKQueryAnchor(fromValue: anchors[type.identifier]!.count)
         return HealthPage(samples: samples, deleted: [], anchor: try NSKeyedArchiver.archivedData(withRootObject: next, requiringSecureCoding: true), limit: limit)
     }
@@ -662,6 +670,10 @@ extension NormalizerTests {
             let pending = try XCTUnwrap(flow.pending)
             let raw = try Data(contentsOf: await store.fileURL(pending.file)), body = try JSON.decode(raw)
             XCTAssertEqual(body["facts"].list.count, 1)
+            if type != DailyHealth.sleep {
+                XCTAssertEqual(body["facts"].list.first?["metadata"][HKMetadataKeyWasUserEntered], .bool(false))
+                XCTAssertEqual(body["facts"].list.first?["metadata"]["future_metadata"], JSON.null)
+            }
             var receipt: [String: JSON] = ["version": .int(1), "requestSHA256": .string(Wire.hash(raw)), "ingestStatus": .string("committed"), "commitRevision": .int(1)]
             receipt["analysisStatus"] = .string("awaiting_model_implementation"); receipt["deleteStatus"] = .string("none")
             receipt["counts"] = .object(Dictionary(uniqueKeysWithValues: ["inserted", "unchanged", "deleted", "tombstoned", "suppressed"].map { ($0, JSON.int(0)) }))

@@ -209,7 +209,7 @@ type storedSeries struct {
 // returns, per bundle position, whether that series still needs to be written.
 // Row-level identity and chunk hashes keep their original conflict code, and
 // chunk hashes are compared in chunk_index order exactly as before.
-func seriesIdentity(ctx context.Context, tx pgx.Tx, dataset string, series []syncing.WorkoutBundleSeries) ([]bool, error) {
+func seriesIdentity(ctx context.Context, tx pgx.Tx, dataset string, series []syncing.WorkoutBundleSeries, incomingHashes [][][]byte) ([]bool, error) {
 	write := make([]bool, len(series))
 	if len(series) == 0 {
 		return write, nil
@@ -272,16 +272,15 @@ func seriesIdentity(ctx context.Context, tx pgx.Tx, dataset string, series []syn
 			write[index] = true
 			continue
 		}
-		if state.state != "sealed" || state.totalPoints != int64(len(item.Points)) || state.chunkCount != bundleSeriesChunkCount(item.Points) {
+		chunks := incomingHashes[index]
+		if state.state != "sealed" || state.totalPoints != int64(len(item.Points)) || state.chunkCount != len(chunks) {
 			return nil, syncing.Fail(409, "series_identity_conflict")
 		}
-		chunks := bundleSeriesChunks(item.Points)
 		digests := hashes[state.seriesID]
 		if len(digests) != len(chunks) {
 			return nil, syncing.Fail(409, "series_identity_conflict")
 		}
-		for position, chunk := range chunks {
-			_, digest := syncing.SeriesPointsCanonical(chunk)
+		for position, digest := range chunks {
 			if !bytes.Equal(digests[position], digest) {
 				return nil, syncing.Fail(409, "series_identity_conflict")
 			}
@@ -311,7 +310,7 @@ type storedRoute struct {
 // routeIdentity resolves every bundle route in bounded set queries and returns,
 // per bundle position, whether that route still needs to be written. The
 // deletion barrier is checked before identity, in bundle order, as before.
-func routeIdentity(ctx context.Context, tx pgx.Tx, dataset, workoutID string, routes []syncing.WorkoutBundleRoute) ([]bool, error) {
+func routeIdentity(ctx context.Context, tx pgx.Tx, dataset, workoutID string, routes []syncing.WorkoutBundleRoute, incomingHashes [][][]byte) ([]bool, error) {
 	write := make([]bool, len(routes))
 	if len(routes) == 0 {
 		return write, nil
@@ -398,13 +397,12 @@ func routeIdentity(ctx context.Context, tx pgx.Tx, dataset, workoutID string, ro
 			state.totalPoints != int64(len(route.Points)) {
 			return nil, syncing.Fail(409, "route_identity_conflict")
 		}
-		chunks := bundleRouteChunks(route)
+		chunks := incomingHashes[index]
 		digests := hashes[route.RouteID]
 		if len(digests) != len(chunks) {
 			return nil, syncing.Fail(409, "route_identity_conflict")
 		}
-		for position, chunk := range chunks {
-			_, digest := syncing.RoutePointsCanonical(chunk)
+		for position, digest := range chunks {
 			if !bytes.Equal(digests[position], digest) {
 				return nil, syncing.Fail(409, "route_identity_conflict")
 			}

@@ -4,9 +4,12 @@ import SwiftUI
 
 struct StatisticsView: View {
   @Bindable var model: ProductModel
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @State private var period: RunningStatisticsPeriod = .week
   @State private var selectedDate = Date()
   @State private var metric: StatisticsMetric = .distance
+
+  private var controlFill: Color { RAIColors.surface.opacity(reduceTransparency ? 1 : 0.76) }
 
   private var window: RunningStatisticsWindow {
     RunningStatisticsWindow(period: period, containing: selectedDate, timezone: model.statisticsTimezone)
@@ -19,13 +22,13 @@ struct StatisticsView: View {
       VStack(alignment: .leading, spacing: 16) {
         Picker("统计周期", selection: $period) {
           ForEach(RunningStatisticsPeriod.allCases) { Text($0.title).tag($0) }
-        }.pickerStyle(.segmented).accessibilityIdentifier("statistics.period")
+        }.pickerStyle(.segmented).background(controlFill, in: Capsule()).accessibilityIdentifier("statistics.period")
 
         periodNavigation(window)
 
         Picker("统计指标", selection: $metric) {
           ForEach(StatisticsMetric.allCases) { Text($0.title).tag($0) }
-        }.pickerStyle(.segmented).accessibilityIdentifier("statistics.metric")
+        }.pickerStyle(.segmented).background(controlFill, in: Capsule()).accessibilityIdentifier("statistics.metric")
 
         if let current = model.statistics, current.window == window {
           if model.statisticsLoading {
@@ -51,7 +54,7 @@ struct StatisticsView: View {
           RAIRowLabel(title: "运动模型", icon: "waveform.path.ecg", detail: "准备度、跑力、训练负荷")
         }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("statistics.analysis")
       }.padding(.horizontal, RAISpacing.pageHorizontal).padding(.vertical, RAISpacing.pageVertical)
-    }.navigationTitle("统计").raiScreen().accessibilityIdentifier("screen.statistics")
+    }.navigationTitle("统计").raiScreen(.statistics).accessibilityIdentifier("screen.statistics")
       .task(id: requestID) { await model.loadStatistics(window) }
       .refreshable { await model.loadStatistics(window, force: true) }
   }
@@ -65,7 +68,11 @@ struct StatisticsView: View {
         }
         Text(StatisticsDates(window: window).periodTitle)
           .font(.subheadline.weight(.semibold)).monospacedDigit()
-          .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+          .multilineTextAlignment(.center)
+          .background {
+            Capsule().fill(controlFill).padding(.horizontal, -10).padding(.vertical, -5)
+          }
+          .frame(maxWidth: .infinity)
           .accessibilityIdentifier("statistics.range")
         periodButton("chevron.right", label: "下一\(period.title)", identifier: "statistics.next") {
           selectedDate = window.shifted(1).start
@@ -242,7 +249,7 @@ private struct StatisticsBarChart: View {
           if bucket.date <= now {
             if let amount = metric.amount(bucket) {
               BarMark(x: .value("周期", Double(index)), y: .value(metric.title, amount))
-                .foregroundStyle(RAIChartStyle.barGradient)
+                .foregroundStyle(RAIChartStyle.accentBarGradient)
                 .cornerRadius(3)
                 .accessibilityLabel(dates.accessibleLabel(bucket.date))
                 .accessibilityValue(accessibilityValue(bucket))
@@ -280,7 +287,7 @@ private struct StatisticsBarChart: View {
               let amount = metric.amount(bucket)
               if bucket.date <= now, let amount {
                 RoundedRectangle(cornerRadius: 3)
-                  .fill(RAIChartStyle.barGradient)
+                  .fill(RAIChartStyle.accentBarGradient)
                   .frame(maxWidth: 22)
                   .frame(height: 136 * amount / maxValue)
               } else if bucket.date <= now {

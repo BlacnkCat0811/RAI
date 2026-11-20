@@ -148,7 +148,7 @@ func extractWindows(t AnalysisTimeline, check DistanceChoice, env Environment, e
 					continue
 				}
 				distance := p.speed[b] - p.speed[a]
-				good := len(base) == 0 && (p.gradeMeters[b]-p.gradeMeters[a])/distance >= .9 && (p.flatMeters[b]-p.flatMeters[a])/distance >= .9
+				good := len(base) == 0 && distance > 0 && (p.gradeMeters[b]-p.gradeMeters[a])/distance >= .9 && (p.flatMeters[b]-p.flatMeters[a])/distance >= .9
 				bestGood := best != nil && best.Qualification.Status != "ineligible"
 				if best != nil && !(good && !bestGood || good == bestGood && distance > best.Distance) {
 					continue
@@ -201,6 +201,9 @@ func extractSteady(s RawWorkoutSnapshot, t AnalysisTimeline, env Environment, pa
 			continue
 		}
 		w := rangeWindow(t, p, a, 300, evidence)
+		if w.Distance <= 0 {
+			continue
+		}
 		seg := SteadySegment{Window: w, Environment: env}
 		mean := w.MeanSpeed
 		seg.SpeedCV = math.Sqrt(math.Max(0, (p.speed2[b]-p.speed2[a])/300-mean*mean)) / mean
@@ -266,7 +269,7 @@ func extractSteady(s RawWorkoutSnapshot, t AnalysisTimeline, env Environment, pa
 			h2 := (p.hr[b] - p.hr[mid]) / 150
 			v1 := (p.speed[mid] - p.speed[a]) / 150
 			v2 := (p.speed[b] - p.speed[mid]) / 150
-			if h1 > 0 && h2 > 0 && math.Abs((v2/h2)/(v1/h1)-1) > 0.05 {
+			if h1 > 0 && h2 > 0 && (v1 <= 0 || v2 <= 0 || math.Abs((v2/h2)/(v1/h1)-1) > 0.05) {
 				hard = append(hard, SteadySupportLow)
 			}
 		}
@@ -298,12 +301,15 @@ func extractLongRun(t AnalysisTimeline, p prefix) LongRun {
 	}
 	a := bestStart + 600
 	mid := a + (bestEnd-a)/2
+	if p.speed[mid] <= p.speed[a] || p.speed[bestEnd] <= p.speed[mid] {
+		return out
+	}
 	half := func(a, b int) *Half {
 		d := float64(b - a)
 		h := &Half{Start: t.Start + int64(a)*1e6, End: t.Start + int64(b)*1e6}
-		mean := (p.speed[b] - p.speed[a]) / d
-		h.Speed = ptr(mean)
 		distance := p.speed[b] - p.speed[a]
+		mean := distance / d
+		h.Speed = ptr(mean)
 		h.GradeCoverage = (p.gradeMeters[b] - p.gradeMeters[a]) / distance
 		h.FlatDistanceFraction = (p.flatMeters[b] - p.flatMeters[a]) / distance
 		h.SourceEpoch = t.Cells[a].epoch

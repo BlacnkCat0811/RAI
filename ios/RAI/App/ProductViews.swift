@@ -121,7 +121,7 @@ struct HomeView: View {
           RAINotice(text: error).accessibilityIdentifier("product.error")
         }
       }.padding(.horizontal, RAISpacing.pageHorizontal).padding(.top, 8).padding(.bottom, 22)
-    }.raiScreen().refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
+    }.raiScreen(.home).refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
       .toolbar(.hidden, for: .navigationBar)
       .task(id: model.data.athlete?.assignment.version) { await model.loadTrainingLoadHistory() }
       // The bar is hidden, so keep scrolled cards cleanly tucked under the translucent status bar.
@@ -345,7 +345,7 @@ struct ActivitiesView: View {
           Button("加载更多") { Task { await model.loadMore() } }.buttonStyle(RAISecondaryButtonStyle())
         }
       }.padding(RAISpacing.pageHorizontal)
-    }.navigationTitle("运动").raiScreen().refreshable { await model.refresh() }
+    }.navigationTitle("运动").raiScreen(.activities).refreshable { await model.refresh() }
       .accessibilityIdentifier("screen.activities")
   }
 }
@@ -854,7 +854,7 @@ struct ProfileView: View {
       }.raiFormRow()
       if let error = model.error { Section { RAINotice(text: error) }.raiFormRow() }
     }.scrollContentBackground(.hidden).listRowSeparatorTint(RAIColors.divider)
-      .navigationTitle("我的").raiScreen().tint(RAIColors.graphite).accessibilityIdentifier("screen.profile")
+      .navigationTitle("我的").raiScreen(.profile).tint(RAIColors.graphite).accessibilityIdentifier("screen.profile")
       .sheet(item: $modelInput) { ModelInputSheet(model: model, kind: $0).raiSheet() }
       .task(id: model.statisticsRevision) {
         let (response, supported) = await model.loadHRSettingsV3()

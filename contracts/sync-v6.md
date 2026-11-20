@@ -45,23 +45,25 @@ v6 只有一个接收入口：
 - wire body 上限 32 MiB + 64 KiB；decoded JSON 上限 32 MiB；gzip 文件上限 8 MiB；
   解压比上限 100:1 + 64 KiB 启动余量；
 - UTF-8、重复对象键、深度 > 128 拒绝；未知顶层字段忽略并保留在原始载荷中；
-- 同一 Workout UUID 的相同字节重放该快照的 `acceptedAt`，不增加提交代次或任务。
+- 同一 Workout UUID 的相同字节重放其 `acceptedAt`。若对应快照已被拒绝，返回
+  409 及已记录的拒绝码。重放不增加提交代次或任务。
 - POST 只将带有效 `acceptedAt` 的 `accepted` 回执视为成功。已有 Workout、没有接收行
   时返回 409 `workout_ingest_missing_receipt`；GET 的旧 `already_imported` 状态不代表
   本次原始字节已可靠接收。
 
 GET 的 `commitRevision`、`analysisStatus` 与 `analysisJobIDs` 是接收提交那一刻的快照：
-`analysisStatus=queued` 只表示提交时已入队分析任务，Worker 完成后该字段不会改变。需要
-实时进度或结果时读取 `/v2/jobs/{id}` 与 `/v2/analysis/workouts/{id}`；不要把快照当作
-当前分析状态，也不要为等待分析而轮询该状态端点（上传流程本来就不轮询）。
+`analysisStatus=queued` 只表示提交时已入队分析任务，Worker 完成后该字段不会改变。
+有任务 ID 时可通过 `/v2/jobs/{id}` 查看实时进度，通过 `/v2/workouts/{id}/detail` 查看已发布的运动指标。
+上传流程无需轮询摄取状态来等待分析。
 
 上传与重传规则（个人使用场景）：
 
-- 字节完全相同的重复提交重放原回执，不产生新事实或新分析任务。
+- 每个 dataset 最多等待处理 200 份快照，待处理原文合计最多 512 MiB。
 - 同一 UUID 的新快照可以在上一次仍为 `accepted` 时上传。Worker 按接收顺序处理，
   在事实事务中写入新观测与最终回执。新快照被拒绝时，早先的原文、回执和事实保留。
-- Worker 遇到数据库抖动、超时等暂时性错误时按指数退避（上限 10 分钟）无限重试，不再
-  因次数用尽而永久拒绝；只有解析/语义错误立即 `rejected`。
+- Worker 遇到数据库抖动、超时等暂时性错误时按 5 秒、10 秒退避重试，每份快照最多领取三次。
+  第三次仍失败，或第三次领取的租约到期且快照仍为 `accepted`，状态变为 `rejected`，
+  错误码为 `processing_attempts_exhausted`。解析或语义错误立即 `rejected`。
 - 客户端在跑完约 1 分钟后自动上传新记录，在上传后约 30 分钟内再补传一次（幂等）；失败的
   单条请求按 1 s / 3 s / 8 s（尊重 `Retry-After`）最多重试三次。客户端用
   `POST /v2/sync/workout-ingests/status` 一次校准最多 200 条记录的服务端状态。
@@ -74,7 +76,7 @@ v6 字节仍遵循“原始载荷落库、服务端只解释已知字段、未�
 接收通道。`workoutUUIDIngestAccepting=false` 时新上传暂停（`workout_uuid_ingest_paused`），
 已接收 UUID 的状态读取与重放不受影响。
 
-原始 JSON 字节保存在 `workout_ingests.raw_json`，其 digest 始终来自原文。
+已接收的原始 JSON 字节长期保存在 `workout_ingests.raw_json`，其 digest 始终来自原文。
 `workout_imports.payload` 对新 v6 记录只保存服务端内部来源/事实身份投影，
 不把原文强转 JSONB；未知扩展、超出后续数值解释范围的数值和 JSONB 不支持的
 字符串转义仍完整保留在原文，不阻断其他已知事实。该内部投影不是上传线格式。

@@ -26,9 +26,11 @@ type fakeIngestStore struct {
 	status      syncing.WorkoutIngestStatus
 	statusErr   error
 	statusCalls int
+	authCalls   int
 }
 
 func (s *fakeIngestStore) Authenticate(context.Context, string) (syncing.Principal, error) {
+	s.authCalls++
 	return s.principal, nil
 }
 
@@ -248,6 +250,16 @@ func TestRetiredWorkoutBundleEntryIsGone(t *testing.T) {
 	}
 	if store.acceptCalls != 0 {
 		t.Fatalf("retired entry reached storage: %d", store.acceptCalls)
+	}
+	if store.authCalls != 0 {
+		t.Fatalf("unknown paths queried authentication: %d", store.authCalls)
+	}
+
+	store.principal.DatasetRetired = true
+	w := httptest.NewRecorder()
+	ingestHandler(store).ServeHTTP(w, authorized("POST", "/v2/sync/workout-ingests/"+workoutID, body, media))
+	if w.Code != 409 || errorCode(t, w) != "dataset_retired" {
+		t.Fatalf("known write path lost lifecycle fencing: %d %s", w.Code, w.Body.String())
 	}
 }
 

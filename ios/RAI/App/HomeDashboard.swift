@@ -9,8 +9,8 @@ import SyncCore
 
 // MARK: - gauges
 
-/// Segmented arc gauge: a dim track per band, the filled portion in monochrome
-/// graphite tones and a marker at the value. `sweep` 270 is a ring, 180 a half dial.
+/// Segmented arc gauge: a dim track per band, the filled portion in the
+/// sky-to-lavender accent bands and a marker at the value. `sweep` 270 is a ring, 180 a half dial.
 struct ArcGauge<Center: View>: View {
   let progress: Double?
   var bands: [(Double, Color)] = RAIChartStyle.scoreBands
@@ -251,7 +251,7 @@ struct HomeMetricGrid: View {
   private func componentRow(_ name: String, _ state: RecoveryComponentState) -> some View {
     let (barColor, textColor, text, bold): (Color, Color, String, Bool) = {
       switch state.relativeToBaseline.rawValue {
-      case "no_adverse_deviation": return (RAIColors.graphiteMid.opacity(0.45), RAIColors.graphite, "正常", false)
+      case "no_adverse_deviation": return (RAIChartStyle.accentBlue.opacity(0.7), RAIColors.graphite, "正常", false)
       case "unknown", "": return (RAIColors.trackStrong, RAIColors.tertiary, state.availability.rawValue.hasPrefix("missing") ? "缺失" : "未知", false)
       default: return (RAIColors.primary, RAIColors.primary, "偏离", true)
       }
@@ -302,13 +302,13 @@ struct HoursRangeBar: View {
       ZStack(alignment: .leading) {
         Capsule().fill(RAIChartStyle.track).frame(height: 8)
         if overflow {
-          Capsule().fill(RAIColors.graphite.opacity(0.32)).frame(height: 8)
+          Capsule().fill(RAIChartStyle.accentLavender.opacity(0.45)).frame(height: 8)
         } else if let range {
-          Capsule().fill(RAIColors.graphite.opacity(0.24))
+          Capsule().fill(RAIChartStyle.accentBlue.opacity(0.35))
             .frame(width: max(8, x(range.high) - x(range.low)), height: 8).offset(x: x(range.low))
         }
         if let remaining, !overflow {
-          Capsule().fill(RAIColors.primary).frame(width: 4, height: 18).offset(x: max(0, x(remaining) - 2))
+          Capsule().fill(RAIChartStyle.accentDeep).frame(width: 4, height: 18).offset(x: max(0, x(remaining) - 2))
         }
       }.frame(maxHeight: .infinity)
     }
@@ -369,22 +369,22 @@ struct HomeLoadCard: View {
       HStack(spacing: 12) {
         Text("近 30 天").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
         Spacer()
-        legend("长期", RAIChartStyle.seriesPrimary, dashed: false)
-        legend("短期", RAIChartStyle.seriesSecondary, dashed: true)
+        legend("长期", RAIChartStyle.accentBlue, dashed: false)
+        legend("短期", RAIChartStyle.accentLavender, dashed: true)
       }
       Chart(points) { point in
         if let v = point.fitness {
           AreaMark(x: .value("日期", point.day), y: .value("长期", v))
-            .foregroundStyle(RAIChartStyle.areaGradient)
+            .foregroundStyle(RAIChartStyle.accentAreaGradient)
             .interpolationMethod(.catmullRom)
           LineMark(x: .value("日期", point.day), y: .value("长期", v), series: .value("系列", "长期"))
-            .foregroundStyle(RAIChartStyle.seriesPrimary)
+            .foregroundStyle(RAIChartStyle.accentBlue)
             .lineStyle(StrokeStyle(lineWidth: 2))
             .interpolationMethod(.catmullRom)
         }
         if let v = point.fatigue {
           LineMark(x: .value("日期", point.day), y: .value("短期", v), series: .value("系列", "短期"))
-            .foregroundStyle(RAIChartStyle.seriesSecondary).lineStyle(StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
+            .foregroundStyle(RAIChartStyle.accentLavender).lineStyle(StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
             .interpolationMethod(.catmullRom)
         }
       }.chartXAxis(.hidden).chartYAxis(.hidden).frame(height: 70)
@@ -419,10 +419,10 @@ struct LoadRatioBar: View {
   let ratio: Double
   static let lower = 0.4, upper = 1.8
   static let zones: [(Double, Color, String)] = [
-    (0.8, RAIColors.primary.opacity(0.12), "偏低"),
-    (1.3, RAIColors.primary.opacity(0.30), "适宜"),
-    (1.5, RAIColors.primary.opacity(0.18), "偏高"),
-    (upper, RAIColors.primary.opacity(0.42), "过高"),
+    (0.8, RAIChartStyle.accentSky.opacity(0.45), "偏低"),
+    (1.3, RAIChartStyle.accentBlue.opacity(0.75), "适宜"),
+    (1.5, RAIChartStyle.accentLavender.opacity(0.6), "偏高"),
+    (upper, RAIChartStyle.intensityPeak.opacity(0.75), "过高"),
   ]
   static func zone(_ ratio: Double) -> (color: Color, label: String) {
     let z = zones.first { ratio < $0.0 } ?? zones[zones.count - 1]
@@ -515,17 +515,58 @@ struct HomeWeekBars: View {
       ForEach(Array(days.enumerated()), id: \.offset) { _, day in
         let v = day.number(key) ?? 0
         VStack(spacing: 4) {
-          ZStack(alignment: .bottom) {
-            Capsule().fill(RAIChartStyle.track)
-            if v > 0 {
-              Capsule().fill(RAIChartStyle.barGradient).frame(height: appeared ? max(6, height * v / top) : 6)
-            }
-          }.frame(width: 8, height: height)
+          HomeLoadBar(fillHeight: v > 0 ? (appeared ? max(6, height * v / top) : 6) : 0)
+            .frame(width: 8, height: height)
           Text(HomeDates.weekday(day.string("date"))).font(.caption2).foregroundStyle(RAIColors.secondary)
         }.frame(maxWidth: .infinity)
       }
     }.onAppear { if !appeared { withAnimation(reduced ? nil : .easeOut(duration: 0.5)) { appeared = true } } }
   }
+}
+
+private struct HomeLoadBar: View {
+  let fillHeight: CGFloat
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+  var body: some View {
+    let shape = Capsule()
+    ZStack(alignment: .bottom) {
+      shape.fill(RAIChartStyle.track)
+        .overlay {
+          shape.strokeBorder(
+            LinearGradient(colors: [RAIColors.divider, .white.opacity(0.55)], startPoint: .top, endPoint: .bottom),
+            lineWidth: 0.5
+          )
+        }
+      if fillHeight > 0 {
+        shape.fill(reduceTransparency ? RAIChartStyle.accentBarGradient : Self.translucentFill)
+          .overlay {
+            shape.fill(Self.reflection)
+          }
+          .overlay {
+            shape.strokeBorder(Self.rim, lineWidth: 0.75)
+          }
+          .frame(height: fillHeight)
+      }
+    }
+  }
+
+  private static let translucentFill = LinearGradient(stops: [
+    .init(color: RAIChartStyle.accentBlue, location: 0),
+    .init(color: RAIChartStyle.accentBlue.opacity(0.78), location: 0.32),
+    .init(color: RAIChartStyle.accentLavender.opacity(0.46), location: 1),
+  ], startPoint: .top, endPoint: .bottom)
+
+  private static let reflection = RadialGradient(
+    colors: [.white.opacity(0.64), RAIChartStyle.accentSky.opacity(0.2), .clear],
+    center: UnitPoint(x: 0.22, y: 0.08), startRadius: 0, endRadius: 10
+  )
+
+  private static let rim = LinearGradient(stops: [
+    .init(color: .white.opacity(0.87), location: 0),
+    .init(color: .white.opacity(0.42), location: 0.26),
+    .init(color: RAIChartStyle.accentDeep.opacity(0.24), location: 1),
+  ], startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 // MARK: - recent workout with route
@@ -565,23 +606,21 @@ struct HomeRecentWorkoutCard: View {
   }
 }
 
-/// Route drawn as a monochrome polyline on an etched inner tile; start and finish marked.
+/// Route preview with a translucent tile and a highlight along the projected path.
 struct RouteThumbnail: View {
   let points: [ProductCore.RoutePoint]?
   var body: some View {
+    let tile = RoundedRectangle(cornerRadius: RAIRadius.inner, style: .continuous)
     ZStack {
       Color.clear
       if let points, points.count > 1 {
         GeometryReader { geo in
           let rect = geo.frame(in: .local).insetBy(dx: 12, dy: 12)
           let mapped = HomeRouteShape.project(points, into: rect)
-          HomeRouteShape(points: points, inset: 12)
-            .stroke(RAIColors.primary.opacity(0.80), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+          routeLine(Path { $0.addLines(mapped) })
           if let first = mapped.first, let last = mapped.last {
-            Circle().fill(RAIColors.surface).overlay(Circle().stroke(RAIColors.graphite, lineWidth: 1.8))
-              .frame(width: 8, height: 8).position(first)
-            Circle().fill(RAIColors.primary).overlay(Circle().stroke(RAIColors.surface, lineWidth: 1.5))
-              .frame(width: 9, height: 9).position(last)
+            endpoint(fill: RAIColors.surface, rim: RAIChartStyle.accentDeep, diameter: 8).position(first)
+            endpoint(fill: RAIChartStyle.accentDeep, rim: .white, diameter: 9).position(last)
           }
         }
       } else if points == nil {
@@ -590,23 +629,56 @@ struct RouteThumbnail: View {
         Image(systemName: "map").font(.title2).foregroundStyle(RAIColors.tertiary)
       }
     }
-    .raiInnerSurface(radius: RAIRadius.inner)
+    .background {
+      tile.fill(LinearGradient(
+        colors: [.white.opacity(0.28), RAIChartStyle.accentLavender.opacity(0.08)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      ))
+    }
+    .overlay {
+      tile.strokeBorder(
+        LinearGradient(colors: [.white.opacity(0.72), RAIColors.divider], startPoint: .topLeading, endPoint: .bottomTrailing),
+        lineWidth: 0.75
+      )
+    }
     .accessibilityLabel(points?.isEmpty == false ? "跑步轨迹" : "无轨迹")
   }
-}
 
-struct HomeRouteShape: Shape {
-  let points: [ProductCore.RoutePoint]
-  var inset: CGFloat = 0
-  func path(in rect: CGRect) -> Path {
-    let mapped = Self.project(points, into: rect.insetBy(dx: inset, dy: inset))
-    var path = Path()
-    guard let first = mapped.first else { return path }
-    path.move(to: first)
-    for p in mapped.dropFirst() { path.addLine(to: p) }
-    return path
+  private func routeLine(_ path: Path) -> some View {
+    ZStack {
+      path.stroke(RAIChartStyle.accentDeep.opacity(0.22), style: routeStroke(3.8))
+        .offset(x: 0.4, y: 0.8)
+      path.stroke(RAIChartStyle.accentRouteGradient, style: routeStroke(3.2))
+      path.stroke(Self.routeReflection, style: routeStroke(1.1))
+        .offset(x: -0.35, y: -0.45)
+    }
   }
 
+  private func routeStroke(_ width: CGFloat) -> StrokeStyle {
+    StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+  }
+
+  private func endpoint(fill: Color, rim: Color, diameter: CGFloat) -> some View {
+    Circle().fill(fill)
+      .overlay {
+        Circle().fill(RadialGradient(
+          colors: [.white.opacity(0.82), .clear],
+          center: UnitPoint(x: 0.3, y: 0.22), startRadius: 0, endRadius: diameter * 0.65
+        ))
+      }
+      .overlay { Circle().strokeBorder(rim.opacity(0.82), lineWidth: 1) }
+      .frame(width: diameter, height: diameter)
+  }
+
+  private static let routeReflection = LinearGradient(stops: [
+    .init(color: .white.opacity(0.94), location: 0),
+    .init(color: .white.opacity(0.64), location: 0.33),
+    .init(color: .white.opacity(0.14), location: 0.67),
+    .init(color: .white.opacity(0.76), location: 1),
+  ], startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+enum HomeRouteShape {
   /// Equirectangular projection scaled to fit `rect` with the aspect kept.
   static func project(_ points: [ProductCore.RoutePoint], into rect: CGRect) -> [CGPoint] {
     guard points.count > 1 else { return [] }
@@ -891,7 +963,7 @@ struct PhysiologicalRecoveryDetailView: View {
   private func componentRow(_ key: String, _ state: RecoveryComponentState, _ detail: RecoveryV3Component?, isV4: Bool) -> some View {
     let (barColor, textColor, status, bold): (Color, Color, String, Bool) = {
       switch state.relativeToBaseline.rawValue {
-      case "no_adverse_deviation": return (RAIColors.graphiteMid.opacity(0.45), RAIColors.graphite, "正常", false)
+      case "no_adverse_deviation": return (RAIChartStyle.accentBlue.opacity(0.7), RAIColors.graphite, "正常", false)
       case "unknown", "": return (RAIColors.trackStrong, RAIColors.tertiary, state.availability.rawValue.hasPrefix("missing") ? "缺失" : "未知", false)
       default: return (RAIColors.primary, RAIColors.primary, "偏离基线", true)
       }

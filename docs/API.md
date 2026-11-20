@@ -1,7 +1,7 @@
 # API 清单（以 `apps/server/internal/httpapi/server.go` 为准）
 
 机器可读契约：`contracts/openapi-v2.yaml`；同步载荷格式：`contracts/sync-v6.md`。
-所有 `/v2/*` 需要 `Authorization: Bearer <设备令牌>`。
+已注册的 `/v2/` 接口需要 `Authorization: Bearer <设备令牌>`。未知路径直接返回 404。
 
 ## 健康检查
 `GET /livez` `/health` `/readyz` `/ready`
@@ -9,8 +9,10 @@
 ## 同步
 - `GET /v2/handshake` — 身份、数据集周期与能力
 - `POST /v2/sync/workout-ingests/{uuid}` — 上传一条 protocol-6 Workout（multipart `file`，gzip 或明文 JSON）
-  - 每份不同原文单独排队。相同字节重放自己的接收回执，补齐新样本时不用等上一份完成。
+  - 每份不同原文单独排队，补齐新样本时不用等上一份完成。相同字节按 SHA-256 查找原快照。已拒绝的快照返回 409 及已记录的拒绝码，待处理和已提交的快照重放原接收回执。
+  - 每个数据集的待处理配额为 200 份快照和 512 MiB 原文。完成处理会释放这一配额，历史原文长期保留，显式 Workout 删除时由墓碑清除。
 - `GET /v2/sync/workout-ingests/{uuid}` — 最近接收的快照状态
+  - Worker 每份快照最多尝试三次。瞬态失败用尽尝试次数后，状态为 `rejected`，错误码为 `processing_attempts_exhausted`。
 - `POST /v2/sync/workout-ingests/status` — 批量状态，body `{"workoutIDs":[…≤200]}`，返回 `items`（含 `not_found`）
 - `POST /v2/sync/daily-facts` / `GET /v2/sync/daily-facts/coverage` — HRV、静息心率、睡眠；每页新增+删除合计不超过握手
   `capabilities.dailyMaxChanges`（schema 54 起为 500，此前 128），请求体不超过 512 KiB。客户端保存最近一次握手的值，
@@ -30,6 +32,9 @@
 - `GET /v2/sync/changes` — 变更通知（能力位 `changefeed=false`）
 - `POST /v2/model-inputs/{kind}`、`POST /v2/model-inputs/{id}/revocations` — 个人参考值与目标
   （App 使用 `hr-references`、`sleep-targets`、`vo2max-source-selections`、`workout-efforts`；`trimp-parameters` 仍接受但 App 已不再写入）
+  - `vo2max-source-selections` 的 `kind=vo2max_source_selection`，schema 为 `rai.vo2max.source_selection/1`。
+    `payload` 包含列表返回的 `sourceEpoch` 和布尔值 `revoked`。用 `revoked=false` 选择来源，撤回时用 `revoked=true` 并在 `supersedesId` 填入原选择 ID。
+    重试同一输入会返回原回执。
   - `workout-efforts` 的 `mode` 为 `race` / `threshold_test` / `speed_test` / `sprint_test` / `maximal_time_trial` /
     `controlled_threshold`（旧值 `maximal_supported` 按 `race` 读取），须 `userConfirmed=true`；撤销用 `revocations`。
     可选 `segment{startOffsetSeconds,durationSeconds,protocol}`（整数秒，自 Workout 开始；`protocol` 为 `rai.tt30/1`（仅
@@ -89,7 +94,10 @@
   - 训练回执的 `analysisStatus=queued` 表示 v2 日模型栈已失效待算，`analysisJobIDs` 为空
   - `/running-fitness/evidence` 的可选 `usedForFit=true` 标记实际进入拟合的比赛或测试。
   - `/parameters` 返回 `parameters`（旧 TRIMP 参数）、`hrReference`（当前生效的 `hr_reference`，用户本人录入值）与 `observedMaxHR`（近一年 30 秒心率中位数最大值，仅作建议）
-  - `/vo2max-sources` 返回近一年的 Apple VO₂ 来源，每个设备/App 一项，`sourceEpoch` 即选择时提交的值；没有显式选择时外部 VO₂ 自动使用最近记录的来源（原因码 `source_auto_selected`），选择接口只在同一时刻多来源冲突时需要
+  - `/vo2max-sources` 按稳定来源归组近 365 天最新的最多 2000 条 VO₂ 事实。每组返回最近一条事实的 `sourceEpoch`，用于提交来源选择。
+    没有显式选择时，外部 VO₂ 模型自动使用最近记录的 Apple 来源（原因码 `source_auto_selected`）。同一时刻有多个来源时需要显式选择。
+  - `/athlete/diagnostics` 返回 active 模型栈的 `rai.athlete_diagnostics/1`，包含已发布的耐久性、有氧效率、临界速度和负荷回稳诊断。
+    没有已发布诊断时 `items` 为空，未激活产品模型时返回 `409 not_product_activated`。
   - `/athlete` 服务端只计算 schema4。`schemaVersion=rai.athlete_model/4`（当前 App）返回完整快照；不带参数（schema2）或
     `/2`、`/3`（旧 App）返回从 schema4 投影出的旧 schema：schema3 去掉 `runningFitness`；schema2 再去掉 `sessionRecovery`／`loadFocus`，
     恢复与准备度只在 `mode=complete` 时保留数值，估计值改为 `model_update_required`（旧契约表达不了估计）。其余指标照常有值，

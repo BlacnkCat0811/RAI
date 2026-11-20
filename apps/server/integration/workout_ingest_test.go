@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -455,9 +456,53 @@ func TestWorkoutUUIDIngestHTTPAcceptAndStatus(t *testing.T) {
 		len(committed.AnalysisJobIDs) != 0 || committed.CommitRevision == nil {
 		t.Fatalf("committed status: %+v", committed)
 	}
+	conflicting := bytes.Replace(raw, []byte(`"durationUs":60000000`), []byte(`"durationUs":59000000`), 1)
+	if accepted := post(workoutID, conflicting); accepted.Code != 200 {
+		t.Fatalf("conflicting snapshot acceptance: %d %s", accepted.Code, accepted.Body.String())
+	}
+	if outcome := processIngest(t, f.s); outcome.Status != "rejected" || outcome.ErrorCode != "workout_identity_conflict" {
+		t.Fatalf("conflicting snapshot outcome: %+v", outcome)
+	}
+	if replay := post(workoutID, conflicting); replay.Code != 409 ||
+		!bytes.Contains(replay.Body.Bytes(), []byte(`"code":"workout_identity_conflict"`)) {
+		t.Fatalf("rejected snapshot replay: %d %s", replay.Code, replay.Body.String())
+	}
+	if replay := post(workoutID, raw); replay.Code != 200 || !bytes.Equal(replay.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("committed snapshot replay: %d %s", replay.Code, replay.Body.String())
+	}
 	missing := status(syncing.NewID())
 	if missing.Code != 404 || !bytes.Contains(missing.Body.Bytes(), []byte(`"workout_ingest_not_found"`)) {
 		t.Fatalf("missing status: %d %s", missing.Code, missing.Body.String())
+	}
+}
+
+func TestWorkoutUUIDIngestUsesTransactionLocalIdleBudget(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.s.Pool.Exec(ctx, `
+		CREATE FUNCTION check_workout_idle_budget() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF current_setting('idle_in_transaction_session_timeout')::interval <
+				current_setting('transaction_timeout')::interval OR
+				current_setting('idle_in_transaction_session_timeout')::interval <= interval '5 seconds' THEN
+				RAISE EXCEPTION 'workout import idle budget too short';
+			END IF;
+			RETURN NEW;
+		END;
+		$$;
+		CREATE TRIGGER check_workout_idle_budget BEFORE INSERT ON workouts
+			FOR EACH ROW EXECUTE FUNCTION check_workout_idle_budget();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	raw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, syncing.NewID(), 121)
+	acceptIngest(t, f, f.p, raw)
+	if outcome := processIngest(t, f.s); outcome.Status != "committed" {
+		t.Fatalf("workout import: %+v", outcome)
+	}
+	var idleBudget string
+	if err := f.s.Pool.QueryRow(ctx, `SHOW idle_in_transaction_session_timeout`).Scan(&idleBudget); err != nil || idleBudget != "5s" {
+		t.Fatalf("pool idle budget after commit: %q %v", idleBudget, err)
 	}
 }
 
@@ -527,10 +572,20 @@ func TestWorkoutUUIDIngestLeaseRecoveryAndInvalidRaw(t *testing.T) {
 	if outcome, err := f.s.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
 		t.Fatalf("valid lease was claimed: %+v %v", outcome, err)
 	}
-	if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET attempts=3,
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET attempts=$3 WHERE dataset_id=$1 AND workout_uuid=$2`,
+		f.p.DatasetID, leased, syncing.WorkoutIngestAttempts); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.s.RecoverExpiredWorkoutIngests(ctx); err != nil || n != 0 {
+		t.Fatalf("recovery touched live final lease: %d %v", n, err)
+	}
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET
 		lease_until=clock_timestamp()-interval '1 second' WHERE dataset_id=$1 AND workout_uuid=$2`,
 		f.p.DatasetID, leased); err != nil {
 		t.Fatal(err)
+	}
+	if outcome, err := f.s.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
+		t.Fatalf("expired final lease was reclaimed: %+v %v", outcome, err)
 	}
 	if n, err := f.s.RecoverExpiredWorkoutIngests(ctx); err != nil || n != 1 {
 		t.Fatalf("recovery: %d %v", n, err)
@@ -539,7 +594,7 @@ func TestWorkoutUUIDIngestLeaseRecoveryAndInvalidRaw(t *testing.T) {
 	if status.IngestStatus != "rejected" || status.ErrorCode != "processing_attempts_exhausted" {
 		t.Fatalf("exhausted status: %+v", status)
 	}
-	if raw, state, attempts, _ := ingestRow(t, f.s, f.p.DatasetID, leased); raw == nil || state != "rejected" || attempts != 3 {
+	if raw, state, attempts, _ := ingestRow(t, f.s, f.p.DatasetID, leased); raw == nil || state != "rejected" || attempts != syncing.WorkoutIngestAttempts {
 		t.Fatalf("exhausted row: state=%s attempts=%d raw=%v", state, attempts, raw)
 	}
 
@@ -697,48 +752,78 @@ func TestWorkoutUUIDIngestRestrictedRuntimeRoles(t *testing.T) {
 	}
 }
 
-func TestWorkoutUUIDIngestTransientRetryNeverRejects(t *testing.T) {
+func TestWorkoutUUIDIngestTransientRetryLimit(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	api, worker, workerRole := runtimeRoles(t, f)
-	_ = api
+	_, worker, workerRole := runtimeRoles(t, f)
 	failing := syncing.NewID()
 	raw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, failing, 121)
-	if _, err := f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, raw), raw); err != nil {
-		t.Fatal(err)
-	}
+	acceptIngest(t, f, f.p, raw)
+	newer := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, failing, 121, 130)
+	acceptIngest(t, f, f.p, newer)
 	if _, err := f.s.Pool.Exec(ctx, "REVOKE INSERT ON health_samples FROM "+pgx.Identifier{workerRole}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	// Transient failures never turn into a permanent rejection, however many
-	// attempts have been spent; the backoff grows but stays capped.
-	for attempt := 1; attempt <= syncing.WorkoutIngestAttempts+3; attempt++ {
-		outcome, err := worker.ProcessNextWorkoutIngest(ctx)
-		if err != nil || !outcome.Claimed {
-			t.Fatalf("attempt %d: %+v %v", attempt, outcome, err)
+	for attempt := 1; attempt < syncing.WorkoutIngestAttempts; attempt++ {
+		outcome := processIngest(t, worker)
+		if outcome.Status != "retry" || outcome.ErrorCode != "processing_failed" || outcome.Attempts != attempt {
+			t.Fatalf("attempt %d: %+v", attempt, outcome)
 		}
-		if outcome.Status != "retry" || outcome.ErrorCode == "" {
-			t.Fatalf("attempt %d outcome: %+v", attempt, outcome)
-		}
-		if _, err = f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET next_attempt_at=clock_timestamp()
-			WHERE dataset_id=$1 AND workout_uuid=$2`, f.p.DatasetID, failing); err != nil {
+		// Postpone the first snapshot to verify that a due newer one waits.
+		if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET next_attempt_at=clock_timestamp()+interval '1 hour'
+			WHERE dataset_id=$1 AND workout_uuid=$2 AND payload_sha256=sha256($3::bytea)`, f.p.DatasetID, failing, raw); err != nil {
 			t.Fatal(err)
 		}
+		if outcome, err := worker.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
+			t.Fatalf("newer snapshot skipped retrying snapshot: %+v %v", outcome, err)
+		}
+		if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET next_attempt_at=clock_timestamp()
+			WHERE dataset_id=$1 AND workout_uuid=$2 AND payload_sha256=sha256($3::bytea)`, f.p.DatasetID, failing, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outcome := processIngest(t, worker)
+	if outcome.Status != "rejected" || outcome.ErrorCode != "processing_attempts_exhausted" || outcome.Attempts != syncing.WorkoutIngestAttempts {
+		t.Fatalf("final attempt: %+v", outcome)
+	}
+	var stored []byte
+	var state, code string
+	var settled bool
+	if err := f.s.Pool.QueryRow(ctx, `SELECT raw_json,state,error_code,finished_at IS NOT NULL AND lease_until IS NULL
+		FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$2 AND payload_sha256=sha256($3::bytea)`,
+		f.p.DatasetID, failing, raw).Scan(&stored, &state, &code, &settled); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, raw) || state != "rejected" || code != outcome.ErrorCode || !settled {
+		t.Fatalf("exhausted snapshot: state=%s code=%s settled=%v exact=%v", state, code, settled, bytes.Equal(stored, raw))
+	}
+	if count(t, f, "workouts") != 0 || count(t, f, "workout_samples") != 0 ||
+		count(t, f, "workout_imports") != 0 {
+		t.Fatal("failed ingest left facts or an import receipt")
 	}
 	if _, err := f.s.Pool.Exec(ctx, "GRANT INSERT ON health_samples TO "+pgx.Identifier{workerRole}.Sanitize()); err != nil {
 		t.Fatal(err)
 	}
-	if status := ingestStatus(t, f.s, f.p, failing); status.IngestStatus != "accepted" {
-		t.Fatalf("transient failure became terminal: %+v", status)
+	if outcome := processIngest(t, worker); outcome.Status != "committed" || outcome.Attempts != 1 {
+		t.Fatalf("newer snapshot: %+v", outcome)
 	}
-	if countFor(t, f.s, "workouts", f.p.DatasetID, failing) != 0 ||
-		countFor(t, f.s, "workout_samples", f.p.DatasetID, failing) != 0 {
-		t.Fatal("failed ingest left facts")
+	if countFor(t, f.s, "workout_samples", f.p.DatasetID, failing) != 2 {
+		t.Fatal("newer snapshot did not commit both samples")
 	}
-	if outcome, err := worker.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Status != "committed" {
-		t.Fatalf("late recovery: %+v %v", outcome, err)
+	var rejection *syncing.Error
+	if body, err := f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, raw), raw); body != nil ||
+		!errors.As(err, &rejection) || rejection.Status != 409 || rejection.Code != "processing_attempts_exhausted" {
+		t.Fatalf("exhausted snapshot replay: %s %v", body, err)
 	}
+	if outcome, err := worker.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
+		t.Fatalf("exhausted snapshot was reopened: %+v %v", outcome, err)
+	}
+}
 
+func TestWorkoutUUIDIngestCommitsAfterTransientFailure(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	_, worker, workerRole := runtimeRoles(t, f)
 	recovered := syncing.NewID()
 	recoveredRaw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, recovered, 131)
 	if _, err := f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, recoveredRaw), recoveredRaw); err != nil {
@@ -767,6 +852,33 @@ func TestWorkoutUUIDIngestTransientRetryNeverRejects(t *testing.T) {
 	}
 	if countFor(t, f.s, "workouts", f.p.DatasetID, recovered) != 1 {
 		t.Fatal("recovered ingest missing workout")
+	}
+}
+
+func TestWorkoutUUIDIngestRecoversUnleasedExhaustedSnapshot(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := syncing.NewID()
+	raw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, id, 121)
+	acceptIngest(t, f, f.p, raw)
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests
+		SET attempts=$3, next_attempt_at=clock_timestamp()+interval '1 hour'
+		WHERE dataset_id=$1 AND workout_uuid=$2`, f.p.DatasetID, id, syncing.WorkoutIngestAttempts+1); err != nil {
+		t.Fatal(err)
+	}
+	newer := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, id, 121, 130)
+	acceptIngest(t, f, f.p, newer)
+	if outcome, err := f.s.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
+		t.Fatalf("newer snapshot skipped accepted snapshot: %+v %v", outcome, err)
+	}
+	if n, err := f.s.RecoverExpiredWorkoutIngests(ctx); err != nil || n != 1 {
+		t.Fatalf("recovery of exhausted snapshot without lease: %d %v", n, err)
+	}
+	if n, err := f.s.RecoverExpiredWorkoutIngests(ctx); err != nil || n != 0 {
+		t.Fatalf("recovery was not idempotent: %d %v", n, err)
+	}
+	if outcome := processIngest(t, f.s); outcome.Status != "committed" || outcome.Attempts != 1 {
+		t.Fatalf("newer snapshot after recovery: %+v", outcome)
 	}
 }
 

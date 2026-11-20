@@ -109,3 +109,30 @@ func TestComputeArtifactBytesMatchFeatureJSON(t *testing.T) {
 		t.Fatalf("deleted Workout: artifact %d bytes, err %v", len(artifact), err)
 	}
 }
+
+func TestComputeWithExposureArtifactAcceptsWorkoutWithZeroSpeedSamples(t *testing.T) {
+	raw := synthetic(3600)
+	for i := range raw.Quantities {
+		q := &raw.Quantities[i]
+		if q.Type == Speed && q.Start >= raw.Start+1500e6 && q.End <= raw.Start+2400e6 {
+			q.Value = 0
+		}
+	}
+	raw.Distance = ptr(2700 * 3)
+	raw.Routes = nil
+	n, err := Normalize(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, artifact, exposure, err := ComputeWithExposureArtifact(context.Background(), n)
+	if err != nil || !json.Valid(artifact) {
+		t.Fatalf("invalid artifact: %v", err)
+	}
+	closeTo(t, f.Distance.SpeedIntegral, 2700*3, 1e-9)
+	if f.Speed.ExcludedSeconds != 900 || len(f.RunFitness.Segments) == 0 {
+		t.Fatal("expected the stationary samples to be excluded and moving evidence to remain")
+	}
+	if f.Qualification.Load.Status != "eligible" || len(exposure.Segments) == 0 {
+		t.Fatalf("heart-rate load evidence lost: %+v", f.Qualification.Load)
+	}
+}

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
  A113C345D721F15D92300891 /* HeartRateSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A113C345D721F15D92300892 /* HeartRateSettingsView.swift */; };
 		FA1112223334445556668802 /* RunningFitnessLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556668801 /* RunningFitnessLayoutTests.swift */; };
+		FA1112223334445556668902 /* ProductRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556668901 /* ProductRefreshTests.swift */; };
 		FA1112223334445556667702 /* RunningFitnessComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556667701 /* RunningFitnessComponents.swift */; };
 		FB1112223334445556668032 /* WorkoutPlanMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668031 /* WorkoutPlanMatcher.swift */; };
 		FB1112223334445556668022 /* WatchWorkoutPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668021 /* WatchWorkoutPublisher.swift */; };
@@ -67,6 +68,7 @@
 /* Begin PBXFileReference section */
  A113C345D721F15D92300892 /* HeartRateSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeartRateSettingsView.swift; sourceTree = "<group>"; };
 		FA1112223334445556668801 /* RunningFitnessLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningFitnessLayoutTests.swift; sourceTree = "<group>"; };
+		FA1112223334445556668901 /* ProductRefreshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductRefreshTests.swift; sourceTree = "<group>"; };
 		FA1112223334445556667701 /* RunningFitnessComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningFitnessComponents.swift; sourceTree = "<group>"; };
 		FB1112223334445556668031 /* WorkoutPlanMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkoutPlanMatcher.swift; path = "Watch/WorkoutPlanMatcher.swift"; sourceTree = "<group>"; };
 		FB1112223334445556668021 /* WatchWorkoutPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchWorkoutPublisher.swift; path = "Watch/WatchWorkoutPublisher.swift"; sourceTree = "<group>"; };
@@ -134,6 +136,7 @@
 			children = (
 				4874173CD79CACDE6A74EE5A /* NormalizerTests.swift */,
 				FA1112223334445556668801 /* RunningFitnessLayoutTests.swift */,
+				FA1112223334445556668901 /* ProductRefreshTests.swift */,
 				A1B2C3D4E5F6071829304B5C /* SourcePolicyGateTests.swift */,
 				A1B2C3D4E5F6000000000032 /* RawStreamSyncEngineTests.swift */,
 				A1B2C3D4E5F60000000000A2 /* WorkoutUploadLiveTests.swift */,
@@ -359,6 +362,7 @@
 			files = (
 				9FFAD6DF6F9F069918ABB579 /* NormalizerTests.swift in Sources */,
 				FA1112223334445556668802 /* RunningFitnessLayoutTests.swift in Sources */,
+				FA1112223334445556668902 /* ProductRefreshTests.swift in Sources */,
 				B2C3D4E5F6071829304B5C6D /* SourcePolicyGateTests.swift in Sources */,
 				A1B2C3D4E5F6000000000031 /* RawStreamSyncEngineTests.swift in Sources */,
 				A1B2C3D4E5F60000000000A1 /* WorkoutUploadLiveTests.swift in Sources */,

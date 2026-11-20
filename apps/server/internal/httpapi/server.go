@@ -140,23 +140,6 @@ func New(store syncing.Store, log *slog.Logger) http.Handler {
 	m.Handle("POST /v2/training/executions", a.auth(syncing.WriteLane, a.training))
 	m.Handle("POST /v2/training/executions/{id}/changes", a.auth(syncing.WriteLane, a.training))
 	m.Handle("GET /v2/jobs/{id}", a.auth(syncing.ReadLane, a.job))
-	// Removed write protocols remain unavailable. A valid retired identity still
-	// receives lifecycle semantics instead of hiding the existing dataset as 404.
-	m.Handle("/v2/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" && r.Method != "HEAD" {
-			header := r.Header.Get("Authorization")
-			if strings.HasPrefix(header, "Bearer ") && len(header) >= 50 && len(header) <= 256 {
-				ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-				defer cancel()
-				p, err := a.store.Authenticate(ctx, strings.TrimPrefix(header, "Bearer "))
-				if err == nil && p.DatasetRetired {
-					a.fail(w, syncing.Fail(409, "dataset_retired"))
-					return
-				}
-			}
-		}
-		http.NotFound(w, r)
-	}))
 	return a.observe(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -246,7 +229,7 @@ func (a *API) auth(lane syncing.AdmissionLane, next handler) http.Handler {
 }
 
 // ingestAuth keeps bearer, lifecycle, role and transport validation but skips
-// the database request-budget write. The UUID endpoints enforce their own
+// the standard request budget. The UUID endpoints enforce their own
 // process-local limits and the ingest backlog quota.
 func (a *API) ingestAuth(lane syncing.AdmissionLane, next handler) http.Handler {
 	return a.authenticate(lane, false, next)
@@ -385,7 +368,7 @@ func (a *API) handshake(w http.ResponseWriter, r *http.Request, p syncing.Princi
 	return nil
 }
 
-// acceptWorkoutIngest stores the first raw protocol-6 snapshot for this UUID.
+// acceptWorkoutIngest stores an immutable raw protocol-6 snapshot for this UUID.
 // The receipt is returned only after the acceptance transaction commits.
 func (a *API) acceptWorkoutIngest(w http.ResponseWriter, r *http.Request, p syncing.Principal) error {
 	workoutID := r.PathValue("workoutID")

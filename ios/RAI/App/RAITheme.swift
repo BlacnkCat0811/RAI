@@ -33,17 +33,15 @@ enum RAIColors {
   static let surfaceMuted = Color(white: 0.88)
   static let innerFill = primary.opacity(0.045)
 
-  static let backgroundTop = Color(white: 0.97)
-  static let backgroundMid = Color(white: 0.92)
-  static let backgroundBottom = Color(white: 0.86)
-  static let ambientPearlSheen = Color.white.opacity(0.72)
-  static let ambientSilverShade = Color(white: 0.76).opacity(0.42)
+  // Soft-white canvas with defined silver and graphite pools: the low-tint glass
+  // cards need tonal edges behind them to refract, while the page stays light.
+  static let backgroundTop = Color.white
+  static let backgroundMid = Color(white: 0.975)
+  static let backgroundBottom = Color(white: 0.94)
+  static let ambientPearlSheen = Color.white
+  static let ambientSilverShade = Color(white: 0.80).opacity(0.55)
+  static let ambientGraphitePool = Color(white: 0.74).opacity(0.50)
   static let surface = Color(white: 0.98)
-  static let cardGradient = LinearGradient(
-    colors: [.white, surface],
-    startPoint: .topLeading,
-    endPoint: .bottomTrailing
-  )
 
   static let glassHighlightTop = Color.white.opacity(0.92)
   static let glassHighlightMid = Color.white.opacity(0.32)
@@ -52,7 +50,6 @@ enum RAIColors {
 
   // Highlights for small controls and the floating glass fallback.
   static let glassLevel1Top = Color.white.opacity(0.28)
-  static let glassLevel2Top = Color.white.opacity(0.36)
   static let glassLevel4Top = Color.white.opacity(0.56)
   static let glassLevel4Bottom = surfaceMuted.opacity(0.28)
 
@@ -136,17 +133,38 @@ enum RAIChartStyle {
     endPoint: .trailing
   )
 
-  // Distinct Monochrome Load Focus Steps:
-  // Pale Silver (Low Aerobic) -> Medium Graphite (High Aerobic) -> Obsidian (Anaerobic) -> Translucent Track (Unclassified)
-  static let intensityLow = Color(white: 0.70)
-  static let intensityHigh = Color(white: 0.40)
-  static let intensityPeak = RAIColors.primary
+  // Sky-to-lavender accent for the home dashboard charts, matched to the home sky backdrop.
+  // Text stays graphite; only data marks carry colour.
+  static let accentSky = Color(red: 0.58, green: 0.76, blue: 0.98)
+  static let accentBlue = Color(red: 0.33, green: 0.54, blue: 0.95)
+  static let accentLavender = Color(red: 0.63, green: 0.55, blue: 0.96)
+  static let accentDeep = Color(red: 0.24, green: 0.38, blue: 0.86)
+  static let accentBarGradient = LinearGradient(
+    colors: [accentBlue, accentLavender.opacity(0.85)],
+    startPoint: .top,
+    endPoint: .bottom
+  )
+  static let accentAreaGradient = LinearGradient(
+    colors: [accentBlue.opacity(0.22), accentLavender.opacity(0.02)],
+    startPoint: .top,
+    endPoint: .bottom
+  )
+  static let accentRouteGradient = LinearGradient(
+    colors: [accentBlue, accentLavender],
+    startPoint: .topLeading,
+    endPoint: .bottomTrailing
+  )
+
+  // Load focus steps: Sky (Low Aerobic) -> Blue (High Aerobic) -> Deep Lavender (Anaerobic) -> Translucent Track (Unclassified)
+  static let intensityLow = accentSky
+  static let intensityHigh = accentBlue
+  static let intensityPeak = Color(red: 0.50, green: 0.38, blue: 0.90)
   static let intensityUnclassified = RAIColors.primary.opacity(0.11)
 
   static let scoreBands: [(Double, Color)] = [
-    (0.33, RAIColors.primary.opacity(0.38)),
-    (0.66, RAIColors.primary.opacity(0.68)),
-    (1.0, RAIColors.primary),
+    (0.33, accentSky),
+    (0.66, accentBlue),
+    (1.0, accentLavender),
   ]
 
   static func zoneFill(_ name: String) -> Color {
@@ -228,7 +246,8 @@ enum RAIAppAppearance {
   }
 }
 
-/// Pearl-White to Silver Ambient Background providing visible depth for translucent Liquid Glass.
+/// Pearl-White to Silver Ambient Background with soft graphite pools, so the
+/// translucent Liquid Glass cards always have depth to refract.
 struct AmbientBackground: View {
   var body: some View {
     ZStack {
@@ -244,8 +263,14 @@ struct AmbientBackground: View {
         endRadius: 460
       )
       RadialGradient(
+        colors: [RAIColors.ambientGraphitePool, .clear],
+        center: UnitPoint(x: 0.92, y: 0.30),
+        startRadius: 10,
+        endRadius: 340
+      )
+      RadialGradient(
         colors: [RAIColors.ambientSilverShade, .clear],
-        center: UnitPoint(x: 0.88, y: 0.84),
+        center: UnitPoint(x: 0.10, y: 0.72),
         startRadius: 20,
         endRadius: 520
       )
@@ -255,25 +280,114 @@ struct AmbientBackground: View {
   }
 }
 
-/// Prominent cards and floating callouts use native glass where available.
-/// Content cards use a near-white surface with level-specific rims and shadows.
+enum RAIBackdrop {
+  case ambient
+  case home, activities, training, statistics, profile
+
+  var assetName: String? {
+    switch self {
+    case .ambient: nil
+    case .home: "HomeBackground"
+    case .activities: "ActivitiesBackground"
+    case .training: "TrainingBackground"
+    case .statistics: "StatisticsBackground"
+    case .profile: "ProfileBackground"
+    }
+  }
+}
+
+/// A fixed illustration behind scrolling content and system bars.
+private struct IllustratedBackdrop: View {
+  let image: UIImage
+
+  var body: some View {
+    GeometryReader { geometry in
+      Image(uiImage: image)
+        .resizable()
+        .scaledToFill()
+        .frame(width: geometry.size.width, height: geometry.size.height)
+        .clipped()
+        .overlay {
+          LinearGradient(
+            colors: [Color.white.opacity(0.34), Color.white.opacity(0.06), .clear],
+            startPoint: .top,
+            endPoint: UnitPoint(x: 0.5, y: 0.22)
+          )
+        }
+    }
+    .ignoresSafeArea()
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+}
+
+private struct RAIInsideGlassKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+private struct RAITappableGlassKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+private struct RAIPhotoBackdropKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  /// True for content already drawn on a glass card. Glass cannot sample glass,
+  /// so a nested card becomes a white inner panel instead of a second glass layer.
+  var raiInsideGlass: Bool {
+    get { self[RAIInsideGlassKey.self] }
+    set { self[RAIInsideGlassKey.self] = newValue }
+  }
+
+  /// True inside a button label drawn with `RAIPressStyle`: the card is the tap target,
+  /// so its native glass reacts to touch like system controls do.
+  var raiTappableGlass: Bool {
+    get { self[RAITappableGlassKey.self] }
+    set { self[RAITappableGlassKey.self] = newValue }
+  }
+
+  /// True on a screen drawn over a photo. Photo detail (faces, clothing) would fight
+  /// the data through clear glass, so cards there use the frosted `.regular` variant.
+  var raiPhotoBackdrop: Bool {
+    get { self[RAIPhotoBackdropKey.self] }
+    set { self[RAIPhotoBackdropKey.self] = newValue }
+  }
+}
+
+/// Every card is a lightly white-tinted native Liquid Glass surface on iOS 26.
+/// Over a smooth canvas it is clear glass, which frosts far less than `.regular`, so the
+/// backdrop and edge lensing read through the whole card; over a photo it is frosted
+/// `.regular` glass so the picture blurs behind the data. Lower levels keep a little more white.
+/// Cards that are the label of an `RAIPressStyle` button use interactive glass.
 struct RAIGlassSurface: ViewModifier {
   var level: RAIGlassLevel = .standard
   var radius: CGFloat = RAIRadius.card
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.raiInsideGlass) private var nested
+  @Environment(\.raiTappableGlass) private var tappable
+  @Environment(\.raiPhotoBackdrop) private var photoBackdrop
 
   func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     if level == .none {
       content
-    } else if #available(iOS 26, *), RAIRenderer.metalAvailable, !reduceTransparency,
-              level == .prominent || level == .floating {
-      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-      content.background {
-        Color.clear.glassEffect(.regular.tint(RAIColors.glassInteractiveTint), in: shape)
-      }
-    } else {
-      let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+    } else if nested {
       content
+        .background(Color.white.opacity(reduceTransparency ? 1 : 0.66), in: shape)
+        .overlay { shape.strokeBorder(Color.white.opacity(0.9), lineWidth: 0.75) }
+        .overlay { shape.strokeBorder(RAIColors.divider, lineWidth: 0.5).padding(-0.5) }
+    } else if #available(iOS 26, *), RAIRenderer.metalAvailable, !reduceTransparency {
+      content
+        .environment(\.raiInsideGlass, true)
+        .background {
+          let glass = (photoBackdrop ? Glass.regular : Glass.clear).tint(Color.white.opacity(whiteTint))
+          Color.clear.glassEffect(tappable ? glass.interactive() : glass, in: shape)
+        }
+    } else {
+      content
+        .environment(\.raiInsideGlass, true)
         .background {
           backdrop(shape: shape)
             .overlay { internalReflection(shape: shape) }
@@ -290,24 +404,27 @@ struct RAIGlassSurface: ViewModifier {
     }
   }
 
+  /// White tint inside the native glass: just enough to lift dark text off the backdrop.
+  /// Heavier tints cover the refraction and the card reads as a flat white panel.
+  private var whiteTint: Double {
+    switch level {
+    case .none: return 0
+    case .light: return 0.28
+    case .standard: return 0.20
+    case .prominent: return 0.12
+    case .floating: return 0.06
+    }
+  }
+
   @ViewBuilder
   private func backdrop(shape: RoundedRectangle) -> some View {
     if reduceTransparency {
       shape.fill(RAIColors.surface)
-    } else if level != .floating {
-      shape.fill(RAIColors.cardGradient)
     } else if RAIRenderer.metalAvailable {
+      // Pre-iOS 26: frosted material plus the same white tint as the native glass.
       shape
-        .fill(.thinMaterial)
-        .overlay {
-          shape.fill(
-            LinearGradient(
-              colors: [RAIColors.glassLevel4Top, RAIColors.glassLevel4Bottom],
-              startPoint: .topLeading,
-              endPoint: .bottomTrailing
-            )
-          )
-        }
+        .fill(.ultraThinMaterial)
+        .overlay { shape.fill(Color.white.opacity(whiteTint)) }
     } else {
       shape.fill(
         LinearGradient(
@@ -569,10 +686,13 @@ struct RAIInnerSurface: ViewModifier {
   }
 }
 
-/// Near-white Form/List section backdrop matching content cards.
+/// Keep grouped rows legible while letting some backdrop color show through.
 struct RAIFormRowSurface: ViewModifier {
+  @Environment(\.raiPhotoBackdrop) private var photoBackdrop
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
   func body(content: Content) -> some View {
-    content.listRowBackground(RAIColors.surface)
+    content.listRowBackground(RAIColors.surface.opacity(photoBackdrop && !reduceTransparency ? 0.84 : 1))
   }
 }
 
@@ -609,13 +729,18 @@ struct RAITopSafeAreaGlass: ViewModifier {
 struct RAISheetSurface: ViewModifier {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   func body(content: Content) -> some View {
-    content
-      .presentationBackground(
-        reduceTransparency || !RAIRenderer.metalAvailable
-          ? AnyShapeStyle(RAIColors.surface)
-          : AnyShapeStyle(.regularMaterial)
-      )
-      .presentationCornerRadius(RAIRadius.sheetHero)
+    if #available(iOS 26, *), RAIRenderer.metalAvailable, !reduceTransparency {
+      // The system sheet is already Liquid Glass; keep it native.
+      content
+    } else {
+      content
+        .presentationBackground(
+          reduceTransparency || !RAIRenderer.metalAvailable
+            ? AnyShapeStyle(RAIColors.surface)
+            : AnyShapeStyle(.regularMaterial)
+        )
+        .presentationCornerRadius(RAIRadius.sheetHero)
+    }
   }
 }
 
@@ -657,9 +782,17 @@ extension View {
     modifier(RAISheetSurface())
   }
 
-  func raiScreen() -> some View {
-    frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background { AmbientBackground() }
+  func raiScreen(_ backdrop: RAIBackdrop = .ambient) -> some View {
+    let image = backdrop.assetName.flatMap { UIImage(named: $0) }
+    return frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background {
+        if let image {
+          IllustratedBackdrop(image: image)
+        } else {
+          AmbientBackground()
+        }
+      }
+      .environment(\.raiPhotoBackdrop, image != nil)
       .toolbarColorScheme(.light, for: .navigationBar)
       .foregroundStyle(RAIColors.primary)
       .tint(RAIColors.graphite)
@@ -673,6 +806,7 @@ struct RAIPressStyle: ButtonStyle {
   @Environment(\.accessibilityReduceMotion) private var reduced
   func makeBody(configuration: Configuration) -> some View {
     configuration.label
+      .environment(\.raiTappableGlass, true)
       .scaleEffect(configuration.isPressed && !reduced ? 0.982 : 1)
       .opacity(configuration.isPressed ? 0.88 : 1)
       .animation(reduced ? nil : .easeInOut(duration: 0.16), value: configuration.isPressed)
@@ -966,5 +1100,53 @@ struct RecordedBars: View {
         }
       }
     }
+  }
+}
+
+/// Lays children out left to right and wraps to a new line when the row is full,
+/// so short tag lists are always fully visible instead of scrolling off the edge.
+struct RAIFlowLayout: Layout {
+  var spacing: CGFloat = 6
+  var lineSpacing: CGFloat = 6
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let rows = rows(for: subviews, width: proposal.width ?? .infinity)
+    let width = rows.map(\.width).max() ?? 0
+    let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
+    return CGSize(width: width, height: height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var y = bounds.minY
+    for row in rows(for: subviews, width: bounds.width) {
+      var x = bounds.minX
+      for i in row.indices {
+        let size = subviews[i].sizeThatFits(.unspecified)
+        subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
+        x += size.width + spacing
+      }
+      y += row.height + lineSpacing
+    }
+  }
+
+  private struct Row { var indices: [Int] = []; var width: CGFloat = 0; var height: CGFloat = 0 }
+
+  private func rows(for subviews: Subviews, width: CGFloat) -> [Row] {
+    var rows: [Row] = []
+    var current = Row()
+    for i in subviews.indices {
+      let size = subviews[i].sizeThatFits(.unspecified)
+      let next = current.indices.isEmpty ? size.width : current.width + spacing + size.width
+      if next > width, !current.indices.isEmpty {
+        rows.append(current)
+        current = Row(indices: [i], width: size.width, height: size.height)
+      } else {
+        current.indices.append(i)
+        current.width = next
+        current.height = max(current.height, size.height)
+      }
+    }
+    if !current.indices.isEmpty { rows.append(current) }
+    return rows
   }
 }

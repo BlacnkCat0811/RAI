@@ -96,6 +96,7 @@ enum UserFacingText {
 final class ProductModel {
   var data = ProductSnapshot()
   var loading = false
+  @ObservationIgnored private var refreshing = false
   var configured = false
   /// Simulator Debug offline preview of a snapshot file; no network at all.
   private(set) var previewOnly = false
@@ -271,7 +272,7 @@ final class ProductModel {
     }
   }
   func reconnect() async {
-    guard !loading else { return }
+    guard !refreshing, !loading else { return }
     statisticsRequests.invalidate()
     statisticsCache.removeAll()
     statisticsRevision += 1
@@ -341,9 +342,13 @@ final class ProductModel {
     }
   }
   func refresh() async {
-    guard !loading else { return }
+    guard !refreshing, !loading else { return }
+    refreshing = true
     loading = true
-    defer { loading = false }
+    defer {
+      loading = false
+      refreshing = false
+    }
     let start = Date()
     // Stale-while-revalidate: paint the last good snapshot first, refresh behind it.
     if !cacheRestored {
@@ -385,6 +390,7 @@ final class ProductModel {
     if previewOnly { return }
     await configure()
     guard let api else { return }
+    // Pending writes need loading to be false. The refresh guard stays held.
     loading = false
     await resumePendingWrites()
     loading = true
@@ -413,7 +419,7 @@ final class ProductModel {
     log.info("home_load_ms=\(Date().timeIntervalSince(start)*1000,privacy:.public)")
   }
   private func applyArrived(_ partial: ProductSnapshot, keys: Set<String>, onto before: ProductSnapshot) {
-    guard loading else { return }
+    guard refreshing, !Task.isCancelled else { return }
     data = before.applyingArrived(partial, keys: keys)
   }
   /// Submits one user-entered model input. The server assigns receipt time and
