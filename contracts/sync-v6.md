@@ -61,9 +61,13 @@ GET 的 `commitRevision`、`analysisStatus` 与 `analysisJobIDs` 是接收提交
 - 每个 dataset 最多等待处理 200 份快照，待处理原文合计最多 512 MiB。
 - 同一 UUID 的新快照可以在上一次仍为 `accepted` 时上传。Worker 按接收顺序处理，
   在事实事务中写入新观测与最终回执。新快照被拒绝时，早先的原文、回执和事实保留。
-- Worker 遇到数据库抖动、超时等暂时性错误时按 5 秒、10 秒退避重试，每份快照最多领取三次。
-  第三次仍失败，或第三次领取的租约到期且快照仍为 `accepted`，状态变为 `rejected`，
-  错误码为 `processing_attempts_exhausted`。解析或语义错误立即 `rejected`。
+- Worker 遇到数据库抖动、超时等暂时性错误时按 5 秒、30 秒、5 分钟、1 小时、6 小时退避重试，
+  每份快照最多领取六次（约 7 小时）。第六次仍失败，或第六次领取的租约到期且快照仍为 `accepted`，
+  状态变为 `rejected`，错误码为 `processing_attempts_exhausted`。解析或语义错误立即 `rejected`。
+- 重传同一份字节：因内容被拒的快照返回 409 及已记录的拒绝码；服务端处理失败的快照
+  （`processing_attempts_exhausted`、`json_decode_timeout`）在待处理配额内重新排队，次数从零计，
+  返回原接收回执。删除优先：已删除的 Workout 不会被重新排队。
+  运维修复服务端后可用 `rai admin workout-ingests requeue --dataset <id> [--confirm]` 批量重新排队。
 - 客户端在跑完约 1 分钟后自动上传新记录，在上传后约 30 分钟内再补传一次（幂等）；失败的
   单条请求按 1 s / 3 s / 8 s（尊重 `Retry-After`）最多重试三次。客户端用
   `POST /v2/sync/workout-ingests/status` 一次校准最多 200 条记录的服务端状态。

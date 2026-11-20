@@ -46,6 +46,8 @@ GRANT UPDATE(device_id,token,expires_at) ON sync_upload_slots TO rai_api;
 GRANT SELECT ON workout_ingests TO rai_api;
 GRANT INSERT(dataset_id,workout_uuid,raw_json,payload_bytes,payload_sha256,device_id,dataset_epoch,collector_epoch,state,accepted_at,next_attempt_at) ON workout_ingests TO rai_api;
 GRANT UPDATE(raw_json,state,error_code,finished_at,lease_until) ON workout_ingests TO rai_api;
+-- Restarting a snapshot the server failed to process; attempts stay worker-only.
+GRANT EXECUTE ON FUNCTION rai_reactivate_workout_ingest(uuid,uuid,bytea) TO rai_api;
 
 GRANT SELECT ON goose_db_version, datasets, dirty_scopes, jobs, job_attempts TO rai_worker;
 -- SELECT FOR UPDATE requires UPDATE privilege, even when the locked value is unchanged.

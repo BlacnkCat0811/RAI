@@ -1,3 +1,8 @@
+## 2026-11-20 — Workout 处理失败可恢复 / OpenAPI 1.26.5
+
+- Worker 的瞬态重试改为 5 s、30 s、5 min、1 h、6 h，每份快照最多领取六次。
+- 重传服务端处理失败（`processing_attempts_exhausted`、`json_decode_timeout`）的快照时，服务端在待处理配额内重新排队同一份原文并返回原接收回执，不再返回 409；内容类拒绝仍返回 409 及拒绝码。迁移 74 新增仅供 API 角色调用的 `rai_reactivate_workout_ingest`。
+
 ## 2026-11-20 — 响应 schema 校正 / OpenAPI 1.26.4
 
 - 补齐 Workout 详情、序列、状态及跑力历史的必填字段定义，引用已有的五区配速 schema。移除无引用的设备证据组件，保留内部管理合同引用。心率参考 v2 仍兼容省略版本，v3 仍要求显式版本。

@@ -361,7 +361,12 @@ final class SyncModel {
         }
         loadingMoreWorkouts = false
         await refreshRemoteStatuses(workouts.filter(\.isEligible).map(\.id))
-        let ids = workouts.filter { $0.isEligible && workoutResults[$0.id]?.state != .succeeded }.map(\.id)
+        // A content rejection would only come back as the same 409; a server
+        // processing failure is queued again for the same bytes.
+        let ids = workouts.filter { workout in
+            workout.isEligible && workoutResults[workout.id]?.state != .succeeded
+                && (remoteRejected[workout.id] == nil || WorkoutRemoteStatus.retryableRejection(remoteRejected[workout.id]))
+        }.map(\.id)
         guard !ids.isEmpty else { status = "所有符合条件的记录都已同步"; return }
         syncWorkouts(ids)
     }
@@ -528,7 +533,7 @@ final class SyncModel {
                 if acceptedWorkouts.removeValue(forKey: id) != nil { changed = true }
                 if workoutResults[id]?.state != .uploading, workoutResults[id]?.state != .pending {
                     workoutResults[id] = WorkoutUploadResult(state: .failed, errorCode: code,
-                                                            reason: "服务端未能解析这条记录，可重新上传。")
+                                                            reason: UserFacingText.error(code))
                 }
             case .notFound:
                 remoteRejected[id] = nil

@@ -103,6 +103,15 @@ public struct WorkoutRemoteStatus: Sendable, Equatable {
     public init(workoutID: String, state: State, acceptedAt: Date? = nil, errorCode: String? = nil) {
         self.workoutID = workoutID; self.state = state; self.acceptedAt = acceptedAt; self.errorCode = errorCode
     }
+
+    /// Rejections in which the server failed to process the bytes rather than
+    /// refusing their content. The server queues an exact re-upload of such a
+    /// snapshot again (same receipt), so these records may be sent again; every
+    /// other rejection would only repeat the same HTTP 409.
+    public static func retryableRejection(_ code: String?) -> Bool {
+        guard let code else { return false }
+        return code == "processing_attempts_exhausted" || code == "json_decode_timeout"
+    }
 }
 
 /// One foreground POST for one freshly built protocol-6 payload. The Workout

@@ -191,6 +191,9 @@ func AdminCommand(ctx context.Context, url string, args []string, out io.Writer)
 	if len(args) > 0 && args[0] == "backfill" {
 		return BackfillCommand(ctx, url, args[1:], out)
 	}
+	if len(args) > 0 && args[0] == "workout-ingests" {
+		return WorkoutIngestsCommand(ctx, url, args[1:], out)
+	}
 	if len(args) == 0 || args[0] != "new-dataset" {
 		return errors.New("usage: rai admin new-dataset --source-dataset UUID --operation-id UUID --actor NAME [--dry-run | --confirm-source UUID --confirm-phrase NEW-DATASET --credential-file ABSOLUTE_PATH]")
 	}

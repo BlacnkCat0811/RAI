@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.26.4
+  version: 1.26.5
   description: >-
     Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
     explicit sync performs one handshake, then per selected Workout one
@@ -226,14 +226,19 @@ paths:
         and routes are parsed by the Worker. The 200 response is written only
         after the acceptance row commits. Identical bytes for the same Workout
         UUID replay the original acceptance receipt while the snapshot is
-        accepted or committed. Replaying a rejected snapshot returns 409
-        with the stored rejection code. Each distinct body receives a
+        accepted or committed. Replaying a snapshot rejected for its content
+        returns 409 with the stored rejection code. Replaying a snapshot the
+        server failed to process (processing_attempts_exhausted or
+        json_decode_timeout) queues the stored bytes again, subject to the
+        backlog limit, and returns the original acceptance receipt; attempts
+        start over. Each distinct body receives a
         separate immutable row, even while the previous snapshot is pending.
         The Worker processes snapshots for the same Workout in acceptance order
         and appends newly observed facts. A rejected snapshot keeps its raw
         bytes and leaves earlier facts and receipts intact. The Worker makes
-        at most three attempts per snapshot and backs off after transient
-        failures. Exhaustion, including expiry of the final lease, yields
+        at most six attempts per snapshot, waiting 5 s, 30 s, 5 min, 1 h and
+        6 h after transient failures. Exhaustion, including expiry of the
+        final lease, yields
         rejected with errorCode processing_attempts_exhausted so later snapshots
         can proceed. A Workout that already exists without an ingest
         row returns 409 workout_ingest_missing_receipt. A root tombstone

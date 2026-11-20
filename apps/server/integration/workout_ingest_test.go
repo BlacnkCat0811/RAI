@@ -755,10 +755,10 @@ func TestWorkoutUUIDIngestRestrictedRuntimeRoles(t *testing.T) {
 func TestWorkoutUUIDIngestTransientRetryLimit(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	_, worker, workerRole := runtimeRoles(t, f)
+	api, worker, workerRole := runtimeRoles(t, f)
 	failing := syncing.NewID()
 	raw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, failing, 121)
-	acceptIngest(t, f, f.p, raw)
+	first := acceptIngest(t, f, f.p, raw)
 	newer := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, failing, 121, 130)
 	acceptIngest(t, f, f.p, newer)
 	if _, err := f.s.Pool.Exec(ctx, "REVOKE INSERT ON health_samples FROM "+pgx.Identifier{workerRole}.Sanitize()); err != nil {
@@ -768,6 +768,14 @@ func TestWorkoutUUIDIngestTransientRetryLimit(t *testing.T) {
 		outcome := processIngest(t, worker)
 		if outcome.Status != "retry" || outcome.ErrorCode != "processing_failed" || outcome.Attempts != attempt {
 			t.Fatalf("attempt %d: %+v", attempt, outcome)
+		}
+		var waitSeconds float64
+		if err := f.s.Pool.QueryRow(ctx, `SELECT extract(epoch FROM next_attempt_at-clock_timestamp())::float8 FROM workout_ingests
+			WHERE dataset_id=$1 AND workout_uuid=$2 AND payload_sha256=sha256($3::bytea)`, f.p.DatasetID, failing, raw).Scan(&waitSeconds); err != nil {
+			t.Fatal(err)
+		}
+		if want := syncing.WorkoutIngestRetryDelay(attempt).Seconds(); waitSeconds > want || waitSeconds < want-10 {
+			t.Fatalf("attempt %d retry wait %.1fs, want about %.0fs", attempt, waitSeconds, want)
 		}
 		// Postpone the first snapshot to verify that a due newer one waits.
 		if _, err := f.s.Pool.Exec(ctx, `UPDATE workout_ingests SET next_attempt_at=clock_timestamp()+interval '1 hour'
@@ -810,13 +818,147 @@ func TestWorkoutUUIDIngestTransientRetryLimit(t *testing.T) {
 	if countFor(t, f.s, "workout_samples", f.p.DatasetID, failing) != 2 {
 		t.Fatal("newer snapshot did not commit both samples")
 	}
-	var rejection *syncing.Error
-	if body, err := f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, raw), raw); body != nil ||
-		!errors.As(err, &rejection) || rejection.Status != 409 || rejection.Code != "processing_attempts_exhausted" {
-		t.Fatalf("exhausted snapshot replay: %s %v", body, err)
+	// An exact re-upload through the restricted API role queues the stored
+	// bytes again under the original receipt; attempts restart.
+	body, err := api.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, raw), raw)
+	if err != nil {
+		t.Fatalf("exhausted snapshot replay: %v", err)
+	}
+	var replay syncing.WorkoutIngestReceipt
+	if err = json.Unmarshal(body, &replay); err != nil || replay.IngestStatus != "accepted" || !replay.AcceptedAt.Equal(first.AcceptedAt) {
+		t.Fatalf("reactivated receipt: %+v (first %+v) %v", replay, first, err)
+	}
+	if err := f.s.Pool.QueryRow(ctx, `SELECT state,COALESCE(error_code,''),finished_at IS NULL AND lease_until IS NULL AND attempts=0
+		FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid=$2 AND payload_sha256=sha256($3::bytea)`,
+		f.p.DatasetID, failing, raw).Scan(&state, &code, &settled); err != nil {
+		t.Fatal(err)
+	}
+	if state != "accepted" || code != "" || !settled {
+		t.Fatalf("reactivated row: state=%s code=%s reset=%v", state, code, settled)
+	}
+	if outcome := processIngest(t, worker); outcome.Status != "committed" || outcome.Attempts != 1 {
+		t.Fatalf("reactivated snapshot: %+v", outcome)
+	}
+	if countFor(t, f.s, "workout_samples", f.p.DatasetID, failing) != 2 {
+		t.Fatal("reactivated subset snapshot changed the committed samples")
+	}
+	if ingestRowCount(t, f.s, f.p.DatasetID) != 2 {
+		t.Fatal("reactivation inserted a new snapshot row")
+	}
+	// Replaying a committed snapshot keeps returning the original receipt.
+	if again := acceptIngest(t, f, f.p, raw); again.IngestStatus != "accepted" || !again.AcceptedAt.Equal(first.AcceptedAt) {
+		t.Fatalf("committed replay: %+v", again)
 	}
 	if outcome, err := worker.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
-		t.Fatalf("exhausted snapshot was reopened: %+v %v", outcome, err)
+		t.Fatalf("committed snapshot was reopened: %+v %v", outcome, err)
+	}
+}
+
+func TestWorkoutUUIDIngestContentRejectionReplayStaysFinal(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	mismatched := syncing.NewID()
+	foreignRaw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, syncing.NewID(), 121)
+	envelope := ingestEnvelope(t, foreignRaw)
+	envelope.WorkoutID = mismatched
+	if _, err := f.s.AcceptWorkoutIngest(ctx, f.p, envelope, foreignRaw); err != nil {
+		t.Fatal(err)
+	}
+	if outcome := processIngest(t, f.s); outcome.Status != "rejected" || outcome.ErrorCode != "workout_ingest_mismatch" {
+		t.Fatalf("content rejection: %+v", outcome)
+	}
+	var rejection *syncing.Error
+	if body, err := f.s.AcceptWorkoutIngest(ctx, f.p, envelope, foreignRaw); body != nil ||
+		!errors.As(err, &rejection) || rejection.Status != 409 || rejection.Code != "workout_ingest_mismatch" {
+		t.Fatalf("content rejection replay: %s %v", body, err)
+	}
+	// The database function enforces the same code list on its own.
+	var reopened bool
+	if err := f.s.Pool.QueryRow(ctx, `SELECT rai_reactivate_workout_ingest($1,$2,sha256($3::bytea))`,
+		f.p.DatasetID, mismatched, foreignRaw).Scan(&reopened); err != nil || reopened {
+		t.Fatalf("function reopened a content rejection: %v %v", reopened, err)
+	}
+	if n, err := f.s.RequeueWorkoutIngests(ctx, f.p.DatasetID, "workout_ingest_mismatch", true); err == nil {
+		t.Fatalf("operator requeued a content rejection: %+v", n)
+	}
+	if outcome, err := f.s.ProcessNextWorkoutIngest(ctx); err != nil || outcome.Claimed {
+		t.Fatalf("content rejection was reopened: %+v %v", outcome, err)
+	}
+}
+
+// exhaustIngest accepts a snapshot and records it as the server's processing
+// failure, as the worker does after the last transient attempt.
+func exhaustIngest(t *testing.T, f *fixture, workoutID string, value float64) []byte {
+	t.Helper()
+	raw := ingestRaw(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, workoutID, value)
+	acceptIngest(t, f, f.p, raw)
+	if _, err := f.s.Pool.Exec(context.Background(), `UPDATE workout_ingests SET state='rejected',error_code=$3,
+		attempts=$4,finished_at=clock_timestamp(),lease_until=NULL WHERE dataset_id=$1 AND workout_uuid=$2`,
+		f.p.DatasetID, workoutID, syncing.WorkoutIngestAttemptsExhausted, syncing.WorkoutIngestAttempts); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestWorkoutUUIDIngestReactivationRespectsBacklogAndDeletion(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	exhausted := syncing.NewID()
+	raw := exhaustIngest(t, f, exhausted, 121)
+	// Fill the parse backlog with synthetic pending snapshots.
+	if _, err := f.s.Pool.Exec(ctx, `INSERT INTO workout_ingests(dataset_id,workout_uuid,raw_json,payload_bytes,payload_sha256,
+		device_id,dataset_epoch,collector_epoch,state,accepted_at,next_attempt_at)
+		SELECT dataset_id,gen_random_uuid(),convert_to(g::text,'UTF8'),octet_length(convert_to(g::text,'UTF8')),
+			sha256(convert_to(g::text,'UTF8')),device_id,dataset_epoch,collector_epoch,'accepted',clock_timestamp(),
+			clock_timestamp()+interval '1 hour'
+		FROM workout_ingests, generate_series(1,$3) g WHERE dataset_id=$1 AND workout_uuid=$2`,
+		f.p.DatasetID, exhausted, syncing.MaxWorkoutIngestBacklog); err != nil {
+		t.Fatal(err)
+	}
+	var full *syncing.Error
+	if body, err := f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, raw), raw); body != nil ||
+		!errors.As(err, &full) || full.Status != 429 || full.Code != "workout_ingest_backlog_exceeded" {
+		t.Fatalf("reactivation over quota: %s %v", body, err)
+	}
+	if _, state, _, _ := ingestRow(t, f.s, f.p.DatasetID, exhausted); state != "rejected" {
+		t.Fatalf("over-quota replay changed the row: %s", state)
+	}
+	plan, err := f.s.RequeueWorkoutIngests(ctx, f.p.DatasetID, syncing.WorkoutIngestAttemptsExhausted, true)
+	if err != nil || plan.Eligible != 1 || plan.Requeued != 0 || plan.Remaining != 1 || plan.Applied {
+		t.Fatalf("operator requeue over quota: %+v %v", plan, err)
+	}
+	if _, err = f.s.Pool.Exec(ctx, `DELETE FROM workout_ingests WHERE dataset_id=$1 AND workout_uuid<>$2`, f.p.DatasetID, exhausted); err != nil {
+		t.Fatal(err)
+	}
+	// A Workout deletion always wins over a reactivation.
+	deleted := syncing.NewID()
+	deletedRaw := exhaustIngest(t, f, deleted, 122)
+	if _, err = f.s.Pool.Exec(ctx, `INSERT INTO entity_tombstones(dataset_id,sample_type,sample_uuid,deleted_rev,reason)
+		VALUES($1,$2,$3,1,'explicit_delete')`, f.p.DatasetID, syncing.WorkoutType, deleted); err != nil {
+		t.Fatal(err)
+	}
+	var gone *syncing.Error
+	if body, err := f.s.AcceptWorkoutIngest(ctx, f.p, ingestEnvelope(t, deletedRaw), deletedRaw); body != nil ||
+		!errors.As(err, &gone) || gone.Code != "workout_deleted" {
+		t.Fatalf("deleted replay: %s %v", body, err)
+	}
+	dry, err := f.s.RequeueWorkoutIngests(ctx, f.p.DatasetID, syncing.WorkoutIngestAttemptsExhausted, false)
+	if err != nil || dry.Eligible != 1 || dry.Requeued != 1 || dry.Applied {
+		t.Fatalf("operator dry run: %+v %v", dry, err)
+	}
+	if _, state, _, _ := ingestRow(t, f.s, f.p.DatasetID, exhausted); state != "rejected" {
+		t.Fatalf("dry run changed the row: %s", state)
+	}
+	applied, err := f.s.RequeueWorkoutIngests(ctx, f.p.DatasetID, syncing.WorkoutIngestAttemptsExhausted, true)
+	if err != nil || applied.Eligible != 1 || applied.Requeued != 1 || applied.Remaining != 0 || !applied.Applied {
+		t.Fatalf("operator requeue: %+v %v", applied, err)
+	}
+	outcomes := processAllIngests(t, f.s)
+	if len(outcomes) != 1 || outcomes[0].WorkoutID != exhausted || outcomes[0].Status != "committed" {
+		t.Fatalf("requeued processing: %+v", outcomes)
+	}
+	if status := ingestStatus(t, f.s, f.p, deleted); status.IngestStatus != "deleted" {
+		t.Fatalf("deleted Workout status: %+v", status)
 	}
 }
 

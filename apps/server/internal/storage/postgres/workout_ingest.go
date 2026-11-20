@@ -83,7 +83,21 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 			if errorCode == "" {
 				errorCode = "workout_ingest_rejected"
 			}
-			return nil, syncing.Fail(409, errorCode)
+			if !syncing.WorkoutIngestReactivatable(errorCode) {
+				return nil, syncing.Fail(409, errorCode)
+			}
+			// The server, not the payload, failed. Queue the stored bytes
+			// again under their original receipt.
+			if err = workoutIngestBacklogRoom(ctx, tx, p.DatasetID, int64(len(raw))); err != nil {
+				return nil, err
+			}
+			var reactivated bool
+			if reactivated, err = reactivateWorkoutIngest(ctx, tx, p.DatasetID, envelope.WorkoutID, digest[:]); err != nil {
+				return nil, err
+			}
+			if !reactivated {
+				return nil, syncing.Fail(409, errorCode)
+			}
 		}
 		if err = tx.Commit(ctx); err != nil {
 			return nil, err
@@ -94,14 +108,8 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 		return nil, syncing.Fail(409, "workout_ingest_missing_receipt")
 	}
 
-	var pending int
-	var pendingBytes int64
-	if err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(sum(payload_bytes),0) FROM workout_ingests
-		WHERE dataset_id=$1 AND state='accepted'`, p.DatasetID).Scan(&pending, &pendingBytes); err != nil {
+	if err = workoutIngestBacklogRoom(ctx, tx, p.DatasetID, int64(len(raw))); err != nil {
 		return nil, err
-	}
-	if pending >= syncing.MaxWorkoutIngestBacklog || pendingBytes+int64(len(raw)) > syncing.MaxWorkoutIngestBacklogBytes {
-		return nil, syncing.WorkoutIngestBacklogExceeded()
 	}
 
 	var insertedAt time.Time
@@ -122,6 +130,32 @@ func (s *Store) AcceptWorkoutIngest(ctx context.Context, p syncing.Principal, en
 		return nil, err
 	}
 	return body, nil
+}
+
+// workoutIngestBacklogRoom enforces the parse backlog quota for one more
+// queued snapshot of the given size. Callers hold the dataset ingest lock.
+func workoutIngestBacklogRoom(ctx context.Context, tx pgx.Tx, dataset string, size int64) error {
+	var pending int
+	var pendingBytes int64
+	if err := tx.QueryRow(ctx, `SELECT count(*), COALESCE(sum(payload_bytes),0) FROM workout_ingests
+		WHERE dataset_id=$1 AND state='accepted'`, dataset).Scan(&pending, &pendingBytes); err != nil {
+		return err
+	}
+	if pending >= syncing.MaxWorkoutIngestBacklog || pendingBytes+size > syncing.MaxWorkoutIngestBacklogBytes {
+		return syncing.WorkoutIngestBacklogExceeded()
+	}
+	return nil
+}
+
+// reactivateWorkoutIngest queues one rejected snapshot again through
+// rai_reactivate_workout_ingest: attempts restart and the row is due at once.
+// Only reactivatable codes qualify, the raw bytes must still be stored and a
+// Workout deletion always wins. The accepted_at receipt is unchanged. Callers
+// hold the dataset ingest lock and check the quota.
+func reactivateWorkoutIngest(ctx context.Context, tx pgx.Tx, dataset, workoutID string, digest []byte) (bool, error) {
+	var reactivated bool
+	err := tx.QueryRow(ctx, `SELECT rai_reactivate_workout_ingest($1,$2,$3)`, dataset, workoutID, digest).Scan(&reactivated)
+	return reactivated, err
 }
 
 func ingestAcceptedReceipt(workoutID string, acceptedAt time.Time) (json.RawMessage, error) {
@@ -243,8 +277,6 @@ func (s *Store) WorkoutIngestStatuses(ctx context.Context, p syncing.Principal, 
 	return out, rows.Err()
 }
 
-const workoutIngestAttemptsExhausted = "processing_attempts_exhausted"
-
 type workoutIngestClaim struct {
 	id             int64
 	datasetID      string
@@ -323,9 +355,9 @@ func (s *Store) ProcessNextWorkoutIngest(ctx context.Context) (syncing.WorkoutIn
 	switch {
 	case !permanent && claim.attempts < syncing.WorkoutIngestAttempts:
 		state, status = "accepted", "retry"
-		next = time.Now().Add(syncing.WorkoutIngestRetryDelay << (claim.attempts - 1))
+		next = time.Now().Add(syncing.WorkoutIngestRetryDelay(claim.attempts))
 	case !permanent:
-		outcome.ErrorCode = workoutIngestAttemptsExhausted
+		outcome.ErrorCode = syncing.WorkoutIngestAttemptsExhausted
 	}
 	applied, finishErr := s.finishWorkoutIngest(ctx, claim, state, outcome.ErrorCode, code == "workout_deleted", next)
 	if finishErr != nil {
@@ -437,9 +469,92 @@ func (s *Store) RecoverExpiredWorkoutIngests(ctx context.Context) (int, error) {
 			finished_at=clock_timestamp(), lease_until=NULL
 		WHERE state='accepted' AND attempts >= $1
 			AND (lease_until IS NULL OR lease_until <= clock_timestamp())`,
-		syncing.WorkoutIngestAttempts, workoutIngestAttemptsExhausted)
+		syncing.WorkoutIngestAttempts, syncing.WorkoutIngestAttemptsExhausted)
 	if err != nil {
 		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// WorkoutIngestRequeue is the count-only result of an operator requeue. It
+// never carries Workout identities or payload bytes.
+type WorkoutIngestRequeue struct {
+	Code      string `json:"code"`
+	Eligible  int    `json:"eligible"`
+	Requeued  int    `json:"requeued"`
+	Remaining int    `json:"remaining"`
+	Applied   bool   `json:"applied"`
+}
+
+// RequeueWorkoutIngests is the operator path for snapshots the server failed
+// to process, for example after a faulty worker release was fixed. It queues
+// rejected rows with a reactivatable code in acceptance order while the
+// backlog quota has room; the rest stay rejected for a later run. Without
+// apply it only counts. Receipts, raw bytes and deletions are untouched.
+func (s *Store) RequeueWorkoutIngests(ctx context.Context, dataset, code string, apply bool) (WorkoutIngestRequeue, error) {
+	out := WorkoutIngestRequeue{Code: code}
+	if !syncing.ValidID(dataset) || !syncing.WorkoutIngestReactivatable(code) {
+		return out, syncing.Fail(422, "workout_ingest_requeue_invalid")
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('rai.workout_ingest:'||$1, 0))`, dataset); err != nil {
+		return out, err
+	}
+	rows, err := tx.Query(ctx, `SELECT i.id, i.payload_bytes FROM workout_ingests i
+		WHERE i.dataset_id=$1 AND i.state='rejected' AND i.error_code=$2 AND i.raw_json IS NOT NULL
+			AND NOT EXISTS(SELECT 1 FROM entity_tombstones t WHERE t.dataset_id=i.dataset_id
+				AND t.sample_type=$3 AND t.sample_uuid=i.workout_uuid)
+		ORDER BY i.id`, dataset, code, syncing.WorkoutType)
+	if err != nil {
+		return out, err
+	}
+	type candidate struct {
+		id    int64
+		bytes int64
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		return c, row.Scan(&c.id, &c.bytes)
+	})
+	if err != nil {
+		return out, err
+	}
+	var pending int
+	var pendingBytes int64
+	if err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(sum(payload_bytes),0) FROM workout_ingests
+		WHERE dataset_id=$1 AND state='accepted'`, dataset).Scan(&pending, &pendingBytes); err != nil {
+		return out, err
+	}
+	ids := make([]int64, 0, len(candidates))
+	for _, c := range candidates {
+		if pending >= syncing.MaxWorkoutIngestBacklog || pendingBytes+c.bytes > syncing.MaxWorkoutIngestBacklogBytes {
+			break
+		}
+		ids = append(ids, c.id)
+		pending++
+		pendingBytes += c.bytes
+	}
+	out.Eligible, out.Requeued, out.Remaining = len(candidates), len(ids), len(candidates)-len(ids)
+	if !apply || len(ids) == 0 {
+		return out, nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE workout_ingests
+		SET state='accepted', attempts=0, error_code=NULL, finished_at=NULL, lease_until=NULL,
+			next_attempt_at=clock_timestamp()
+		WHERE dataset_id=$1 AND id=ANY($2::bigint[]) AND state='rejected' AND error_code=$3`, dataset, ids, code)
+	if err != nil {
+		return out, err
+	}
+	if tag.RowsAffected() != int64(len(ids)) {
+		return out, errors.New("workout ingest requeue changed concurrently")
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return out, err
+	}
+	out.Applied = true
+	return out, nil
 }

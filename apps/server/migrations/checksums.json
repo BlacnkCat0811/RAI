@@ -71,5 +71,6 @@
   "00070_daily_history_streams.sql": "d52c7c945bdefe3c35e456d06f608af8f55fb463516085141b772f27d1ea4104",
   "00071_daily_raw_requests.sql": "ea18bf14bfc5073a3cdcd8120f192c21399edcc140c8c3fb51812ed589c0bd29",
   "00072_workout_pace_reviews_v2.sql": "0e6337f641819cb337cf8b84ab6388b073fb4f783c76e35b8766cd21ac02723e",
-  "00073_workout_ingest_snapshots.sql": "8624088375fc5c81a60726f348e4ba16bf2cbe7d8ddd97317bac56271bdca569"
+  "00073_workout_ingest_snapshots.sql": "8624088375fc5c81a60726f348e4ba16bf2cbe7d8ddd97317bac56271bdca569",
+  "00074_workout_ingest_reactivation.sql": "410d6f0cacc0a131f61454ce366d1e43321f2bd3774e7ace764c1271882c2fbf"
 }

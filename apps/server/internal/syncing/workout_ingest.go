@@ -13,12 +13,45 @@ const (
 	MaxWorkoutIngestBacklogBytes           int64 = 512 << 20
 	WorkoutIngestLease                           = 90 * time.Second
 	WorkoutIngestProcessingBudget                = 60 * time.Second
-	WorkoutIngestAttempts                        = 3
+	WorkoutIngestAttempts                        = len(workoutIngestRetryDelays) + 1
 	WorkoutIngestDecodeBudget                    = 15 * time.Second
-	WorkoutIngestRetryDelay                      = 5 * time.Second
 	workoutIngestAcceptBacklogRetrySeconds       = 5
 	MaxIngestStatusBatch                         = 200
 )
+
+// workoutIngestRetryDelays is the wait after each transient failure. The
+// schedule spans about seven hours, long enough to notice and roll back a
+// faulty worker release or ride out a database outage before a snapshot is
+// given up as processing_attempts_exhausted.
+var workoutIngestRetryDelays = [...]time.Duration{
+	5 * time.Second, 30 * time.Second, 5 * time.Minute, time.Hour, 6 * time.Hour,
+}
+
+// WorkoutIngestRetryDelay is the wait before the next claim after transient
+// failure number attempt (1-based). It is zero once no attempt is left.
+func WorkoutIngestRetryDelay(attempt int) time.Duration {
+	if attempt < 1 || attempt > len(workoutIngestRetryDelays) {
+		return 0
+	}
+	return workoutIngestRetryDelays[attempt-1]
+}
+
+// WorkoutIngestAttemptsExhausted is the rejection of a snapshot whose
+// transient processing failures used up every attempt.
+const WorkoutIngestAttemptsExhausted = "processing_attempts_exhausted"
+
+// WorkoutIngestReactivatable reports whether a rejection says nothing about
+// the payload: the server failed to process it, so the same bytes may be
+// queued again. Client bytes are deterministic, so without this an exact
+// re-upload of such a snapshot could only ever repeat the rejection. Content
+// rejections (validation, identity, fencing, deletion) stay final.
+func WorkoutIngestReactivatable(code string) bool {
+	switch code {
+	case WorkoutIngestAttemptsExhausted, "json_decode_timeout":
+		return true
+	}
+	return false
+}
 
 // WorkoutIngestEnvelope is the wire-only identity of a protocol-6 payload. It
 // proves UTF-8, no duplicate keys, bounded nesting, protocol 6 and the four

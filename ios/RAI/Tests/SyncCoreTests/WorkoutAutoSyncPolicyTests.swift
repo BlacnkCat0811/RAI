@@ -66,4 +66,15 @@ struct WorkoutAutoSyncPolicyTests {
         let workout = WorkoutAutoSyncPolicy.Candidate(id: "a", end: at(60))
         #expect(policy.due(candidates: [workout], accepted: [:], rejected: ["a"], now: now).isEmpty)
     }
+
+    /// Only a server processing failure may be sent again by hand: the server
+    /// queues the identical bytes again. Content rejections would repeat 409.
+    @Test func onlyServerProcessingFailuresAreWorthResending() {
+        #expect(WorkoutRemoteStatus.retryableRejection("processing_attempts_exhausted"))
+        #expect(WorkoutRemoteStatus.retryableRejection("json_decode_timeout"))
+        for code in [nil, "", "workout_ingest_rejected", "unsupported_payload", "workout_ingest_mismatch",
+                     "workout_identity_conflict", "collector_fenced", "workout_deleted", "processing_failed"] {
+            #expect(!WorkoutRemoteStatus.retryableRejection(code))
+        }
+    }
 }
