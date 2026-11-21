@@ -808,7 +808,7 @@ private struct DetailRow: View {
 }
 
 @MainActor private func detailCard<Content: View>(
-  _ title: String, icon: String, level: RAIGlassLevel = .light, @ViewBuilder _ content: () -> Content
+  _ title: String, icon: String, level: RAIGlassLevel = .standard, @ViewBuilder _ content: () -> Content
 ) -> some View {
   VStack(alignment: .leading, spacing: 12) {
     CardHeading(title: title, icon: icon)

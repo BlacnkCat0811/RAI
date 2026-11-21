@@ -1483,7 +1483,7 @@ struct RunningFitnessDetailView: View {
           Text(RunningFitnessText.singleStatus(run.status)).font(.caption2).foregroundStyle(RAIColors.secondary)
         }
       }
-    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("runningFitness.singles")
   }
 
@@ -1505,7 +1505,7 @@ struct RunningFitnessDetailView: View {
       } else {
         Text("正在读取…").font(.caption).foregroundStyle(RAIColors.secondary)
       }
-    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
   }
 
   private func researchRow(_ item: AthleteDiagnosticItem) -> some View {
@@ -1812,7 +1812,7 @@ struct TrainingLoadDetailView: View {
           }
         }.chartYAxis(.hidden).frame(height: 130)
       }
-    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
   }
 
   private func legend(_ title: String, _ color: Color, dashed: Bool) -> some View {

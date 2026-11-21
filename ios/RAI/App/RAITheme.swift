@@ -293,13 +293,14 @@ enum RAIBackdrop {
   }
 
   /// The tab illustrations fade into pale cloud below the figure; the detail
-  /// illustrations are detailed edge to edge, so they get a painted-in veil instead.
-  /// Darker scenes (dusk, storm-lit meadow) need more lift behind graphite text.
+  /// illustrations are detailed edge to edge, so darker scenes get a light lift
+  /// behind graphite text while keeping the illustration sharp for glass refraction.
   var veil: Double {
     switch self {
-    case .snowfield, .forest: 1
-    case .meadow: 1.15
-    case .dusk: 1.3
+    case .snowfield: 0.25
+    case .forest: 0.35
+    case .meadow: 0.45
+    case .dusk: 0.55
     default: 0
     }
   }
@@ -316,27 +317,12 @@ private struct IllustratedBackdrop: View {
       ZStack {
         picture(size)
         if veil > 0 {
-          // The tab illustrations are painted soft and pale behind the cards. Detail
-          // illustrations are sharp edge to edge, so recreate that: crisp at the top,
-          // blurring and lifting toward white where cards sit, so glass shows only colour.
-          picture(size)
-            .blur(radius: 22, opaque: true)
-            .mask {
-              LinearGradient(
-                stops: [
-                  .init(color: .clear, location: 0.06),
-                  .init(color: .black, location: 0.22),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-              )
-            }
           LinearGradient(
             stops: [
-              .init(color: .white.opacity(0.08 * veil), location: 0),
-              .init(color: .white.opacity(0.02 * veil), location: 0.12),
-              .init(color: .white.opacity(0.24 * veil), location: 0.36),
-              .init(color: .white.opacity(0.34 * veil), location: 1),
+              .init(color: .white.opacity(0.04 * veil), location: 0),
+              .init(color: .white.opacity(0.02 * veil), location: 0.16),
+              .init(color: .white.opacity(0.14 * veil), location: 0.45),
+              .init(color: .white.opacity(0.22 * veil), location: 1),
             ],
             startPoint: .top,
             endPoint: .bottom
@@ -425,7 +411,7 @@ struct RAIGlassSurface: ViewModifier {
           let glass = Glass.clear.tint(Color.white.opacity(whiteTint))
           Color.clear
             .glassEffect(tappable ? glass.interactive() : glass, in: shape)
-            .background(photoBackdrop ? RAIColors.surface.opacity(0.30) : .clear, in: shape)
+            .background(photoBackdrop ? Color.white.opacity(0.10) : .clear, in: shape)
         }
     } else {
       content
@@ -456,9 +442,9 @@ struct RAIGlassSurface: ViewModifier {
   private var whiteTint: Double {
     switch level {
     case .none: return 0
-    case .light: return 0.28
-    case .standard: return 0.20
-    case .prominent: return 0.12
+    case .light: return 0.18
+    case .standard: return 0.14
+    case .prominent: return 0.10
     case .floating: return 0.06
     }
   }
@@ -471,7 +457,7 @@ struct RAIGlassSurface: ViewModifier {
       // Pre-iOS 26: frosted material plus the same white tint as the native glass.
       shape
         .fill(.ultraThinMaterial)
-        .opacity(photoBackdrop ? 0.58 : 1)
+        .opacity(photoBackdrop ? 0.45 : 1)
         .overlay { shape.fill(Color.white.opacity(whiteTint)) }
     } else {
       shape.fill(
@@ -480,7 +466,7 @@ struct RAIGlassSurface: ViewModifier {
           startPoint: .topLeading,
           endPoint: .bottomTrailing
         )
-      ).opacity(photoBackdrop ? 0.70 : 1)
+      ).opacity(photoBackdrop ? 0.62 : 1)
     }
   }
 
@@ -524,9 +510,9 @@ struct RAIGlassSurface: ViewModifier {
   private var reflectionTopOpacity: Double {
     switch level {
     case .none: return 0
-    case .light: return 0.14
-    case .standard: return 0.22
-    case .prominent: return 0.30
+    case .light: return 0.22
+    case .standard: return 0.28
+    case .prominent: return 0.34
     case .floating: return 0.38
     }
   }
@@ -534,19 +520,19 @@ struct RAIGlassSurface: ViewModifier {
   private var reflectionMidOpacity: Double {
     switch level {
     case .none: return 0
-    case .light: return 0.03
-    case .standard: return 0.055
-    case .prominent: return 0.08
-    case .floating: return 0.10
+    case .light: return 0.05
+    case .standard: return 0.075
+    case .prominent: return 0.095
+    case .floating: return 0.11
     }
   }
 
   private var rimHighlightOpacity: Double {
     switch level {
     case .none: return 0
-    case .light: return 0.74
-    case .standard: return 0.88
-    case .prominent, .floating: return 0.96
+    case .light: return 0.84
+    case .standard: return 0.92
+    case .prominent, .floating: return 0.98
     }
   }
 
@@ -730,11 +716,29 @@ struct RAIDarkGlassSurface<S: InsettableShape>: View {
 /// Inner etched recess inside cards (no nested glass blur).
 struct RAIInnerSurface: ViewModifier {
   var radius: CGFloat = RAIRadius.inner
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.raiPhotoBackdrop) private var photoBackdrop
+
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-    content
-      .background(RAIColors.innerFill, in: shape)
-      .overlay { shape.strokeBorder(RAIColors.divider, lineWidth: 0.5) }
+    if photoBackdrop && !reduceTransparency {
+      content
+        .background(Color.white.opacity(0.24), in: shape)
+        .overlay {
+          shape.strokeBorder(
+            LinearGradient(
+              colors: [Color.white.opacity(0.68), RAIColors.divider],
+              startPoint: .topLeading,
+              endPoint: .bottomTrailing
+            ),
+            lineWidth: 0.65
+          )
+        }
+    } else {
+      content
+        .background(RAIColors.innerFill, in: shape)
+        .overlay { shape.strokeBorder(RAIColors.divider, lineWidth: 0.5) }
+    }
   }
 }
 

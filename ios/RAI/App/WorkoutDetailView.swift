@@ -48,7 +48,7 @@ struct WorkoutDetail: View {
           trainingEffectPanel(detail)
           referencePanel(detail)
           ForEach(WorkoutMetricKind.allCases) { metric in
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
               WorkoutSeriesChart(
                 metric: metric,
                 series: metric.series(series?.series ?? .empty),
@@ -57,9 +57,11 @@ struct WorkoutDetail: View {
                 emptyNote: emptyNote(metric)
               )
               if metric == .heartRate, let zones = detail.zoneSummary, !zones.heartRateExposure.isEmpty {
+                Divider().overlay(RAIColors.divider)
                 WorkoutZoneCard(title: "心率区间", coverage: zones.heartRateCoverage, exposure: zones.heartRateExposure, isHeartRate: true)
               }
               if metric == .pace {
+                Divider().overlay(RAIColors.divider)
                 if let analysis = detail.paceAnalysis {
                   WorkoutPaceAnalysisCard(analysis: analysis, stale: model.paceAnalysisStaleID == workout.id)
                 } else if model.paceAnalysisLoadingID == workout.id {
@@ -74,8 +76,11 @@ struct WorkoutDetail: View {
                     .accessibilityIdentifier("workout.zones.pace")
                 }
               }
-            }.padding(.vertical, 6)
-              .accessibilityIdentifier("workout.metric.\(metric.rawValue)")
+            }
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass()
+            .accessibilityIdentifier("workout.metric.\(metric.rawValue)")
           }
           segmentsOrSplits(detail: detail, series: series)
           if let dynamics = series?.dynamics { dynamicsPanel(dynamics) }
@@ -192,7 +197,7 @@ struct WorkoutDetail: View {
         Text("受控稳定跑不当作全力成绩，不校准能力参数。")
           .font(.caption).foregroundStyle(RAIColors.secondary)
       }.font(.subheadline).tint(RAIColors.graphite).accessibilityIdentifier("workout.effort.other")
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .confirmationDialog("这次跑步是？", isPresented: $confirmEffort, titleVisibility: .visible) {
         Button(RunningFitnessText.effortName("race")) { submitEffort("race") }
         // Tests count only through their main segment, so warm-up and
@@ -341,7 +346,7 @@ struct WorkoutDetail: View {
         Text(banner.detail).font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 0)
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("workout.freshnessStatus")
   }
 
@@ -354,7 +359,7 @@ struct WorkoutDetail: View {
     } else {
       Label(detail.workout.indoor == true ? "室内跑步，没有路线" : "这次跑步没有路线", systemImage: "map")
         .font(.footnote).foregroundStyle(RAIColors.secondary)
-        .frame(maxWidth: .infinity, minHeight: 72).raiGlass(.light)
+        .frame(maxWidth: .infinity, minHeight: 72).raiGlass()
         .accessibilityIdentifier("workout.route.empty")
     }
   }
@@ -524,7 +529,7 @@ struct WorkoutDetail: View {
           NavigationLink("检查心率设置") { HeartRateSettingsView(model: model) }
             .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
         }
-      }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.heartRateReference")
+      }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.heartRateReference")
     }
   }
 
@@ -609,7 +614,7 @@ struct WorkoutDetail: View {
         } else if !series.segmentNote.isEmpty {
           Text(series.segmentNote).font(.caption).foregroundStyle(RAIColors.secondary)
         }
-      }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.segments")
+      }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.segments")
     } else {
       splitPanel(series)
     }
@@ -656,7 +661,7 @@ struct WorkoutDetail: View {
           }.padding(.vertical, 7).overlay(alignment: .bottom) { Rectangle().fill(RAIColors.divider).frame(height: 1) }
         }
       }
-    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.splits")
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.splits")
   }
 
   private func dynamicsPanel(_ dynamics: RunningDynamics) -> some View {
@@ -692,7 +697,7 @@ struct WorkoutDetail: View {
         }
         if !dynamics.note.isEmpty { Text(dynamics.note).font(.caption2).foregroundStyle(RAIColors.secondary) }
       }
-    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.dynamics")
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.dynamics")
   }
 
   private func dynamicsAverage(_ metric: RunningDynamicsMetric) -> String {
@@ -739,7 +744,7 @@ struct WorkoutDetail: View {
             .font(.caption2).foregroundStyle(RAIColors.secondary)
         }
       }
-    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.quality")
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.quality")
   }
 
   private func overridePanel(_ override: WorkoutOverride) -> some View {
@@ -756,7 +761,7 @@ struct WorkoutDetail: View {
       if !override.conditionTags.isEmpty { Text("状态标签：\(override.conditionTags.joined(separator: "、"))") }
       if let note = override.note, !note.isEmpty { Text(note) }
     }.font(.footnote).foregroundStyle(RAIColors.secondary)
-      .padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light).accessibilityIdentifier("workout.override")
+      .padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.override")
   }
 
   private func summaryMetric(_ title: String, _ value: String) -> some View {
@@ -942,7 +947,7 @@ struct WorkoutRouteMap: View {
       }
       .mapStyle(.standard(elevation: .flat, emphasis: .muted))
       .mapControlVisibility(.hidden)
-      .saturation(0)
+      .saturation(0.45)
       .allowsHitTesting(interactive)
       if !interactive {
         Color.clear.contentShape(Rectangle()).onTapGesture { interactive = true }
@@ -957,9 +962,9 @@ struct WorkoutRouteMap: View {
         }.padding(8).accessibilityLabel("锁定地图，恢复上下滑动翻页")
       }
     }
-    .frame(height: 230)
+    .frame(height: 200)
     .clipShape(RoundedRectangle(cornerRadius: RAIRadius.tile, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: RAIRadius.tile, style: .continuous).stroke(RAIColors.glassInteractiveEdge, lineWidth: 0.75))
+    .overlay(RoundedRectangle(cornerRadius: RAIRadius.tile, style: .continuous).stroke(RAIColors.glassHighlightTop, lineWidth: 0.85))
     .accessibilityValue("公里标记：\(route.kilometerMarkers.map { "\($0.kilometer) 公里" }.joined(separator: "、"))")
   }
 }
@@ -1047,7 +1052,7 @@ struct WorkoutSeriesChart: View {
           .padding(.vertical, 6)
           .raiGlass(.floating, radius: RAIRadius.control)
       }
-    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+    }.frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityIdentifier("workout.series.\(metric.rawValue)")
   }
 
