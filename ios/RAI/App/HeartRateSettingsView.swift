@@ -6,6 +6,7 @@ import ProductCore
 struct HeartRateSettingsView: View {
   @Bindable var model: ProductModel
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var maximum = ""
   @State private var resting = ""
   @State private var originalMax: JSON?
@@ -22,79 +23,142 @@ struct HeartRateSettingsView: View {
   @State private var message: String?
 
   var body: some View {
-    Form {
-      Section {
-        heartRateField("最大心率", placeholder: "填写最大心率", value: $maximum, id: "hr-settings.max")
-        heartRateField("静息心率", placeholder: "可留空", value: $resting, id: "hr-settings.resting")
-      } header: { Text("心率设置") } footer: {
-        Text("填写后固定使用，直到你再次修改。静息心率留空时，自动参考健康数据。保存后从今天起用于计算。")
-      }.raiFormRow()
-      if loading {
-        Section { ProgressView("正在读取设置…") }.raiFormRow()
-      } else if loadFailed {
-        Section {
-          Text("暂时无法读取心率设置，请重试。")
-          Button("重新读取") { Task { await load() } }.buttonStyle(RAIFormButtonStyle())
-        }.raiFormRow()
-      }
-      if maximumSuggestion != nil || restingSuggestion != nil {
-        Section {
-          if let value = maximumSuggestion {
-            VStack(alignment: .leading, spacing: 8) {
-              Text("最大心率建议 · \(Int(value)) bpm").font(.headline).foregroundStyle(RAIColors.primary)
-              Text("跑步中观测到更高的连续 30 秒心率中位数，可作为最大心率参考。")
-                .font(.footnote).foregroundStyle(RAIColors.secondary)
-              Button("采用为最大心率") { maximum = String(Int(value)); adoptedMax = value }
-                .buttonStyle(RAIFormButtonStyle())
-                .accessibilityIdentifier("hr-settings.use-observed")
-            }
-          }
-          if let value = restingSuggestion {
-            VStack(alignment: .leading, spacing: 8) {
-              Text("静息心率建议 · \(Int(value)) bpm").font(.headline).foregroundStyle(RAIColors.primary)
-              Text("近期健康数据中有 \(observedRest?["sampleDays"].integer ?? 0) 天静息心率观测，数值较稳定。")
-                .font(.footnote).foregroundStyle(RAIColors.secondary)
-              Button("采用为静息心率") { resting = String(Int(value)); adoptedRest = value }
-                .buttonStyle(RAIFormButtonStyle())
-                .accessibilityIdentifier("hr-settings.use-resting-observed")
-            }
-          }
-        } header: { Text("心率建议") } footer: {
-          Text("采用建议只会填入数值，点保存后生效。")
-        }.raiFormRow()
-      }
-      Section {
-        if !loading && !loadFailed && !supported { Text("服务器暂不支持心率设置，请更新服务器后再保存。") }
-        if let validationMessage {
-          Label(validationMessage, systemImage: "exclamationmark.triangle.fill")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(RAIColors.primary)
+    ScrollView {
+      VStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+        VStack(alignment: .leading, spacing: 14) {
+          CardHeading(title: "心率设置", icon: "heart")
+          heartRateField("最大心率", placeholder: "填写最大心率", value: $maximum, id: "hr-settings.max")
+          Divider().overlay(RAIColors.divider)
+          heartRateField("静息心率", placeholder: "可留空", value: $resting, id: "hr-settings.resting")
+          Text("填写后固定使用，直到你再次修改。静息心率留空时，自动参考健康数据。保存后从今天起用于计算。")
+            .font(.caption)
+            .foregroundStyle(RAIColors.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        if let message { Text(message).font(.footnote).foregroundStyle(RAIColors.graphite) }
-        Button(busy ? "保存中…" : "保存") { save() }
-          .buttonStyle(RAIFormButtonStyle())
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass(.prominent)
+
+        if loading {
+          HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("正在读取设置…").font(.subheadline).foregroundStyle(RAIColors.secondary)
+          }
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass()
+        } else if loadFailed {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("暂时无法读取心率设置，请重试。")
+              .font(.subheadline)
+              .foregroundStyle(RAIColors.primary)
+              .fixedSize(horizontal: false, vertical: true)
+            Button("重新读取") { Task { await load() } }
+              .buttonStyle(RAISecondaryButtonStyle())
+          }
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass()
+        }
+
+        if maximumSuggestion != nil || restingSuggestion != nil {
+          VStack(alignment: .leading, spacing: 12) {
+            CardHeading(title: "心率建议", icon: "sparkles")
+            if let value = maximumSuggestion {
+              VStack(alignment: .leading, spacing: 8) {
+                Text("最大心率建议 · \(Int(value)) bpm")
+                  .font(.headline)
+                  .foregroundStyle(RAIColors.primary)
+                Text("跑步中观测到更高的连续 30 秒心率中位数，可作为最大心率参考。")
+                  .font(.footnote)
+                  .foregroundStyle(RAIColors.secondary)
+                  .fixedSize(horizontal: false, vertical: true)
+                Button("采用为最大心率") { maximum = String(Int(value)); adoptedMax = value }
+                  .buttonStyle(RAISecondaryButtonStyle())
+                  .accessibilityIdentifier("hr-settings.use-observed")
+              }
+            }
+            if maximumSuggestion != nil && restingSuggestion != nil {
+              Divider().overlay(RAIColors.divider)
+            }
+            if let value = restingSuggestion {
+              VStack(alignment: .leading, spacing: 8) {
+                Text("静息心率建议 · \(Int(value)) bpm")
+                  .font(.headline)
+                  .foregroundStyle(RAIColors.primary)
+                Text("近期健康数据中有 \(observedRest?["sampleDays"].integer ?? 0) 天静息心率观测，数值较稳定。")
+                  .font(.footnote)
+                  .foregroundStyle(RAIColors.secondary)
+                  .fixedSize(horizontal: false, vertical: true)
+                Button("采用为静息心率") { resting = String(Int(value)); adoptedRest = value }
+                  .buttonStyle(RAISecondaryButtonStyle())
+                  .accessibilityIdentifier("hr-settings.use-resting-observed")
+              }
+            }
+            Text("采用建议只会填入数值，点保存后生效。")
+              .font(.caption)
+              .foregroundStyle(RAIColors.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass()
+        }
+
+        if !loading && !loadFailed && !supported {
+          RAINotice(text: "服务器暂不支持心率设置，请更新服务器后再保存。")
+        }
+        if let validationMessage {
+          RAINotice(text: validationMessage)
+        }
+        if let message {
+          RAINotice(text: message, kind: .info)
+        }
+        if model.pendingModelInput != nil {
+          RAINotice(text: "上一次修改正在提交，联网后会自动完成。", kind: .info)
+        }
+        RAIPrimaryButton(title: busy ? "保存中…" : "保存", icon: "checkmark") { save() }
           .disabled(!valid || busy || loading || !supported || loadFailed)
           .accessibilityIdentifier("hr-settings.save")
-        if model.pendingModelInput != nil {
-          Text("上一次修改正在提交，联网后会自动完成。").font(.footnote).foregroundStyle(RAIColors.secondary)
-        }
-      }.raiFormRow()
+      }.raiPagePadding()
     }
-    .scrollContentBackground(.hidden)
-    .listRowSeparatorTint(RAIColors.divider)
+    .scrollDismissesKeyboard(.interactively)
     .tint(RAIColors.graphite)
-    .navigationTitle("静息与最大心率").raiScreen(.forest).accessibilityIdentifier("screen.hr-settings")
-      .disabled(busy)
-      .task { await load() }
+    .navigationTitle("静息与最大心率")
+    .navigationBarTitleDisplayMode(.inline)
+    .raiScreen(.forest)
+    .accessibilityIdentifier("screen.hr-settings")
+    .disabled(busy)
+    .task { await load() }
   }
 
   private func heartRateField(_ title: String, placeholder: String, value: Binding<String>, id: String) -> some View {
-    LabeledContent(title) {
-      HStack {
-        TextField(placeholder, text: value).keyboardType(.numberPad).multilineTextAlignment(.trailing)
-          .accessibilityLabel(title).accessibilityIdentifier(id)
-        Text("bpm").foregroundStyle(RAIColors.secondary)
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+    return layout {
+      Text(title)
+        .font(RAITypography.rowTitle)
+        .foregroundStyle(RAIColors.primary)
+      if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+      HStack(spacing: 6) {
+        TextField(placeholder, text: value)
+          .keyboardType(.numberPad)
+          .textFieldStyle(.plain)
+          .font(.subheadline)
+          .monospacedDigit()
+          .foregroundStyle(RAIColors.primary)
+          .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+          .accessibilityLabel(title)
+          .accessibilityIdentifier(id)
+        Text("bpm")
+          .font(.caption)
+          .foregroundStyle(RAIColors.secondary)
       }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 9)
+      .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 170)
+      .raiInnerSurface(radius: RAIRadius.control)
     }.disabled(loading || loadFailed)
   }
   private var maximumSuggestion: Double? {

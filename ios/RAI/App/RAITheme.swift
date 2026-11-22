@@ -1038,6 +1038,34 @@ struct RAIRowLabel: View {
   }
 }
 
+/// Key-value row inside a glass card that stacks cleanly at accessibility text sizes.
+struct RAIFactRow: View {
+  let title: String
+  let value: String
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+    layout {
+      Text(title)
+        .font(.subheadline)
+        .foregroundStyle(RAIColors.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+      Text(value)
+        .font(.subheadline.weight(.medium))
+        .monospacedDigit()
+        .foregroundStyle(RAIColors.primary)
+        .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+  }
+}
+
 /// Unified monochrome status notice expressed through typography weight, icon, and surface contrast.
 struct RAINotice: View {
   enum Kind { case info, warning }

@@ -404,6 +404,7 @@ private struct ModelInputSheet: View {
   @Bindable var model: ProductModel
   let kind: ModelInputKind
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var sleepHours = "8"
   @State private var sourceEpoch = ""
   @State private var vo2Sources: [VO2SourceOption] = []
@@ -413,45 +414,99 @@ private struct ModelInputSheet: View {
 
   var body: some View {
     NavigationStack {
-      Form {
-        if kind == .sleepTarget {
-          Section("睡眠目标（小时）") {
-            TextField("目标睡眠时长", text: $sleepHours)
-            Text("你希望每晚睡多久，用于评估恢复情况。")
-              .font(.caption).foregroundStyle(RAIColors.secondary)
-          }.raiFormRow()
-        } else {
-          Section("Apple VO₂ 估计的来源") {
-            if vo2Sources.isEmpty {
-              Text("近一年没有同步到 Apple 的 VO₂ 估计。")
-                .font(.caption).foregroundStyle(RAIColors.secondary)
-            } else {
-              Picker("来源", selection: $sourceEpoch) {
-                ForEach(vo2Sources, id: \.sourceEpoch) { source in
-                  Text(vo2SourceLabel(source)).tag(source.sourceEpoch)
+      ScrollView {
+        VStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+          if kind == .sleepTarget {
+            let layout = typeSize.isAccessibilitySize
+              ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+              : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+            VStack(alignment: .leading, spacing: 12) {
+              CardHeading(title: "睡眠目标（小时）", icon: "bed.double")
+              layout {
+                Text("目标睡眠时长")
+                  .font(RAITypography.rowTitle)
+                  .foregroundStyle(RAIColors.primary)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                HStack(spacing: 6) {
+                  TextField("目标睡眠时长", text: $sleepHours)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(RAIColors.primary)
+                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+                  Text("小时").font(.caption).foregroundStyle(RAIColors.secondary)
                 }
-              }.pickerStyle(.inline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 150)
+                .raiInnerSurface(radius: RAIRadius.control)
+              }
+              Text("你希望每晚睡多久，用于评估恢复情况。")
+                .font(.caption)
+                .foregroundStyle(RAIColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Toggle("不再使用该来源", isOn: $selectionRevoked)
-            Text("通常会自动使用最近一直在记录的 Apple Watch；只有多个设备数据冲突时才需要在这里确认。")
-              .font(.caption).foregroundStyle(RAIColors.secondary)
-          }.raiFormRow()
-        }
-        if model.pendingModelInput != nil {
-          Text("上一次修改正在提交，联网后会自动完成。").font(.footnote).foregroundStyle(RAIColors.secondary)
-            .raiFormRow()
-        }
-        if let message {
-          Label(message, systemImage: "exclamationmark.triangle.fill")
-            .foregroundStyle(RAIColors.primary).font(.footnote.weight(.semibold)).raiFormRow()
-        }
-        Section {
-          Button(busy ? "保存中…" : "保存") { submit() }
-            .buttonStyle(RAIFormButtonStyle())
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass(.prominent)
+          } else {
+            VStack(alignment: .leading, spacing: 12) {
+              CardHeading(title: "Apple VO₂ 估计的来源", icon: "applewatch")
+              if vo2Sources.isEmpty {
+                Text("近一年没有同步到 Apple 的 VO₂ 估计。")
+                  .font(.caption)
+                  .foregroundStyle(RAIColors.secondary)
+                  .fixedSize(horizontal: false, vertical: true)
+              } else {
+                VStack(spacing: 8) {
+                  ForEach(vo2Sources, id: \.sourceEpoch) { source in
+                    let selected = sourceEpoch == source.sourceEpoch
+                    Button {
+                      sourceEpoch = source.sourceEpoch
+                    } label: {
+                      HStack(spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                          .font(.body)
+                          .foregroundStyle(selected ? RAIColors.primary : RAIColors.tertiary)
+                        Text(vo2SourceLabel(source))
+                          .font(.subheadline.weight(selected ? .semibold : .regular))
+                          .foregroundStyle(RAIColors.primary)
+                          .multilineTextAlignment(.leading)
+                          .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                      }
+                      .padding(12)
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .raiInnerSurface(radius: RAIRadius.control)
+                    }.buttonStyle(RAIPressStyle())
+                  }
+                }
+              }
+              Divider().overlay(RAIColors.divider)
+              Toggle("不再使用该来源", isOn: $selectionRevoked)
+                .font(RAITypography.rowTitle)
+                .tint(RAIColors.graphite)
+              Text("通常会自动使用最近一直在记录的 Apple Watch；只有多个设备数据冲突时才需要在这里确认。")
+                .font(.caption)
+                .foregroundStyle(RAIColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass(.prominent)
+          }
+          if model.pendingModelInput != nil {
+            RAINotice(text: "上一次修改正在提交，联网后会自动完成。", kind: .info)
+          }
+          if let message {
+            RAINotice(text: message)
+          }
+          RAIPrimaryButton(title: busy ? "保存中…" : "保存", icon: "checkmark") { submit() }
             .disabled(busy || !valid)
-        }.raiFormRow()
+        }.raiPagePadding()
       }
-      .scrollContentBackground(.hidden)
+      .scrollDismissesKeyboard(.interactively)
       .raiScreen()
       .tint(RAIColors.graphite)
       .task {
@@ -756,138 +811,353 @@ struct ProfileView: View {
   @State private var modelInput: ModelInputKind?
   @State private var hasHeartRateSuggestion = false
   @AppStorage(ExperimentalMetrics.key) private var showExperimental = false
+
   var body: some View {
-    Form {
-      Section {
-        RAIPageHeading(title: "我的")
-          .listRowInsets(EdgeInsets())
-          .listRowBackground(Color.clear)
-      }
-      Section("个人资料") {
-        LabeledContent("称呼") {
-          TextField("跑者", text: $name).multilineTextAlignment(.trailing)
-        }
-      }.raiFormRow()
-      Section {
-        NavigationLink {
-          HeartRateSettingsView(model: model)
-        } label: {
-          VStack(alignment: .leading, spacing: 4) {
-            Label("静息与最大心率", systemImage: "heart")
-            if hasHeartRateSuggestion {
-              Label("发现新的心率建议，点此确认", systemImage: "sparkles")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(RAIColors.graphite)
-                .accessibilityIdentifier("profile.hr-suggestion")
-            }
+    ScrollView {
+      VStack(spacing: RAISpacing.cardGap) {
+        RAIPageHeading(title: "我的").padding(.bottom, 8)
+        identityCard
+        trainingParametersCard
+        dataSyncCard
+        if !model.execution.string("executionID").isEmpty {
+          ProfileGlassCard(title: "训练执行", icon: "figure.run.circle") {
+            NavigationLink {
+              ExecutionView(model: model)
+            } label: {
+              ProfileGlassRow(title: "最近一次训练与反馈", icon: "checkmark.circle")
+            }.buttonStyle(RAIPressStyle())
           }
-        }.accessibilityIdentifier("profile.hr-settings")
-        Button {
-          modelInput = .sleepTarget
-        } label: {
-          Label("睡眠目标", systemImage: "bed.double")
-        }.disabled(!model.configured).accessibilityIdentifier("profile.model-input")
-        if let env = model.data.athlete?.externalVO2Max.envelope,
-          ([env.modelStatus.rawValue] + env.reasonCodes.map(\.rawValue) + env.productReasonCodes.map(\.rawValue))
-            .contains(where: { ["source_selection_required", "source_conflict"].contains($0) }) {
-          // Normally chosen automatically; only an unresolved conflict asks.
-          Button {
-            modelInput = .vo2Source
-          } label: {
-            VStack(alignment: .leading, spacing: 4) {
-              Label("Apple VO₂ 来源", systemImage: "applewatch")
-              Text("多个设备的 VO₂ 数据不一致，点此确认使用哪一个")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(RAIColors.graphite)
-            }
-          }.disabled(!model.configured).accessibilityIdentifier("profile.vo2-source")
         }
-      } header: {
-        Text("训练参数")
-      } footer: {
-        Text("最大心率用于计算训练负荷、准备度和心率区间，建议最先填写。")
-      }.raiFormRow()
-      Section {
-        NavigationLink {
-          WorkoutSyncView(model: sync)
-        } label: {
-          Label("跑步记录同步", systemImage: "figure.run")
-        }.accessibilityIdentifier("profile.workout-sync")
-        NavigationLink {
-          SyncView(model: sync)
-        } label: {
-          Label("服务器与健康授权", systemImage: "server.rack")
-        }.accessibilityIdentifier("profile.sync")
-        Button {
-          Task { await model.reconnect() }
-        } label: {
-          Label(model.loading ? "正在刷新…" : "重新连接并刷新", systemImage: "arrow.clockwise")
-        }.disabled(model.loading)
-      } header: {
-        Text("数据与同步")
-      } footer: {
-        Text(sync.activeSessionID == nil ? "尚未连接服务器。" : "新的跑步会在结束约 1 分钟后自动上传。")
-      }.raiFormRow()
-      if !model.execution.string("executionID").isEmpty {
-        Section("训练执行") {
-          NavigationLink {
-            ExecutionView(model: model)
-          } label: {
-            Label("最近一次训练与反馈", systemImage: "checkmark.circle")
+        if model.pending != nil && model.conflict {
+          VStack(alignment: .leading, spacing: 10) {
+            CardHeading(title: "训练计划已更新", icon: "exclamationmark.triangle")
+            Text("有一次修改和最新计划冲突，没有保存。")
+              .font(.footnote)
+              .foregroundStyle(RAIColors.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+            Button("查看最新计划") { Task { await model.reviewConflict() } }
+              .buttonStyle(RAISecondaryButtonStyle())
           }
-        }.raiFormRow()
-      }
-      if model.pending != nil && model.conflict {
-        Section("训练计划已更新") {
-          Text("有一次修改和最新计划冲突，没有保存。").font(.footnote)
-          Button("查看最新计划") { Task { await model.reviewConflict() } }
-        }.raiFormRow()
-      }
-      #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.environment["RAI_SYNTHETIC_ACCEPTANCE"] == "1" {
-          Section("验收诊断") {
-            Text(
-              "图形加速=\(RAIRenderer.metalAvailable ? "可用" : "不可用")，动态效果=\(reduced ? "减弱" : "正常")，透明度=\(opaque ? "降低" : "正常")，字号=\(typeSize.isAccessibilitySize ? "辅助功能字号" : "标准字号")"
-            )
-            .accessibilityIdentifier("profile.a11y")
-          }.raiFormRow()
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass()
         }
-      #endif
-      Section {
-        NavigationLink {
-          MetricsExplainerView()
-        } label: {
-          Label("指标说明", systemImage: "info.circle")
-        }.accessibilityIdentifier("profile.explainer")
-        Toggle("显示实验指标", isOn: $showExperimental)
-          .accessibilityIdentifier("profile.experimental")
-        LabeledContent("版本", value: appVersion)
-      } header: {
-        Text("关于")
-      } footer: {
-        Text("RAI 只读取健康数据，不会写入或删除健康 App 中的记录。分析与训练建议由你自己的服务器计算。")
-      }.raiFormRow()
-      if let error = model.error { Section { RAINotice(text: error) }.raiFormRow() }
-    }.scrollContentBackground(.hidden)
-      .contentMargins(.top, RAISpacing.pageTop, for: .scrollContent)
-      .listSectionSpacing(RAISpacing.cardGap)
-      .raiTabScreen(.profile).accessibilityIdentifier("screen.profile")
-      .sheet(item: $modelInput) { ModelInputSheet(model: model, kind: $0).raiSheet() }
-      .task(id: model.statisticsRevision) {
-        let (response, supported) = await model.loadHRSettingsV3()
-        guard let response, supported else { hasHeartRateSuggestion = false; return }
-        let saved = response["savedHRSettings"]
-        let maximum = saved["maxHR"].number("value") ?? response["hrReference"].number("maxHR")
-        let resting = saved["restingHR"]["manualValue"].number("value") ?? response["hrReference"].number("restingHR")
-        hasHeartRateSuggestion = HRSettingDraft.maximumSuggestion(response["observedMaxHR"], current: maximum) != nil
-          || HRSettingDraft.restingSuggestion(response["observedRestingHR"], current: resting, maximum: maximum) != nil
-      }
+        #if DEBUG && targetEnvironment(simulator)
+          if ProcessInfo.processInfo.environment["RAI_SYNTHETIC_ACCEPTANCE"] == "1" {
+            VStack(alignment: .leading, spacing: 8) {
+              CardHeading(title: "验收诊断", icon: "wrench.and.screwdriver")
+              Text(
+                "图形加速=\(RAIRenderer.metalAvailable ? "可用" : "不可用")，动态效果=\(reduced ? "减弱" : "正常")，透明度=\(opaque ? "降低" : "正常")，字号=\(typeSize.isAccessibilitySize ? "辅助功能字号" : "标准字号")"
+              )
+              .font(.caption)
+              .foregroundStyle(RAIColors.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("profile.a11y")
+            }
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass()
+          }
+        #endif
+        aboutCard
+        if let error = model.error {
+          RAINotice(text: error)
+        }
+      }.raiPagePadding()
+    }
+    .scrollDismissesKeyboard(.interactively)
+    .raiTabScreen(.profile)
+    .accessibilityIdentifier("screen.profile")
+    .sheet(item: $modelInput) { ModelInputSheet(model: model, kind: $0).raiSheet() }
+    .task(id: model.statisticsRevision) {
+      let (response, supported) = await model.loadHRSettingsV3()
+      guard let response, supported else { hasHeartRateSuggestion = false; return }
+      let saved = response["savedHRSettings"]
+      let maximum = saved["maxHR"].number("value") ?? response["hrReference"].number("maxHR")
+      let resting = saved["restingHR"]["manualValue"].number("value") ?? response["hrReference"].number("restingHR")
+      hasHeartRateSuggestion = HRSettingDraft.maximumSuggestion(response["observedMaxHR"], current: maximum) != nil
+        || HRSettingDraft.restingSuggestion(response["observedRestingHR"], current: resting, maximum: maximum) != nil
+    }
   }
+
+  private var identityCard: some View {
+    let connected = sync.activeSessionID != nil || model.previewOnly
+    let headerLayout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+      : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+    let fieldLayout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+    return VStack(alignment: .leading, spacing: 14) {
+      headerLayout {
+        CardHeading(title: "个人资料", icon: "person.crop.circle")
+        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+        RAITag(
+          text: connected ? "已连接" : "未连接",
+          tone: connected ? .neutral : .emphasis,
+          icon: connected ? "checkmark" : "wifi.slash"
+        )
+      }
+      Divider().overlay(RAIColors.divider)
+      fieldLayout {
+        Text("称呼")
+          .font(RAITypography.rowTitle)
+          .foregroundStyle(RAIColors.primary)
+        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+        TextField("跑者", text: $name)
+          .textFieldStyle(.plain)
+          .submitLabel(.done)
+          .font(.subheadline)
+          .foregroundStyle(RAIColors.primary)
+          .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 180)
+          .raiInnerSurface(radius: RAIRadius.control)
+      }
+    }
+    .padding(RAISpacing.cardPadding)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .raiGlass(.prominent)
+  }
+
+  private var trainingParametersCard: some View {
+    ProfileGlassCard(
+      title: "训练参数",
+      icon: "slider.horizontal.3",
+      footer: "最大心率用于计算训练负荷、准备度和心率区间，建议最先填写。"
+    ) {
+      NavigationLink {
+        HeartRateSettingsView(model: model)
+      } label: {
+        ProfileGlassRow(title: "静息与最大心率", icon: "heart") {
+          if hasHeartRateSuggestion {
+            Label("发现新的心率建议，点此确认", systemImage: "sparkles")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(RAIColors.graphite)
+              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("profile.hr-suggestion")
+          }
+        }
+      }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("profile.hr-settings")
+      rowDivider
+      Button {
+        modelInput = .sleepTarget
+      } label: {
+        ProfileGlassRow(title: "睡眠目标", icon: "bed.double")
+      }.buttonStyle(RAIPressStyle()).disabled(!model.configured).accessibilityIdentifier("profile.model-input")
+      if needsVO2SourceSelection {
+        // Normally chosen automatically; only an unresolved conflict asks.
+        rowDivider
+        Button {
+          modelInput = .vo2Source
+        } label: {
+          ProfileGlassRow(title: "Apple VO₂ 来源", icon: "applewatch") {
+            Text("多个设备的 VO₂ 数据不一致，点此确认使用哪一个")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(RAIColors.graphite)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }.buttonStyle(RAIPressStyle()).disabled(!model.configured).accessibilityIdentifier("profile.vo2-source")
+      }
+    }
+  }
+
+  private var dataSyncCard: some View {
+    ProfileGlassCard(
+      title: "数据与同步",
+      icon: "arrow.triangle.2.circlepath",
+      footer: sync.activeSessionID == nil ? "尚未连接服务器。" : "新的跑步会在结束约 1 分钟后自动上传。"
+    ) {
+      NavigationLink {
+        WorkoutSyncView(model: sync)
+      } label: {
+        ProfileGlassRow(title: "跑步记录同步", icon: "figure.run")
+      }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("profile.workout-sync")
+      rowDivider
+      NavigationLink {
+        SyncView(model: sync)
+      } label: {
+        ProfileGlassRow(title: "服务器与健康授权", icon: "server.rack")
+      }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("profile.sync")
+      rowDivider
+      Button {
+        Task { await model.reconnect() }
+      } label: {
+        ProfileGlassRow(
+          title: model.loading ? "正在刷新…" : "重新连接并刷新",
+          icon: "arrow.clockwise",
+          chevron: false
+        ) {
+          EmptyView()
+        } trailing: {
+          if model.loading {
+            ProgressView().controlSize(.small)
+          }
+        }
+      }.buttonStyle(RAIPressStyle()).disabled(model.loading)
+    }
+  }
+
+  private var aboutCard: some View {
+    let versionLayout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+    return ProfileGlassCard(
+      title: "关于",
+      icon: "ellipsis.circle",
+      footer: "RAI 只读取健康数据，不会写入或删除健康 App 中的记录。分析与训练建议由你自己的服务器计算。"
+    ) {
+      NavigationLink {
+        MetricsExplainerView()
+      } label: {
+        ProfileGlassRow(title: "指标说明", icon: "info.circle")
+      }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("profile.explainer")
+      rowDivider
+      Toggle(isOn: $showExperimental) {
+        HStack(spacing: 12) {
+          ProfileRowIcon(systemName: "flask")
+          Text("显示实验指标")
+            .font(RAITypography.rowTitle)
+            .foregroundStyle(RAIColors.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .tint(RAIColors.graphite)
+      .padding(.horizontal, RAISpacing.cardPadding)
+      .padding(.vertical, 10)
+      .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+      .accessibilityIdentifier("profile.experimental")
+      rowDivider
+      HStack(spacing: 12) {
+        ProfileRowIcon(systemName: "tag")
+        versionLayout {
+          Text("版本")
+            .font(RAITypography.rowTitle)
+            .foregroundStyle(RAIColors.primary)
+          if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+          Text(appVersion)
+            .font(.subheadline)
+            .monospacedDigit()
+            .foregroundStyle(RAIColors.secondary)
+        }
+      }
+      .padding(.horizontal, RAISpacing.cardPadding)
+      .padding(.vertical, 12)
+      .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+      .accessibilityElement(children: .combine)
+    }
+  }
+
+  private var rowDivider: some View {
+    Divider().overlay(RAIColors.divider)
+      .padding(.leading, RAISpacing.cardPadding + 32 + 12)
+      .padding(.trailing, RAISpacing.cardPadding)
+  }
+
+  private var needsVO2SourceSelection: Bool {
+    guard let env = model.data.athlete?.externalVO2Max.envelope else { return false }
+    return ([env.modelStatus.rawValue] + env.reasonCodes.map(\.rawValue) + env.productReasonCodes.map(\.rawValue))
+      .contains(where: { ["source_selection_required", "source_conflict"].contains($0) })
+  }
+
   private var appVersion: String {
     let info = Bundle.main.infoDictionary
     let short = info?["CFBundleShortVersionString"] as? String ?? "--"
     let build = info?["CFBundleVersion"] as? String ?? "--"
     return "\(short)（\(build)）"
+  }
+}
+
+private struct ProfileGlassCard<Content: View>: View {
+  let title: String
+  let icon: String
+  var level: RAIGlassLevel = .standard
+  var footer: String? = nil
+  @ViewBuilder var content: () -> Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      CardHeading(title: title, icon: icon)
+        .padding(.horizontal, RAISpacing.cardPadding)
+        .padding(.top, RAISpacing.cardPadding)
+        .padding(.bottom, 6)
+      content()
+      if let footer {
+        Text(footer)
+          .font(.caption)
+          .foregroundStyle(RAIColors.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, RAISpacing.cardPadding)
+          .padding(.top, 4)
+          .padding(.bottom, RAISpacing.cardPadding)
+      } else {
+        Spacer().frame(height: 6)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .raiGlass(level)
+  }
+}
+
+private struct ProfileRowIcon: View {
+  let systemName: String
+
+  var body: some View {
+    Image(systemName: systemName)
+      .font(.subheadline.weight(.semibold))
+      .foregroundStyle(RAIColors.graphite)
+      .frame(width: 32, height: 32)
+      .raiInnerSurface(radius: 10)
+      .accessibilityHidden(true)
+  }
+}
+
+private struct ProfileGlassRow<Detail: View, Trailing: View>: View {
+  let title: String
+  let icon: String
+  var chevron: Bool = true
+  @ViewBuilder var detail: () -> Detail
+  @ViewBuilder var trailing: () -> Trailing
+  @Environment(\.isEnabled) private var enabled
+
+  var body: some View {
+    HStack(spacing: 12) {
+      ProfileRowIcon(systemName: icon)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title)
+          .font(RAITypography.rowTitle)
+          .foregroundStyle(RAIColors.primary)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+        detail()
+      }
+      Spacer(minLength: 8)
+      trailing()
+      if chevron {
+        Image(systemName: "chevron.right")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(RAIColors.tertiary)
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(.horizontal, RAISpacing.cardPadding)
+    .padding(.vertical, 12)
+    .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+    .contentShape(Rectangle())
+    .opacity(enabled ? 1 : 0.42)
+  }
+}
+
+private extension ProfileGlassRow where Detail == EmptyView, Trailing == EmptyView {
+  init(title: String, icon: String, chevron: Bool = true) {
+    self.init(title: title, icon: icon, chevron: chevron, detail: { EmptyView() }, trailing: { EmptyView() })
+  }
+}
+
+private extension ProfileGlassRow where Trailing == EmptyView {
+  init(title: String, icon: String, chevron: Bool = true, @ViewBuilder detail: @escaping () -> Detail) {
+    self.init(title: title, icon: icon, chevron: chevron, detail: detail, trailing: { EmptyView() })
   }
 }
 
@@ -1180,46 +1450,76 @@ struct WorkoutSyncDetail: View {
   }
 
   var body: some View {
-    Form {
-      Section("记录") {
-        LabeledContent("开始", value: workout.start.formatted(date: .abbreviated, time: .standard))
-        LabeledContent("时长", value: ProductFormat.duration(workout.durationS))
-        LabeledContent("距离", value: workout.distanceM == nil ? "--" : ProductFormat.distance(workout.distanceM) + " km")
-        LabeledContent("平均配速", value: workout.averagePaceSecondsPerM == nil ? "--" : ProductFormat.pace(workout.averagePaceSecondsPerM) + "/km")
-        LabeledContent("平均心率", value: workout.averageHeartRate.map { String(format: "%.0f bpm", $0) } ?? "--")
-      }.raiFormRow()
-      Section("上传状态") {
-        LabeledContent("状态", value: resultLabel)
-        if let acceptedAt = result?.acceptedAt {
-          LabeledContent("上传时间", value: acceptedAt.formatted(date: .abbreviated, time: .standard))
+    ScrollView {
+      VStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+        VStack(alignment: .leading, spacing: 10) {
+          CardHeading(title: "记录", icon: "figure.run")
+          RAIFactRow(title: "开始", value: workout.start.formatted(date: .abbreviated, time: .standard))
+          Divider().overlay(RAIColors.divider)
+          RAIFactRow(title: "时长", value: ProductFormat.duration(workout.durationS))
+          Divider().overlay(RAIColors.divider)
+          RAIFactRow(title: "距离", value: workout.distanceM == nil ? "--" : ProductFormat.distance(workout.distanceM) + " km")
+          Divider().overlay(RAIColors.divider)
+          RAIFactRow(title: "平均配速", value: workout.averagePaceSecondsPerM == nil ? "--" : ProductFormat.pace(workout.averagePaceSecondsPerM) + "/km")
+          Divider().overlay(RAIColors.divider)
+          RAIFactRow(title: "平均心率", value: workout.averageHeartRate.map { String(format: "%.0f bpm", $0) } ?? "--")
         }
-        if developerOptions, let errorCode = result?.errorCode { LabeledContent("错误代码", value: errorCode) }
-        if let reason = result?.reason {
-          Label(reason, systemImage: "exclamationmark.triangle.fill")
-            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass(.prominent)
+
+        VStack(alignment: .leading, spacing: 10) {
+          CardHeading(title: "上传状态", icon: "icloud.and.arrow.up")
+          RAIFactRow(title: "状态", value: resultLabel)
+          if let acceptedAt = result?.acceptedAt {
+            Divider().overlay(RAIColors.divider)
+            RAIFactRow(title: "上传时间", value: acceptedAt.formatted(date: .abbreviated, time: .standard))
+          }
+          if developerOptions, let errorCode = result?.errorCode {
+            Divider().overlay(RAIColors.divider)
+            RAIFactRow(title: "错误代码", value: errorCode)
+          }
+          if let reason = result?.reason {
+            Divider().overlay(RAIColors.divider)
+            Label(reason, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(RAIColors.primary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
         }
-      }.raiFormRow()
-      if !workout.isEligible {
-        Section("来源") {
-          Text(workout.isExcluded
-            ? "这条跑步不是 Apple Watch 记录的，RAI 只分析手表记录的跑步，因此不会上传。"
-            : "这条跑步的来源暂时无法确认，不会上传。")
-            .font(.caption)
-        }.raiFormRow()
-      }
-      Section {
-        Button(result == nil ? "上传这条记录" : "重新上传") {
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass()
+
+        if !workout.isEligible {
+          VStack(alignment: .leading, spacing: 8) {
+            CardHeading(title: "来源", icon: "applewatch.slash")
+            Text(workout.isExcluded
+              ? "这条跑步不是 Apple Watch 记录的，RAI 只分析手表记录的跑步，因此不会上传。"
+              : "这条跑步的来源暂时无法确认，不会上传。")
+              .font(.caption)
+              .foregroundStyle(RAIColors.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass()
+        }
+
+        RAIPrimaryButton(title: result == nil ? "上传这条记录" : "重新上传", icon: "arrow.up.circle") {
           model.syncWorkouts([workout.id])
-        }.buttonStyle(RAIFormButtonStyle()).disabled(!model.canStartWorkoutSync || !workout.isEligible)
+        }.disabled(!model.canStartWorkoutSync || !workout.isEligible)
+
         Text("上传后通常 1–2 分钟内完成分析，结果会出现在「运动」中。")
-          .font(.caption).foregroundStyle(RAIColors.secondary)
-      }.raiFormRow()
+          .font(.caption)
+          .foregroundStyle(RAIColors.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 4)
+      }.raiPagePadding()
     }
     .navigationTitle("上传详情")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
-    .scrollContentBackground(.hidden)
-    .listRowSeparatorTint(RAIColors.divider)
     .raiScreen()
   }
 }

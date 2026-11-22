@@ -889,6 +889,7 @@ struct RAIApp: App {
 
 struct SyncView: View {
     @Bindable var model: SyncModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var apiURL = ""
     @State private var collector = ""
     @State private var token = ""
@@ -901,66 +902,30 @@ struct SyncView: View {
         return (try? ClientConfiguration.load())?.configuration.baseURL.host
     }
     var body: some View {
-        Form {
-            Section {
-                if let serverHost {
-                    LabeledContent("已连接", value: serverHost)
-                } else {
-                    Label("尚未连接服务器", systemImage: "wifi.slash").foregroundStyle(RAIColors.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+                serverCard
+                authorizationCard
+                dailyHealthCard
+                NavigationLink {
+                    WorkoutSyncView(model: model)
+                } label: {
+                    RAIRowLabel(
+                        title: "跑步记录同步",
+                        icon: "figure.run",
+                        detail: "新的跑步会自动上传；更早的历史记录可在里面补传。",
+                        level: .standard
+                    )
+                }.buttonStyle(RAIPressStyle())
+                if let error = model.error {
+                    RAINotice(text: error)
                 }
-                Button("粘贴连接链接") { pasteLink() }.buttonStyle(RAIFormButtonStyle()).disabled(model.busy)
-                DisclosureGroup("手动填写", isExpanded: $manualExpanded) {
-                    TextField("服务器地址（https://…）", text: $apiURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    TextField("设备标识", text: $collector).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("访问令牌", text: $token).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("连接") { connect() }.buttonStyle(RAIFormButtonStyle())
-                        .disabled(model.busy || apiURL.isEmpty || collector.isEmpty || token.isEmpty)
-                }
-                if let configurationStatus { Text(configurationStatus).font(.footnote).foregroundStyle(RAIColors.graphite) }
-            } header: {
-                Text("服务器")
-            } footer: {
-                Text("在电脑上运行 scripts/connect-link.py 生成 rai:// 链接，发到手机后直接点开，或复制后在这里粘贴。三项手动信息都在服务器生成的凭证文件里。")
-            }.raiFormRow()
-            Section {
-                LabeledContent("读取权限", value: UserDefaults.standard.bool(forKey: "healthAuthorizationRequested") ? "已请求" : "未请求")
-                Button("请求读取权限") { model.authorize() }.buttonStyle(RAIFormButtonStyle()).disabled(model.busy || model.activeSessionID == nil)
-            } header: {
-                Text("健康数据授权")
-            } footer: {
-                Text("RAI 只读取跑步、心率、睡眠等数据。系统不会告诉 App 你具体允许了哪些项目，可在「设置 → 健康 → 数据访问与设备」中查看和修改。")
-            }.raiFormRow()
-            Section {
-                LabeledContent("状态", value: model.status)
-                if model.pendingChanges > 0 { LabeledContent("等待上传", value: "\(model.pendingChanges) 条") }
-                ForEach(model.dailyProgress, id: \.self) { Text($0).font(.caption).foregroundStyle(RAIColors.secondary) }
-                Button("立即同步") { model.syncDailyNow() }.buttonStyle(RAIFormButtonStyle()).disabled(!model.canStartDailySync || model.activeSessionID == nil)
-            } header: {
-                Text("日常健康数据")
-            } footer: {
-                Text("心率变异性、静息心率和睡眠用于计算恢复与准备度，App 在前台时会自动同步。")
-            }.raiFormRow()
-            Section {
-                NavigationLink("跑步记录同步") { WorkoutSyncView(model: model) }
-            } footer: {
-                Text("新的跑步会自动上传；更早的历史记录可在里面补传。")
-            }.raiFormRow()
-            if let error = model.error { Section { RAINotice(text: error) }.raiFormRow() }
-            #if DEBUG
-            Section {
-                Toggle("开发者选项", isOn: $developerOptions)
-                if developerOptions {
-                    Button("检查最近跑步结构（脱敏）") { model.inspectRunningWorkout() }.buttonStyle(RAIFormButtonStyle()).disabled(model.busy)
-                    if let status = model.inspectionStatus { Text(status).font(.footnote).foregroundStyle(RAIColors.graphite) }
-                    Button("导入新恢复会话凭证") { importingRecovery = true }.buttonStyle(RAIFormButtonStyle()).disabled(model.busy)
-                    Text("旧会话将归档，仅重新导入健康 App 当前可见记录。").font(.caption).foregroundStyle(RAIColors.secondary)
-                }
-            } footer: {
-                Text("仅调试构建可见，日常使用无需打开。")
-            }.raiFormRow()
-            #endif
+                #if DEBUG
+                developerCard
+                #endif
+            }.raiPagePadding()
         }
-        .listRowSeparatorTint(RAIColors.divider)
+        .scrollDismissesKeyboard(.interactively)
         .tint(RAIColors.graphite)
         #if DEBUG
         .fileImporter(isPresented: $importingRecovery, allowedContentTypes: [.json]) { result in
@@ -977,9 +942,159 @@ struct SyncView: View {
         #endif
         .navigationTitle("服务器与健康授权")
         .navigationBarTitleDisplayMode(.inline)
-            .scrollContentBackground(.hidden)
-            .raiScreen(.forest)
+        .raiScreen(.forest)
     }
+    private var serverCard: some View {
+        let headerLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        return VStack(alignment: .leading, spacing: 12) {
+            headerLayout {
+                CardHeading(title: "服务器", icon: "server.rack")
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                RAITag(
+                    text: serverHost != nil ? "已连接" : "未连接",
+                    tone: serverHost != nil ? .neutral : .emphasis,
+                    icon: serverHost != nil ? "checkmark" : "wifi.slash"
+                )
+            }
+            if let serverHost {
+                RAIFactRow(title: "地址", value: serverHost)
+            } else {
+                Label("尚未连接服务器", systemImage: "wifi.slash")
+                    .font(.subheadline)
+                    .foregroundStyle(RAIColors.secondary)
+            }
+            Divider().overlay(RAIColors.divider)
+            Button("粘贴连接链接") { pasteLink() }
+                .buttonStyle(RAISecondaryButtonStyle())
+                .disabled(model.busy)
+            DisclosureGroup("手动填写", isExpanded: $manualExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("服务器地址（https://…）", text: $apiURL)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(RAIColors.primary)
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .raiInnerSurface(radius: RAIRadius.control)
+                    TextField("设备标识", text: $collector)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(RAIColors.primary)
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .raiInnerSurface(radius: RAIRadius.control)
+                    SecureField("访问令牌", text: $token)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .foregroundStyle(RAIColors.primary)
+                        .padding(.horizontal, 12).padding(.vertical, 10)
+                        .raiInnerSurface(radius: RAIRadius.control)
+                    RAIPrimaryButton(title: "连接", icon: "link") { connect() }
+                        .disabled(model.busy || apiURL.isEmpty || collector.isEmpty || token.isEmpty)
+                }.padding(.top, 8)
+            }
+            .font(RAITypography.rowTitle)
+            .tint(RAIColors.graphite)
+            if let configurationStatus {
+                Text(configurationStatus)
+                    .font(.footnote)
+                    .foregroundStyle(RAIColors.graphite)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("在电脑上运行 scripts/connect-link.py 生成 rai:// 链接，发到手机后直接点开，或复制后在这里粘贴。三项手动信息都在服务器生成的凭证文件里。")
+                .font(.caption)
+                .foregroundStyle(RAIColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass(.prominent)
+    }
+    private var authorizationCard: some View {
+        let requested = UserDefaults.standard.bool(forKey: "healthAuthorizationRequested")
+        return VStack(alignment: .leading, spacing: 12) {
+            CardHeading(title: "健康数据授权", icon: "heart.text.square")
+            RAIFactRow(title: "读取权限", value: requested ? "已请求" : "未请求")
+            Button("请求读取权限") { model.authorize() }
+                .buttonStyle(RAISecondaryButtonStyle())
+                .disabled(model.busy || model.activeSessionID == nil)
+            Text("RAI 只读取跑步、心率、睡眠等数据。系统不会告诉 App 你具体允许了哪些项目，可在「设置 → 健康 → 数据访问与设备」中查看和修改。")
+                .font(.caption)
+                .foregroundStyle(RAIColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass()
+    }
+    private var dailyHealthCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            CardHeading(title: "日常健康数据", icon: "waveform.path.ecg")
+            RAIFactRow(title: "状态", value: model.status)
+            if model.pendingChanges > 0 {
+                RAIFactRow(title: "等待上传", value: "\(model.pendingChanges) 条")
+            }
+            if !model.dailyProgress.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(model.dailyProgress, id: \.self) {
+                        Text($0)
+                            .font(.caption)
+                            .foregroundStyle(RAIColors.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Button("立即同步") { model.syncDailyNow() }
+                .buttonStyle(RAISecondaryButtonStyle())
+                .disabled(!model.canStartDailySync || model.activeSessionID == nil)
+            Text("心率变异性、静息心率和睡眠用于计算恢复与准备度，App 在前台时会自动同步。")
+                .font(.caption)
+                .foregroundStyle(RAIColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass()
+    }
+    #if DEBUG
+    private var developerCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle(isOn: $developerOptions) {
+                CardHeading(title: "开发者选项", icon: "wrench.and.screwdriver")
+            }
+            .tint(RAIColors.graphite)
+            if developerOptions {
+                Divider().overlay(RAIColors.divider)
+                Button("检查最近跑步结构（脱敏）") { model.inspectRunningWorkout() }
+                    .buttonStyle(RAISecondaryButtonStyle())
+                    .disabled(model.busy)
+                if let status = model.inspectionStatus {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundStyle(RAIColors.graphite)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button("导入新恢复会话凭证") { importingRecovery = true }
+                    .buttonStyle(RAISecondaryButtonStyle())
+                    .disabled(model.busy)
+                Text("旧会话将归档，仅重新导入健康 App 当前可见记录。")
+                    .font(.caption)
+                    .foregroundStyle(RAIColors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("仅调试构建可见，日常使用无需打开。")
+                .font(.caption)
+                .foregroundStyle(RAIColors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass()
+    }
+    #endif
     private func pasteLink() {
         configurationStatus = nil
         guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
