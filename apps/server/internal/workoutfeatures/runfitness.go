@@ -47,7 +47,7 @@ const RunFitnessNetGradeEndSeconds = rfNetGradeEndSeconds
 
 // RunFitnessPolicy is hashed into the features configuration.
 func RunFitnessPolicy() string {
-	return "segment180-greedy;warmup120;resume90;hr-gap15;speed-gap10;hr-median15;speed-mean10;cycle3x-600s;best60/90/120-native5;best180/360/720/1200/2400-native10;block900-after600;peak-hr15;tt30-recorded-main/v2;humidity-fraction;net-grade-ends30s-min5-150m-vacc;prior-peak600-hr30-speed60;route-extent/v3;" + ClosurePolicy
+	return "segment180-greedy;warmup120;resume90;hr-gap15;speed-gap10;hr-median15;speed-mean10;cycle3x-600s;best60/90/120-native5;best180/360/720/1200/2400-native10;block900-after600;peak-hr15;tt30-recorded-main/v2;humidity-fraction;net-grade-ends30s-min5-150m-vacc;prior-peak600-hr30-speed60;route-extent/v3"
 }
 
 // RunFitnessSegment is one deterministic 180-second window, or one
@@ -135,12 +135,6 @@ type RunFitnessFeatures struct {
 	// RouteExtentM is the longer side of the route's bounding box (m), for
 	// offline route-type diagnostics only.
 	RouteExtentM *float64 `json:"routeExtentM,omitempty"`
-	// ElevationDriftCorrected: the route profile behind netGrade was
-	// corrected for slow altitude drift by loop closure from
-	// ElevationClosurePairs revisits; netGrade's noise is then the closure
-	// residual instead of the reported vertical accuracy.
-	ElevationDriftCorrected bool `json:"elevationDriftCorrected,omitempty"`
-	ElevationClosurePairs   int  `json:"elevationClosurePairs,omitempty"`
 }
 
 // RecordedTestMain uses the public activity timestamps and active duration.
@@ -198,8 +192,7 @@ type rfSecond struct {
 func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance DistanceChoice, env Environment) *RunFitnessFeatures {
 	out := &RunFitnessFeatures{Schema: RunFitnessSchema, Policy: RunFitnessPolicy(), Segments: []RunFitnessSegment{}, Best: []RunFitnessBest{}, Blocks: []RunFitnessBlock{},
 		DistanceM: distance.Preferred, Elapsed: float64(s.End-s.Start) / 1e6, Indoor: env.Indoor, TemperatureC: env.TemperatureC, Humidity: env.Humidity,
-		TT30Main: TT30MainActivity(s), RouteExtentM: t.Route.ExtentM,
-		ElevationDriftCorrected: t.Route.Closure.Corrected, ElevationClosurePairs: t.Route.Closure.Pairs}
+		TT30Main: TT30MainActivity(s), RouteExtentM: t.Route.ExtentM}
 	out.DistanceCheck = "unavailable"
 	ratio := distance.DifferenceRatio
 	if distance.RouteDifferenceRatio != nil && (ratio == nil || *distance.RouteDifferenceRatio > *ratio) {
@@ -250,7 +243,7 @@ func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance Dista
 	cycleSpans := [][2]int{}
 	for _, iv := range intervals {
 		if c, ok := cycleSegment(sec, hrSmooth, speedSmooth, iv, t.Start, running); ok {
-			c.NetGrade, c.ElevationNoise = netGrade(t.Route.Elevation, t.Route.Closure, c.Start, c.End)
+			c.NetGrade, c.ElevationNoise = netGrade(t.Route.Elevation, c.Start, c.End)
 			out.Segments = append(out.Segments, c)
 			cycleSpans = append(cycleSpans, [2]int{int((c.Start - t.Start) / 1e6), int((c.End - t.Start) / 1e6)})
 		}
@@ -265,7 +258,7 @@ func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance Dista
 				continue
 			}
 			if seg, ok := steadySegment(sec, hrSmooth, speedSmooth, a, a+rfSegmentSeconds, t.Start, running+float64(a-iv.a)); ok {
-				seg.NetGrade, seg.ElevationNoise = netGrade(t.Route.Elevation, t.Route.Closure, seg.Start, seg.End)
+				seg.NetGrade, seg.ElevationNoise = netGrade(t.Route.Elevation, seg.Start, seg.End)
 				seg.PriorPeakHR, seg.PriorPeakSpeed = priorPeaks(sec, hrSmooth, speedSmooth, a)
 				out.Segments = append(out.Segments, seg)
 			}
@@ -718,12 +711,11 @@ func longRunBlocks(sec []rfSecond, hrSmooth, speedSmooth []float64, start int64)
 
 // netGrade is the net grade of [from, to) from the median altitude and
 // along-track distance of its first and last 30 s, and the median vertical
-// accuracy inside it (or the loop-closure residual when the profile was
-// drift-corrected). It ignores the within-window profile on purpose: on a
+// accuracy inside it. It ignores the within-window profile on purpose: on a
 // loop the window's net climb is near zero however noisy single 100 m cells
 // are, and one endpoint difference averages altitude noise far better than a
 // mean of per-cell grades.
-func netGrade(profile []ElevationSample, closure ElevationClosure, from, to int64) (grade, noise *float64) {
+func netGrade(profile []ElevationSample, from, to int64) (grade, noise *float64) {
 	lo := sort.Search(len(profile), func(i int) bool { return profile[i].At >= from })
 	hi := sort.Search(len(profile), func(i int) bool { return profile[i].At >= to })
 	if hi-lo < 2*rfNetGradeMinPoints {
@@ -754,9 +746,6 @@ func netGrade(profile []ElevationSample, closure ElevationClosure, from, to int6
 	g := (*medianOf(bh) - *medianOf(ah)) / d
 	if !finite(g) {
 		return nil, nil
-	}
-	if closure.Corrected {
-		return ptr(g), ptr(closure.NoiseM())
 	}
 	return ptr(g), medianOf(acc)
 }
