@@ -123,18 +123,23 @@ type Policy struct {
 	SigmaShape       float64 `json:"sigmaShapePrior"`
 	MaxIterations    int     `json:"maxIterations"`
 	Tolerance        float64 `json:"tolerance"`
-	ChangeScore      float64 `json:"changeScore"`
-	ChangeAnchor     float64 `json:"changeAnchor"`
-	PreparationDays  int     `json:"preparationDays"`
-	Weather          string  `json:"weatherPolicy"`
-	Zones            string  `json:"zonePolicy"`
-	Prediction       string  `json:"predictionPolicy"`
-	Sources          string  `json:"sourcePolicy"`
+	// MaxDailyShare caps one local day's share of the daily heart-rate
+	// evidence weight in the long-term fit once DailyShareMinDays independent
+	// days exist (races are not capped). 1 disables it.
+	MaxDailyShare     float64 `json:"maxDailyShare"`
+	DailyShareMinDays int     `json:"dailyShareMinDays"`
+	ChangeScore       float64 `json:"changeScore"`
+	ChangeAnchor      float64 `json:"changeAnchor"`
+	PreparationDays   int     `json:"preparationDays"`
+	Weather           string  `json:"weatherPolicy"`
+	Zones             string  `json:"zonePolicy"`
+	Prediction        string  `json:"predictionPolicy"`
+	Sources           string  `json:"sourcePolicy"`
 }
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Version: "rai.running_fitness.policy/1.2", Rating: RatingPolicy, Calendar: CalendarPolicy,
+		Version: "rai.running_fitness.policy/1.3", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;tt30-recorded-step-complete-and-bounds;speed-test-330-390s-best360-within-segment60s/v4",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
@@ -153,6 +158,7 @@ func DefaultPolicy() Policy {
 		RestSensitivity: 5, MaxSensitivity: 10, AgeMaxSensitive: 12, SpeedSensitivity: .02, UnknownGradeSens: .08,
 		DailyWindow: 42, DailyTau: 21, DailyTaper: 7, RaceWindow: 90, RaceTau: 42, RaceTaper: 14, RaceBudget: 2, MinutesFull: 20,
 		HuberDelta: 1.5, MinScale: .03, SigmaRace: .03, SigmaThreshold: .10, SigmaShape: .12, MaxIterations: 30, Tolerance: 1e-8,
+		MaxDailyShare: 1, DailyShareMinDays: 5,
 		ChangeScore: 5, ChangeAnchor: .10, PreparationDays: 56,
 		Weather:    "cold<5|hot>25:x0.7;humidity>.85-at>=20C:x0.8;humidity-fraction-0-1;missing:x0.8;<0|>30:no-upgrade/v2",
 		Zones:      "V(.40)/V(.55)/V(.70)/.95vT/1.03vT/v3min/v90s;z5-three-level;z6-direct/v1",

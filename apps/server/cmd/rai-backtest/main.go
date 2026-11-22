@@ -213,6 +213,8 @@ func preset(name string) ([]CandidateSpec, error) {
 		return spec("dailyTauDays", 7, 10, 14, 28, 35), nil
 	case "window":
 		return spec("dailyWindowDays", 21, 28, 35, 56), nil
+	case "share":
+		return spec("maxDailyShare", .20, .22, .25, .30, .35), nil
 	case "drift2":
 		// Drift normalisation of single-run windows (prior gamma x tRef).
 		var out []CandidateSpec
@@ -224,7 +226,7 @@ func preset(name string) ([]CandidateSpec, error) {
 		}
 		return out, nil
 	}
-	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|drift2)")
+	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|drift2|share)")
 }
 
 // overlay applies JSON policy fields to the default; unknown fields and
@@ -242,6 +244,8 @@ func overlay(raw json.RawMessage) (rf.Policy, error) {
 	switch {
 	case !(p.Beta > 0 && p.DailyTau > 0 && p.DriftWeight >= 0 && p.DriftWeight <= 1):
 		return p, errors.New("beta and dailyTauDays must be positive, driftWeight within [0,1]")
+	case !(p.MaxDailyShare > 0 && p.MaxDailyShare <= 1):
+		return p, errors.New("maxDailyShare must be within (0,1]")
 	case !(p.DriftGamma >= 0 && p.DriftTRef >= 0 && p.DriftMaxLog >= 0 && p.GradeTrueSD > 0 && p.GradeNoiseM >= 0):
 		return p, errors.New("drift parameters must be non-negative and gradeTrueSD positive")
 	case p.DailyWindow <= p.DailyTaper || p.DailyTaper <= 0:

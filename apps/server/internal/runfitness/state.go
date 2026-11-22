@@ -380,6 +380,20 @@ func calculateStateWithPolicy(p Policy, in StateInput) (State, map[string]bool) 
 		b, _ := dayIndex(days[len(days)-1])
 		out.Support.SpanDays = b - a
 	}
+	if out.Support.IndependentDays >= p.DailyShareMinDays && capDailyShare(items, p.MaxDailyShare) {
+		out.Reasons = append(out.Reasons, "daily_share_capped")
+		w := map[string]float64{}
+		for _, it := range items {
+			if it.o.kind == obsA {
+				w[it.o.workout] = it.o.w
+			}
+		}
+		for i := range out.Evidence {
+			if e := &out.Evidence[i]; e.Type == "hr_normalized" {
+				e.Weight = w[e.WorkoutID]
+			}
+		}
+	}
 	for _, it := range items {
 		if it.o.kind == obsA {
 			out.Support.Workouts++
@@ -903,4 +917,66 @@ func applyPaceFreshness(s *State) {
 	for i := range s.RacePaces {
 		s.RacePaces[i].Schedulable = false
 	}
+}
+
+// capDailyShare limits each local day's share of the daily heart-rate
+// evidence weight (obsA) to limit by water-filling: the k heaviest days are
+// set to the common weight x = limit*U/(1-limit*k), U the weight of the other
+// days, for the smallest k at which x does not exceed the next day. Shares
+// of the uncapped days and every race are unchanged in absolute weight.
+// It reports whether any weight changed.
+func capDailyShare(items []evidenceItem, limit float64) bool {
+	if !(limit > 0 && limit < 1) {
+		return false
+	}
+	byDay := map[string]float64{}
+	for _, it := range items {
+		if it.o.kind == obsA {
+			byDay[it.o.day] += it.o.w
+		}
+	}
+	type dw struct {
+		day string
+		w   float64
+	}
+	ds := make([]dw, 0, len(byDay))
+	total := 0.0
+	for d, w := range byDay {
+		ds = append(ds, dw{d, w})
+		total += w
+	}
+	if total <= 0 || float64(len(ds))*limit <= 1 {
+		return false // too few days to cap at all
+	}
+	sort.Slice(ds, func(i, j int) bool {
+		if ds[i].w != ds[j].w {
+			return ds[i].w > ds[j].w
+		}
+		return ds[i].day < ds[j].day
+	})
+	if ds[0].w <= limit*total*(1+1e-12) {
+		return false
+	}
+	rest := total
+	for k := 1; k < len(ds); k++ {
+		rest -= ds[k-1].w
+		if limit*float64(k) >= 1 {
+			return false
+		}
+		x := limit * rest / (1 - limit*float64(k))
+		if ds[k].w > x*(1+1e-12) {
+			continue
+		}
+		scale := map[string]float64{}
+		for _, d := range ds[:k] {
+			scale[d.day] = x / d.w
+		}
+		for i := range items {
+			if f, ok := scale[items[i].o.day]; ok && items[i].o.kind == obsA {
+				items[i].o.w *= f
+			}
+		}
+		return true
+	}
+	return false
 }
