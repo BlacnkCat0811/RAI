@@ -191,14 +191,19 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 		states[day] = s
 		return s
 	}
+	// all reads target speeds as the reference does (drift slope, identical
+	// for every candidate); own reads them as the candidate does, so its A
+	// and the target speeds share one speed scale.
 	all := make([][]target, len(ws))
+	own := make([][]target, len(ws))
 	for i, w := range ws {
-		all[i] = targets(reference, w)
+		all[i] = targets(reference, reference, w)
+		own[i] = targets(reference, c.Policy, w)
 	}
 	tRef := c.Policy.DriftTRef / 60
 	for i, w := range ws {
 		pre := days[i] - 1
-		ts := all[i]
+		ts := own[i]
 		run.Targets += len(ts)
 		race := wholeRace(w)
 		if race {
@@ -301,10 +306,10 @@ func input(w Workout) rf.SingleInput {
 		Reference: w.Reference, ReferenceConflict: w.ReferenceConflict, Effort: w.Effort}
 }
 
-// targets are the steady segments the reference policy uses, with the speed
-// the model itself would read for them (rf.SegmentGrade) and their running
-// time.
-func targets(reference rf.Policy, w Workout) []target {
+// targets are the steady segments the reference policy uses (a candidate
+// cannot drop hard ones), each with the speed that policy speed reads for it
+// (rf.SegmentGrade) and its running time.
+func targets(reference, speed rf.Policy, w Workout) []target {
 	if w.Features == nil || w.Reference == nil || w.ReferenceConflict {
 		return nil
 	}
@@ -324,7 +329,7 @@ func targets(reference rf.Policy, w Workout) []target {
 		if !used[[2]int64{seg.Start, seg.End}] {
 			continue
 		}
-		v := rf.SegmentGrade(reference, seg, indoor).Speed
+		v := rf.SegmentGrade(speed, seg, indoor).Speed
 		out = append(out, target{SegmentKey{w.ID, seg.Start}, v, seg.HR, (seg.RunningAt + seg.Seconds/2) / 60})
 	}
 	return out

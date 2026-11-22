@@ -56,7 +56,7 @@ func TestSyntheticIsDeterministicAndPassesReferenceFilter(t *testing.T) {
 		t.Fatalf("synthetic history not deterministic: %d workouts", len(a))
 	}
 	for _, w := range a {
-		if n := len(targets(rf.DefaultPolicy(), w)); n != len(w.Features.Segments) {
+		if n := len(targets(rf.DefaultPolicy(), rf.DefaultPolicy(), w)); n != len(w.Features.Segments) {
 			t.Fatalf("%s: %d of %d synthetic segments pass the reference policy", w.ID, n, len(w.Features.Segments))
 		}
 	}
