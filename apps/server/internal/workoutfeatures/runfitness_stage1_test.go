@@ -81,13 +81,13 @@ func TestNetGradeNeedsPointsOnOneTrack(t *testing.T) {
 		}
 		profile = append(profile, ElevationSample{At: int64(i) * 1e6, Altitude: 100, Distance: float64(i) * 3, VAcc: 1, Track: track})
 	}
-	if g, n := netGrade(profile, 0, 180e6); g != nil || n != nil {
+	if g, n := netGrade(profile, ElevationClosure{}, 0, 180e6); g != nil || n != nil {
 		t.Fatal("a window across two tracks has no net grade")
 	}
-	if g, _ := netGrade(profile[:8], 0, 180e6); g != nil {
+	if g, _ := netGrade(profile[:8], ElevationClosure{}, 0, 180e6); g != nil {
 		t.Fatal("too few points must give no net grade")
 	}
-	if g, _ := netGrade(profile, 0, 90e6); g == nil || *g != 0 {
+	if g, _ := netGrade(profile, ElevationClosure{}, 0, 90e6); g == nil || *g != 0 {
 		t.Fatalf("one-track window: %v", g)
 	}
 }
@@ -122,5 +122,73 @@ func TestPriorPeaksSeeOnlyEarlierSameActiveInterval(t *testing.T) {
 	}
 	if h, v := priorPeaks(sec, hr, speed, 0); h != nil || v != nil {
 		t.Fatal("no prior seconds, no peaks")
+	}
+}
+
+// loopRoute turns the synthetic straight route into laps of a 500 m circle
+// at 3 m/s, with lap-periodic terrain plus an optional slow altitude drift.
+func loopRoute(s *RawWorkoutSnapshot, driftPerMin float64) {
+	const perimeter = 500.0
+	radius := perimeter / (2 * math.Pi)
+	for i := range s.Routes[0].Points {
+		d := float64(i) * 3
+		a := 2 * math.Pi * d / perimeter
+		p := &s.Routes[0].Points[i]
+		p.Latitude = radius * math.Sin(a) / 6371008.8 * 180 / math.Pi
+		p.Longitude = radius * (1 - math.Cos(a)) / 6371008.8 * 180 / math.Pi
+		terrain := 3 * math.Sin(a)
+		noise := .3 * math.Sin(float64(i)*1.3)
+		p.Altitude = ptr(40 + terrain + driftPerMin*float64(i)/60 + noise)
+	}
+}
+
+func TestLoopClosureRemovesSlowAltitudeDrift(t *testing.T) {
+	grades := map[float64][]float64{}
+	for _, drift := range []float64{1.5, 0} {
+		s := synthetic(1800)
+		loopRoute(&s, drift)
+		rf := compute(t, s).RunFitness
+		if !rf.ElevationDriftCorrected || rf.ElevationClosurePairs < 100 {
+			t.Fatalf("drift %v: corrected=%v pairs=%d", drift, rf.ElevationDriftCorrected, rf.ElevationClosurePairs)
+		}
+		for i, seg := range rf.Segments {
+			// A 180 s window spans 1.08 laps: only the extra 40 m of
+			// terrain may remain (well under 1%).
+			if seg.NetGrade == nil || math.Abs(*seg.NetGrade) > .006 {
+				t.Fatalf("drift %v segment %d: net grade %v", drift, i, seg.NetGrade)
+			}
+			if seg.ElevationNoise == nil || *seg.ElevationNoise > 1 {
+				t.Fatalf("drift %v segment %d: closure noise %v", drift, i, seg.ElevationNoise)
+			}
+			grades[drift] = append(grades[drift], *seg.NetGrade)
+		}
+	}
+	for i := range grades[0] {
+		if math.Abs(grades[1.5][i]-grades[0][i]) > 5e-4 {
+			t.Fatalf("segment %d: drifting %.4f vs stable %.4f", i, grades[1.5][i], grades[0][i])
+		}
+	}
+}
+
+func TestOpenRouteIsNotDriftCorrected(t *testing.T) {
+	f := compute(t, synthetic(1800))
+	if f.RunFitness.ElevationDriftCorrected || f.RunFitness.ElevationClosurePairs != 0 {
+		t.Fatalf("a straight route has no revisits: %+v", f.RunFitness.ElevationClosurePairs)
+	}
+}
+
+// Without the correction the same drifting loop reads a spurious climb,
+// which is what the correction exists to remove.
+func TestDriftWithoutClosureReadsSpuriousGrade(t *testing.T) {
+	s := synthetic(1800)
+	loopRoute(&s, 1.5)
+	route := BuildRoute(s, BuildPause(s))
+	raw := append([]ElevationSample(nil), route.Elevation...)
+	for i := range raw {
+		raw[i].Altitude += 1.5 * float64(raw[i].At-raw[0].At) / 6e7 // undo the correction (drift fit ~ true drift)
+	}
+	g, _ := netGrade(raw, ElevationClosure{}, s.Start+600e6, s.Start+780e6)
+	if g == nil || *g < .006 {
+		t.Fatalf("uncorrected drift should read about +0.8%%: %v", g)
 	}
 }

@@ -270,7 +270,7 @@
         "inputSchema": "rai.workout_features.input/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "workout_features",
-        "configHash": "6c8024ec157d4e61ba566a10c58f2ea92a2782a96728e1338d0299a9c7a8ea9a",
+        "configHash": "3fa19b9d35f94921325f90116438117c27a09992b0e07876a21e0eaa14f31032",
         "sourcePolicy": "recorded-running;source-policy/v1",
         "consumerSchema": "rai.workout_features/1"
       },

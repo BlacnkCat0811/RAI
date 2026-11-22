@@ -15,6 +15,9 @@ type RouteSupport struct {
 	Elevation []ElevationSample
 	// ExtentM is the longer side of the accepted route's bounding box.
 	ExtentM *float64
+	// Closure describes the loop-closure drift correction applied to
+	// Elevation (see correctLoopDrift).
+	Closure ElevationClosure
 }
 
 type ElevationSample struct {
@@ -23,6 +26,7 @@ type ElevationSample struct {
 	Distance float64
 	VAcc     float64
 	Track    int
+	Lat, Lon float64
 }
 
 func BuildRoute(s RawWorkoutSnapshot, p PauseTimeline) RouteSupport {
@@ -123,7 +127,7 @@ func BuildRoute(s RawWorkoutSnapshot, p PauseTimeline) RouteSupport {
 			minLat, maxLat = math.Min(minLat, x.p.Latitude), math.Max(maxLat, x.p.Latitude)
 			minLon, maxLon = math.Min(minLon, x.p.Longitude), math.Max(maxLon, x.p.Longitude)
 			if x.p.Altitude != nil && x.p.VerticalAccuracy != nil && finite(*x.p.Altitude) && finite(*x.p.VerticalAccuracy) && *x.p.VerticalAccuracy >= 0 && *x.p.VerticalAccuracy <= s.Policy.VerticalAccuracyM {
-				out.Elevation = append(out.Elevation, ElevationSample{At: x.p.At, Altitude: *x.p.Altitude, Distance: x.distance, VAcc: *x.p.VerticalAccuracy, Track: ti})
+				out.Elevation = append(out.Elevation, ElevationSample{At: x.p.At, Altitude: *x.p.Altitude, Distance: x.distance, VAcc: *x.p.VerticalAccuracy, Track: ti, Lat: x.p.Latitude, Lon: x.p.Longitude})
 			}
 		}
 		// Fixed non-overlapping 100m neighborhoods. Each raw point participates in
@@ -172,6 +176,7 @@ func BuildRoute(s RawWorkoutSnapshot, p PauseTimeline) RouteSupport {
 	}
 	sort.Slice(out.Grades, func(i, j int) bool { return out.Grades[i].Start < out.Grades[j].Start })
 	sort.SliceStable(out.Elevation, func(i, j int) bool { return out.Elevation[i].At < out.Elevation[j].At })
+	out.Closure = correctLoopDrift(out.Elevation)
 	if maxLat >= minLat {
 		ns := workoutdomain.Haversine(minLat, minLon, maxLat, minLon)
 		mid := (minLat + maxLat) / 2
