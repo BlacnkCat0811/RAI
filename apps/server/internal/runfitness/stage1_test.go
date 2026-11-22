@@ -43,8 +43,25 @@ func TestHumidityCountsOnlyWarmAndInRange(t *testing.T) {
 	}
 }
 
-func TestNetGradeShrinksNoiseAndKeepsRealClimbs(t *testing.T) {
+// netPolicy enables the optional net-grade mode (off by default: endpoint
+// differencing averages random altitude noise but not slow barometric drift,
+// which made it lose the walk-forward backtest to per-second correction).
+func netPolicy() Policy {
 	p := DefaultPolicy()
+	p.GradeMode = GradeNetShrunk
+	return p
+}
+
+func TestDefaultGradeIsPerSecondAndIgnoresNetGrade(t *testing.T) {
+	p := DefaultPolicy()
+	seg := netFeatures(1, 2.6, 150, .02, 1).Segments[0]
+	if g := SegmentGrade(p, seg, false); p.GradeMode != GradePerSecond || g.Speed != *seg.FlatSpeed || g.Shrunk {
+		t.Fatalf("default must read the per-second flat speed: %+v", g)
+	}
+}
+
+func TestNetGradeShrinksNoiseAndKeepsRealClimbs(t *testing.T) {
+	p := netPolicy()
 	seg := netFeatures(1, 2.6, 150, .004, 1.4).Segments[0]
 	g := SegmentGrade(p, seg, false)
 	if g.Exclude != "" || g.Grade == nil || !(*g.Grade > 0 && *g.Grade < .004) || g.Shrunk {
@@ -73,10 +90,11 @@ func TestNetGradeShrinksNoiseAndKeepsRealClimbs(t *testing.T) {
 // One steep 100 m cell no longer discards a flat window; a cell above the
 // hard limit still does.
 func TestGradeSpikeDownWeightsInsteadOfDropping(t *testing.T) {
-	p := DefaultPolicy()
 	for _, net := range []bool{true, false} {
+		p := DefaultPolicy()
 		seg := features(1, 2.6, 150).Segments[0]
 		if net {
+			p = netPolicy()
 			seg = netFeatures(1, 2.6, 150, 0, 1).Segments[0]
 		}
 		base := SegmentGrade(p, seg, false)

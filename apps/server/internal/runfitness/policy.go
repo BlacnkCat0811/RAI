@@ -74,9 +74,12 @@ type Policy struct {
 	IndoorWeight     float64    `json:"indoorLongTermWeight"`
 	DriftAfter       float64    `json:"driftAfterSeconds"`
 	DriftWeight      float64    `json:"driftWeight"`
-	// Grade: net-shrunk uses the window's net grade shrunk toward 0 by its
-	// elevation noise (sd = sqrt2*noise/distance, true sd GradeTrueSD);
-	// windows whose steepest 100 m cell exceeds GradeHardMax are dropped,
+	// Grade: the default per-second mode reads the per-second Minetti flat
+	// speed. The optional net-shrunk mode uses the window's net grade shrunk
+	// toward 0 by its elevation noise (sd = sqrt2*noise/distance, true sd
+	// GradeTrueSD); it stays off until slow barometric drift is corrected
+	// (it lost the walk-forward backtest on real loops). In both modes
+	// windows whose steepest 100 m cell exceeds GradeHardMax are dropped and
 	// those above GradeMax are down-weighted by GradeSpikeQuality.
 	GradeMode         string  `json:"gradeMode"`
 	GradeTrueSD       float64 `json:"gradeTrueSD"`
@@ -143,7 +146,7 @@ func DefaultPolicy() Policy {
 		CoreHRR: [2]float64{.50, .85}, LowHRR: .40, EdgeHRR: .92, EdgeQuality: .6, LowQuality: .7, CycleQuality: .5,
 		MinSpeed: 1.4, Coverage: .90, DiagnosticCover: .70, SpeedCV: .08, HRTrend: 2, GradeCore: .05, GradeMax: .08,
 		UnadjustedWeight: .6, IndoorWeight: .5, DriftAfter: 3600, DriftWeight: .5,
-		GradeMode: GradeNetShrunk, GradeTrueSD: .015, GradeHardMax: .15, GradeSpikeQuality: .75, GradeNoiseM: 3, GradeShrinkFlag: .8,
+		GradeMode: GradePerSecond, GradeTrueSD: .015, GradeHardMax: .15, GradeSpikeQuality: .75, GradeNoiseM: 3, GradeShrinkFlag: .8,
 		PostEffortHRR: .85, PostEffortSpeed: .85, SteadyWeight: SteadySpeedCV,
 		DriftGamma: 0, DriftTRef: 600, DriftMaxLog: .08, HumidMinTempC: 20,
 		LimitedSeconds: 180, SupportedSeconds: 600,
