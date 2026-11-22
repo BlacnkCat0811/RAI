@@ -31,7 +31,11 @@ func environment(s RawWorkoutSnapshot) Environment {
 		return nil
 	}
 	e.TemperatureC = read("HKWeatherTemperature", "degC")
-	e.Humidity = read("HKWeatherHumidity", "1")
+	if h := read("HKWeatherHumidity", "1"); h != nil {
+		if v, ok := NormalizeHumidityFraction(*h); ok {
+			e.Humidity = ptr(v)
+		}
+	}
 	if e.Indoor != nil || e.TemperatureC != nil || e.Humidity != nil {
 		e.State = Present
 	}
@@ -40,6 +44,21 @@ func environment(s RawWorkoutSnapshot) Environment {
 	}
 	return e
 }
+
+// NormalizeHumidityFraction maps HKWeatherHumidity to a 0–1 fraction.
+// HealthKit reports it as a percentage (0–100) under the unit "1"; values
+// already in [0, 1] (older fixtures) are kept, so 1.0 means 100%. Anything
+// negative, above 100 or non-finite is treated as missing.
+func NormalizeHumidityFraction(v float64) (float64, bool) {
+	switch {
+	case !finite(v) || v < 0 || v > 100:
+		return 0, false
+	case v > 1:
+		return v / 100, true
+	}
+	return v, true
+}
+
 func chooseDistance(s RawWorkoutSnapshot, t AnalysisTimeline) DistanceChoice {
 	d := DistanceChoice{Preferred: s.Distance, SelectedSource: "workout_total", Reason: "source_total_preferred", RouteDistance: t.Route.Summary.Distance}
 	if len(t.Speed.Spans) > 0 {

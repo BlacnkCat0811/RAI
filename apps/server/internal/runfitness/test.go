@@ -166,7 +166,7 @@ func finishTestSegment(in SingleInput, pr TestProtocol, out TestSegment, startOf
 		add("distance_cross_check_missing", "limited")
 	}
 	if !indoor {
-		cond, noUpgrade, _ := conditionWeight(f, false)
+		cond, noUpgrade, _ := conditionWeight(DefaultPolicy(), f, false)
 		if cond < 1 {
 			add("weather_downweighted", "limited")
 		}

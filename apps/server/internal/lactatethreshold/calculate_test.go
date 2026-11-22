@@ -289,8 +289,9 @@ func TestFreshenOnlyChangesTimeStatus(t *testing.T) {
 	}
 }
 
-// Humidity is the 0–1 fraction the workout features carry (HKWeatherHumidity,
-// unit "1"); a percentage or invalid value is missing weather, not a guess.
+// Humidity is the 0–1 fraction the workout features carry (normalised from
+// HKWeatherHumidity); a percentage or invalid value is missing weather, not a
+// guess. It down-weights only from 20 °C upward.
 func TestConditionHumidityFraction(t *testing.T) {
 	p := DefaultPolicy()
 	for _, c := range []struct {
@@ -299,10 +300,14 @@ func TestConditionHumidityFraction(t *testing.T) {
 		known bool
 	}{{f(.60), 1, true}, {f(.85), 1, true}, {f(.90), .8, true}, {f(1), .8, true}, {f(0), 1, true},
 		{f(90), .8, false}, {f(-.1), .8, false}, {f(math.NaN()), .8, false}, {nil, .8, false}} {
-		q, known, extreme := condition(p, Workout{TemperatureC: f(15), Humidity: c.h})
+		q, known, extreme := condition(p, Workout{TemperatureC: f(22), Humidity: c.h})
 		if q != c.q || known != c.known || extreme {
 			t.Fatalf("humidity %v: q=%v known=%v extreme=%v", c.h, q, known, extreme)
 		}
+	}
+	// Humid but cool: humidity alone carries no heat strain.
+	if q, known, _ := condition(p, Workout{TemperatureC: f(12), Humidity: f(.95)}); q != 1 || !known {
+		t.Fatalf("cool humid: q=%v known=%v", q, known)
 	}
 }
 

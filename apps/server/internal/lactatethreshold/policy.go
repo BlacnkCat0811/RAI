@@ -76,9 +76,11 @@ type Policy struct {
 	SupportedRecent   int        `json:"supportedRecentDays"`
 	KnownFlatShare    float64    `json:"knownFlatShare"`
 	KnownEnvShare     float64    `json:"knownEnvironmentShare"`
-	// HumidAbove is a relative-humidity fraction (0–1), as the workout
-	// features read HKWeatherHumidity with unit "1".
+	// HumidAbove is a relative-humidity fraction (0–1): the workout features
+	// normalise HKWeatherHumidity (a 0–100 percentage) to a fraction. It
+	// counts only from HumidMinTempC upward, as in running fitness.
 	HumidAbove       float64 `json:"humidAboveFraction"`
+	HumidMinTempC    float64 `json:"humidMinTempC"`
 	ConflictWidth    float64 `json:"conflictRangeWidthBPM"`
 	ChangeBPM        float64 `json:"changeBPM"`
 	ChangeRecentDays int     `json:"changeRecentDays"`
@@ -104,7 +106,7 @@ func DefaultPolicy() Policy {
 		TTMinSeconds: 1680, TTMaxSeconds: 1920, TTTailSeconds: 1200, TTMinTailSupport: 900, TTMaxTrend: 2, DefinitionDiff: 6,
 		SupportMinutes: 20, UnknownGrade: .8, UncheckedDistance: .7, ErrorFloor: 5,
 		SupportedDays: 2, SupportedSpan: 7, SupportedSeconds: 1800, SupportedNeff: 1.8, SupportedWidth: 12, SupportedLOO: 5, SupportedRecent: 21,
-		KnownFlatShare: .5, KnownEnvShare: .7, HumidAbove: .85, ConflictWidth: 24,
+		KnownFlatShare: .5, KnownEnvShare: .7, HumidAbove: .85, HumidMinTempC: 20, ConflictWidth: 24,
 		ChangeBPM: 5, ChangeRecentDays: 14, ConfirmMinDays: 2,
 		HuberDelta: 1.5, MaxIterations: 30, Tolerance: 1e-6, MaxDiagnostics: 512, TrainingMinWidth: .02,
 	}

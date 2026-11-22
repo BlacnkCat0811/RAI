@@ -218,7 +218,7 @@ func condition(p Policy, w Workout) (q float64, known, extreme bool) {
 	if *t < 5 || *t > 25 {
 		q = .7
 	}
-	if *h > p.HumidAbove {
+	if *h > p.HumidAbove && *t >= p.HumidMinTempC {
 		q *= .8
 	}
 	return q, true, false

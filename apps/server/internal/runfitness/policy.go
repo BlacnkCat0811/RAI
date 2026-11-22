@@ -74,40 +74,64 @@ type Policy struct {
 	IndoorWeight     float64    `json:"indoorLongTermWeight"`
 	DriftAfter       float64    `json:"driftAfterSeconds"`
 	DriftWeight      float64    `json:"driftWeight"`
-	LimitedSeconds   float64    `json:"limitedSeconds"`
-	SupportedSeconds float64    `json:"supportedSeconds"`
-	RestSensitivity  float64    `json:"restSensitivity"`
-	MaxSensitivity   float64    `json:"maxSensitivity"`
-	AgeMaxSensitive  float64    `json:"ageEstimatedMaxSensitivity"`
-	SpeedSensitivity float64    `json:"speedSensitivity"`
-	UnknownGradeSens float64    `json:"unknownGradeSpeedSensitivity"`
-	DailyWindow      int        `json:"dailyWindowDays"`
-	DailyTau         float64    `json:"dailyTauDays"`
-	DailyTaper       int        `json:"dailyTaperDays"`
-	RaceWindow       int        `json:"raceWindowDays"`
-	RaceTau          float64    `json:"raceTauDays"`
-	RaceTaper        int        `json:"raceTaperDays"`
-	RaceBudget       float64    `json:"raceBudget"`
-	MinutesFull      float64    `json:"fullWeightMinutes"`
-	HuberDelta       float64    `json:"huberDelta"`
-	MinScale         float64    `json:"minScale"`
-	SigmaRace        float64    `json:"sigmaRace"`
-	SigmaThreshold   float64    `json:"sigmaThresholdPrior"`
-	SigmaShape       float64    `json:"sigmaShapePrior"`
-	MaxIterations    int        `json:"maxIterations"`
-	Tolerance        float64    `json:"tolerance"`
-	ChangeScore      float64    `json:"changeScore"`
-	ChangeAnchor     float64    `json:"changeAnchor"`
-	PreparationDays  int        `json:"preparationDays"`
-	Weather          string     `json:"weatherPolicy"`
-	Zones            string     `json:"zonePolicy"`
-	Prediction       string     `json:"predictionPolicy"`
-	Sources          string     `json:"sourcePolicy"`
+	// Grade: net-shrunk uses the window's net grade shrunk toward 0 by its
+	// elevation noise (sd = sqrt2*noise/distance, true sd GradeTrueSD);
+	// windows whose steepest 100 m cell exceeds GradeHardMax are dropped,
+	// those above GradeMax are down-weighted by GradeSpikeQuality.
+	GradeMode         string  `json:"gradeMode"`
+	GradeTrueSD       float64 `json:"gradeTrueSD"`
+	GradeHardMax      float64 `json:"gradeHardMax"`
+	GradeSpikeQuality float64 `json:"gradeSpikeQuality"`
+	GradeNoiseM       float64 `json:"gradeDefaultNoiseM"`
+	GradeShrinkFlag   float64 `json:"gradeShrinkReasonBelow"`
+	// Post-effort recovery: a steady window right after a hard effort
+	// (prior 30 s HR peak >= PostEffortHRR) at a clearly lower speed
+	// (<= PostEffortSpeed x prior 60 s speed peak) is excluded.
+	PostEffortHRR   float64 `json:"postEffortHRR"`
+	PostEffortSpeed float64 `json:"postEffortSpeedRatio"`
+	// Steadiness weight: speed CV only (heart-rate trend is a gate only).
+	SteadyWeight string `json:"steadyWeight"`
+	// Drift normalisation of each window's ln A to DriftTRef seconds of
+	// running at DriftGamma per minute, capped at DriftMaxLog. 0 disables.
+	DriftGamma  float64 `json:"driftGammaPerMinute"`
+	DriftTRef   float64 `json:"driftReferenceSeconds"`
+	DriftMaxLog float64 `json:"driftMaxLogAdjustment"`
+	// Humidity counts only from HumidMinTempC upward.
+	HumidMinTempC    float64 `json:"humidMinTempC"`
+	LimitedSeconds   float64 `json:"limitedSeconds"`
+	SupportedSeconds float64 `json:"supportedSeconds"`
+	RestSensitivity  float64 `json:"restSensitivity"`
+	MaxSensitivity   float64 `json:"maxSensitivity"`
+	AgeMaxSensitive  float64 `json:"ageEstimatedMaxSensitivity"`
+	SpeedSensitivity float64 `json:"speedSensitivity"`
+	UnknownGradeSens float64 `json:"unknownGradeSpeedSensitivity"`
+	DailyWindow      int     `json:"dailyWindowDays"`
+	DailyTau         float64 `json:"dailyTauDays"`
+	DailyTaper       int     `json:"dailyTaperDays"`
+	RaceWindow       int     `json:"raceWindowDays"`
+	RaceTau          float64 `json:"raceTauDays"`
+	RaceTaper        int     `json:"raceTaperDays"`
+	RaceBudget       float64 `json:"raceBudget"`
+	MinutesFull      float64 `json:"fullWeightMinutes"`
+	HuberDelta       float64 `json:"huberDelta"`
+	MinScale         float64 `json:"minScale"`
+	SigmaRace        float64 `json:"sigmaRace"`
+	SigmaThreshold   float64 `json:"sigmaThresholdPrior"`
+	SigmaShape       float64 `json:"sigmaShapePrior"`
+	MaxIterations    int     `json:"maxIterations"`
+	Tolerance        float64 `json:"tolerance"`
+	ChangeScore      float64 `json:"changeScore"`
+	ChangeAnchor     float64 `json:"changeAnchor"`
+	PreparationDays  int     `json:"preparationDays"`
+	Weather          string  `json:"weatherPolicy"`
+	Zones            string  `json:"zonePolicy"`
+	Prediction       string  `json:"predictionPolicy"`
+	Sources          string  `json:"sourcePolicy"`
 }
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Version: "rai.running_fitness.policy/1.1", Rating: RatingPolicy, Calendar: CalendarPolicy,
+		Version: "rai.running_fitness.policy/1.2", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;tt30-recorded-step-complete-and-bounds;speed-test-330-390s-best360-within-segment60s/v4",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
@@ -119,17 +143,28 @@ func DefaultPolicy() Policy {
 		CoreHRR: [2]float64{.50, .85}, LowHRR: .40, EdgeHRR: .92, EdgeQuality: .6, LowQuality: .7, CycleQuality: .5,
 		MinSpeed: 1.4, Coverage: .90, DiagnosticCover: .70, SpeedCV: .08, HRTrend: 2, GradeCore: .05, GradeMax: .08,
 		UnadjustedWeight: .6, IndoorWeight: .5, DriftAfter: 3600, DriftWeight: .5,
+		GradeMode: GradeNetShrunk, GradeTrueSD: .015, GradeHardMax: .15, GradeSpikeQuality: .75, GradeNoiseM: 3, GradeShrinkFlag: .8,
+		PostEffortHRR: .85, PostEffortSpeed: .85, SteadyWeight: SteadySpeedCV,
+		DriftGamma: 0, DriftTRef: 600, DriftMaxLog: .08, HumidMinTempC: 20,
 		LimitedSeconds: 180, SupportedSeconds: 600,
 		RestSensitivity: 5, MaxSensitivity: 10, AgeMaxSensitive: 12, SpeedSensitivity: .02, UnknownGradeSens: .08,
 		DailyWindow: 42, DailyTau: 21, DailyTaper: 7, RaceWindow: 90, RaceTau: 42, RaceTaper: 14, RaceBudget: 2, MinutesFull: 20,
 		HuberDelta: 1.5, MinScale: .03, SigmaRace: .03, SigmaThreshold: .10, SigmaShape: .12, MaxIterations: 30, Tolerance: 1e-8,
 		ChangeScore: 5, ChangeAnchor: .10, PreparationDays: 56,
-		Weather:    "cold<5|hot>25:x0.7;humidity>.85:x0.8;missing:x0.8;<0|>30:no-upgrade/v1",
+		Weather:    "cold<5|hot>25:x0.7;humidity>.85-at>=20C:x0.8;humidity-fraction-0-1;missing:x0.8;<0|>30:no-upgrade/v2",
 		Zones:      "V(.40)/V(.55)/V(.70)/.95vT/1.03vT/v3min/v90s;z5-three-level;z6-direct/v1",
 		Prediction: "two-segment-v6-vT-bL;bisect.1s;360s-8h;corners;no-resampling/v1",
 		Sources:    "stable-source-identity;conflict-isolated;missing-.5/v1",
 	}
 }
+
+// Grade and steadiness modes.
+const (
+	GradeNetShrunk = "net-grade-shrunk/v1"
+	GradePerSecond = "per-second-minetti/v1"
+	SteadySpeedCV  = "speed-cv-only/v2"
+	SteadyCVTrend  = "speed-cv-and-hr-trend/v1"
+)
 
 func digest(v any) string {
 	b, _ := json.Marshal(v)

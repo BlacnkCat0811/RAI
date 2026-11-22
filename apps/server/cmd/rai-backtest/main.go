@@ -33,7 +33,7 @@ func main() {
 	}
 }
 
-const usage = `usage: rai-backtest -in EXPORT.json [-sweep diagnose|beta|tau|window|drift] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
+const usage = `usage: rai-backtest -in EXPORT.json [-sweep diagnose|beta|tau|window|drift2] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
 
 type options struct {
 	in, sweep, candidates, source, splits string
@@ -74,6 +74,10 @@ type baselineReport struct {
 	Overall     backtest.Metrics            `json:"overall"`
 	ByTemp      map[string]backtest.Metrics `json:"byTemperature"`
 	ByStatus    map[string]backtest.Metrics `json:"byStateStatus"`
+	ByTime      map[string]backtest.Metrics `json:"byRunningTime"`
+	ByRoute     map[string]backtest.Metrics `json:"byRoute"`
+	Stability   backtest.Stability          `json:"stability"`
+	Kappa       float64                     `json:"driftBPMPerMinute"`
 }
 
 func run(args []string, out io.Writer) error {
@@ -209,10 +213,18 @@ func preset(name string) ([]CandidateSpec, error) {
 		return spec("dailyTauDays", 7, 10, 14, 28, 35), nil
 	case "window":
 		return spec("dailyWindowDays", 21, 28, 35, 56), nil
-	case "drift":
-		return spec("driftWeight", .25, .75, 1), nil
+	case "drift2":
+		// Drift normalisation of single-run windows (prior gamma x tRef).
+		var out []CandidateSpec
+		for _, g := range []float64{.002, .004, .006} {
+			for _, t := range []float64{600, 900} {
+				out = append(out, CandidateSpec{Name: fmt.Sprintf("gamma=%g,tRef=%g", g, t),
+					Policy: json.RawMessage(fmt.Sprintf(`{"driftGammaPerMinute":%g,"driftReferenceSeconds":%g}`, g, t))})
+			}
+		}
+		return out, nil
 	}
-	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|drift)")
+	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|drift2)")
 }
 
 // overlay applies JSON policy fields to the default; unknown fields and
@@ -230,6 +242,8 @@ func overlay(raw json.RawMessage) (rf.Policy, error) {
 	switch {
 	case !(p.Beta > 0 && p.DailyTau > 0 && p.DriftWeight >= 0 && p.DriftWeight <= 1):
 		return p, errors.New("beta and dailyTauDays must be positive, driftWeight within [0,1]")
+	case !(p.DriftGamma >= 0 && p.DriftTRef >= 0 && p.DriftMaxLog >= 0 && p.GradeTrueSD > 0 && p.GradeNoiseM >= 0):
+		return p, errors.New("drift parameters must be non-negative and gradeTrueSD positive")
 	case p.DailyWindow <= p.DailyTaper || p.DailyTaper <= 0:
 		return p, errors.New("dailyWindowDays must exceed a positive dailyTaperDays")
 	case p.RaceWindow <= p.RaceTaper || p.RaceTaper <= 0 || !(p.RaceTau > 0):
@@ -248,6 +262,22 @@ func baseline(run backtest.Run) baselineReport {
 			b.ByTemp[bucket] = m
 		}
 	}
+	b.ByTime, b.ByRoute = map[string]backtest.Metrics{}, map[string]backtest.Metrics{}
+	for _, bucket := range timeBuckets {
+		m := backtest.SummarizeWhere(run, nil, nil, func(r backtest.Residual) bool { return timeBucket(r.Minutes) == bucket })
+		m.Races, m.RaceMAPE, m.RaceBias = 0, 0, 0
+		if m.Segments > 0 {
+			b.ByTime[bucket] = m
+		}
+	}
+	for _, route := range []string{"small_loop", "open", "unknown"} {
+		m := backtest.SummarizeWhere(run, nil, nil, func(r backtest.Residual) bool { return r.Route == route })
+		m.Races, m.RaceMAPE, m.RaceBias = 0, 0, 0
+		if m.Segments > 0 {
+			b.ByRoute[route] = m
+		}
+	}
+	b.Stability, b.Kappa = backtest.StabilityOf(run, nil), run.Kappa
 	statuses := map[string]bool{}
 	for _, r := range run.Residuals {
 		statuses[r.StateStatus] = true
@@ -258,6 +288,20 @@ func baseline(run backtest.Run) baselineReport {
 		b.ByStatus[s] = m
 	}
 	return b
+}
+
+var timeBuckets = []string{"0-15min", "15-30min", "30-60min", ">60min"}
+
+func timeBucket(m float64) string {
+	switch {
+	case m < 15:
+		return "0-15min"
+	case m < 30:
+		return "15-30min"
+	case m < 60:
+		return "30-60min"
+	}
+	return ">60min"
 }
 
 func tempBucket(t *float64) string {
@@ -315,11 +359,23 @@ func printText(out io.Writer, r output) error {
 	}
 	b := r.Baseline
 	fmt.Fprintf(w, "\nbaseline (current policy): %d of %d heart-rate targets predicted, %d races\n", b.Predicted, b.Targets, b.RaceTargets)
-	fmt.Fprintln(w, "group\tworkouts\tsegments\tworkout MAE\tsegment MAE\tbias\tslope/0.1HRR\t")
+	fmt.Fprintf(w, "drift term %.3f bpm/min; stability: within-run detrended SD %.2f (%d runs), single median |change| %.2f, max long-term day jump %.2f\n",
+		b.Kappa, b.Stability.WithinRunSD, b.Stability.WithinRuns, b.Stability.SingleMAD, b.Stability.MaxDayJump)
+	fmt.Fprintln(w, "group\tworkouts\tsegments\tworkout MAE\tsegment MAE\tbias\tslope/0.1HRR\trun slope\t")
 	row := func(name string, m backtest.Metrics) {
-		fmt.Fprintf(w, "%s\t%d\t%d\t%.2f\t%.2f\t%+.2f\t%+.2f\t\n", name, m.Workouts, m.Segments, m.WorkoutMAE, m.SegmentMAE, m.Bias, m.SlopePer10HRR)
+		fmt.Fprintf(w, "%s\t%d\t%d\t%.2f\t%.2f\t%+.2f\t%+.2f\t%+.2f\t\n", name, m.Workouts, m.Segments, m.WorkoutMAE, m.SegmentMAE, m.Bias, m.SlopePer10HRR, m.RunSlopePer10HRR)
 	}
 	row("all", b.Overall)
+	for _, k := range timeBuckets {
+		if m, ok := b.ByTime[k]; ok {
+			row("time "+k, m)
+		}
+	}
+	for _, k := range []string{"small_loop", "open", "unknown"} {
+		if m, ok := b.ByRoute[k]; ok {
+			row("route "+k, m)
+		}
+	}
 	for _, k := range []string{"missing", "<5C", "5-15C", "15-25C", ">25C"} {
 		if m, ok := b.ByTemp[k]; ok {
 			row("temp "+k, m)
@@ -338,7 +394,7 @@ func printText(out io.Writer, r output) error {
 	}
 	for _, rep := range r.Splits {
 		fmt.Fprintf(w, "\nsplit %s (chosen on train only; %d common targets) best: %s\n", rep.Split, rep.CommonKeys, rep.Best)
-		fmt.Fprintln(w, "candidate\tcoverage\ttrain WMAE\ttest WMAE\ttest vs default\ttest bias\ttest slope\ttest races\ttest race err%\t")
+		fmt.Fprintln(w, "candidate\tcoverage\ttrain WMAE\ttest WMAE\ttest vs default\ttest bias\ttest slope\trun slope\twithin SD\tsingle |chg|\tLT jump\ttest races\ttest race err%\t")
 		def := rep.Candidates[0].Test.WorkoutMAE
 		for _, c := range rep.Candidates {
 			rel := 0.0
@@ -349,8 +405,8 @@ func printText(out io.Writer, r output) error {
 			if c.Name == rep.Best {
 				mark = " *"
 			}
-			fmt.Fprintf(w, "%s%s\t%.0f%%\t%.2f\t%.2f\t%+.1f%%\t%+.2f\t%+.2f\t%d\t%.1f\t\n", c.Name, mark, c.Coverage*100, c.Train.WorkoutMAE, c.Test.WorkoutMAE, rel,
-				c.Test.Bias, c.Test.SlopePer10HRR, c.Test.Races, c.Test.RaceMAPE)
+			fmt.Fprintf(w, "%s%s\t%.0f%%\t%.2f\t%.2f\t%+.1f%%\t%+.2f\t%+.2f\t%+.2f\t%.2f\t%.2f\t%.2f\t%d\t%.1f\t\n", c.Name, mark, c.Coverage*100, c.Train.WorkoutMAE, c.Test.WorkoutMAE, rel,
+				c.Test.Bias, c.Test.SlopePer10HRR, c.Test.RunSlopePer10HRR, c.Stability.WithinRunSD, c.Stability.SingleMAD, c.Stability.MaxDayJump, c.Test.Races, c.Test.RaceMAPE)
 		}
 	}
 	if len(r.BestBySplit) > 0 {

@@ -9,6 +9,20 @@ import (
 type RouteSupport struct {
 	Summary RouteSummary
 	Grades  []Span
+	// Elevation is the accepted, vertically accurate route profile in time
+	// order: altitude and along-track distance per point. Track marks the
+	// continuous track a point belongs to (distance restarts per track).
+	Elevation []ElevationSample
+	// ExtentM is the longer side of the accepted route's bounding box.
+	ExtentM *float64
+}
+
+type ElevationSample struct {
+	At       int64
+	Altitude float64
+	Distance float64
+	VAcc     float64
+	Track    int
 }
 
 func BuildRoute(s RawWorkoutSnapshot, p PauseTimeline) RouteSupport {
@@ -102,8 +116,16 @@ func BuildRoute(s RawWorkoutSnapshot, p PauseTimeline) RouteSupport {
 		}
 		return (xs[n/2-1] + xs[n/2]) / 2
 	}
-	for _, t := range tracks {
+	minLat, maxLat, minLon, maxLon := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+	for ti, t := range tracks {
 		xs := t.points
+		for _, x := range xs {
+			minLat, maxLat = math.Min(minLat, x.p.Latitude), math.Max(maxLat, x.p.Latitude)
+			minLon, maxLon = math.Min(minLon, x.p.Longitude), math.Max(maxLon, x.p.Longitude)
+			if x.p.Altitude != nil && x.p.VerticalAccuracy != nil && finite(*x.p.Altitude) && finite(*x.p.VerticalAccuracy) && *x.p.VerticalAccuracy >= 0 && *x.p.VerticalAccuracy <= s.Policy.VerticalAccuracyM {
+				out.Elevation = append(out.Elevation, ElevationSample{At: x.p.At, Altitude: *x.p.Altitude, Distance: x.distance, VAcc: *x.p.VerticalAccuracy, Track: ti})
+			}
+		}
 		// Fixed non-overlapping 100m neighborhoods. Each raw point participates in
 		// at most two median groups; stationary/dense input cannot create O(N²).
 		cursor := 0
@@ -149,6 +171,15 @@ func BuildRoute(s RawWorkoutSnapshot, p PauseTimeline) RouteSupport {
 		}
 	}
 	sort.Slice(out.Grades, func(i, j int) bool { return out.Grades[i].Start < out.Grades[j].Start })
+	sort.SliceStable(out.Elevation, func(i, j int) bool { return out.Elevation[i].At < out.Elevation[j].At })
+	if maxLat >= minLat {
+		ns := workoutdomain.Haversine(minLat, minLon, maxLat, minLon)
+		mid := (minLat + maxLat) / 2
+		ew := workoutdomain.Haversine(mid, minLon, mid, maxLon)
+		if finite(ns) && finite(ew) {
+			out.ExtentM = ptr(math.Max(ns, ew))
+		}
+	}
 	if gradeDistance > 0 {
 		out.Summary.FlatDistanceFraction = ptr(flatDistance / gradeDistance)
 		out.Summary.GradeCoverage = math.Min(1, gradeSeconds/covered)

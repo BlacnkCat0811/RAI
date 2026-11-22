@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 
+	"rai/server/internal/workoutdomain"
 	wf "rai/server/internal/workoutfeatures"
 )
 
@@ -133,14 +134,19 @@ func addReason(xs []string, r ...string) []string {
 	return xs
 }
 
-// conditionWeight applies the v1 weather policy (quality only, not a
-// physiological correction).
-func conditionWeight(f *wf.RunFitnessFeatures, indoor bool) (w float64, noUpgrade bool, reasons []string) {
+// conditionWeight applies the weather policy (quality only, not a
+// physiological correction). Humidity is a 0–1 fraction; an out-of-range
+// value is treated as missing. Humidity counts only in warm weather.
+func conditionWeight(p Policy, f *wf.RunFitnessFeatures, indoor bool) (w float64, noUpgrade bool, reasons []string) {
 	w = 1
 	if indoor {
 		return w, false, nil
 	}
-	if f.TemperatureC == nil && f.Humidity == nil {
+	h := f.Humidity
+	if h != nil && (!finite(*h) || *h < 0 || *h > 1) {
+		h = nil
+	}
+	if f.TemperatureC == nil && h == nil {
 		return .8, false, []string{"weather_missing"}
 	}
 	if t := f.TemperatureC; t != nil {
@@ -154,16 +160,108 @@ func conditionWeight(f *wf.RunFitnessFeatures, indoor bool) (w float64, noUpgrad
 		if *t < 0 || *t > 30 {
 			noUpgrade = true
 		}
-	}
-	if h := f.Humidity; h != nil && *h > .85 {
-		w *= .8
-		reasons = append(reasons, "humid_conditions")
+		if h != nil && *h > .85 && *t >= p.HumidMinTempC {
+			w *= .8
+			reasons = append(reasons, "humid_conditions")
+		}
 	}
 	return w, noUpgrade, reasons
 }
 
+// GradeUse is how one window's grade enters the model: the speed read,
+// a quality multiplier, or an exclusion reason.
+type GradeUse struct {
+	Speed      float64
+	Quality    float64
+	Exclude    string
+	Unadjusted bool
+	Shrunk     bool
+	Grade      *float64
+}
+
+// SegmentGrade resolves a window's model speed under the grade policy. The
+// backtest uses it so targets read exactly the speed the model reads.
+func SegmentGrade(p Policy, s wf.RunFitnessSegment, indoor bool) GradeUse {
+	u := GradeUse{Speed: s.Speed, Quality: 1}
+	steepest := func(limit float64) bool { return s.MaxAbsGrade != nil && *s.MaxAbsGrade > limit }
+	switch {
+	case indoor:
+		// Treadmill: grade treated as known (0 without a record).
+	case p.GradeMode == GradeNetShrunk && s.NetGrade != nil:
+		if steepest(p.GradeHardMax) {
+			u.Exclude = "grade_too_steep"
+			return u
+		}
+		noise := p.GradeNoiseM
+		if s.ElevationNoise != nil && finite(*s.ElevationNoise) && *s.ElevationNoise >= 0 {
+			noise = *s.ElevationNoise
+		}
+		dist := s.Speed * math.Max(s.Seconds-wf.RunFitnessNetGradeEndSeconds, 1)
+		sd := math.Sqrt2 * noise / dist
+		k := p.GradeTrueSD * p.GradeTrueSD / (p.GradeTrueSD*p.GradeTrueSD + sd*sd)
+		g := *s.NetGrade * k
+		u.Grade, u.Shrunk = ptr(g), k < p.GradeShrinkFlag
+		if math.Abs(g) > p.GradeCore {
+			u.Exclude = "grade_slope_only"
+			return u
+		}
+		u.Quality *= math.Max(.5, k)
+		if steepest(p.GradeMax) {
+			u.Quality *= p.GradeSpikeQuality
+		}
+		u.Speed = s.Speed * workoutdomain.GradeAdjustment(g)
+	case s.FlatSpeed == nil:
+		u.Unadjusted = true
+		u.Quality = p.UnadjustedWeight
+	default:
+		// Per-second Minetti speed (legacy features without a net grade).
+		if steepest(p.GradeHardMax) || s.Grade != nil && math.Abs(*s.Grade) > p.GradeMax {
+			u.Exclude = "grade_too_steep"
+			return u
+		}
+		if s.Grade != nil && math.Abs(*s.Grade) > p.GradeCore {
+			u.Exclude = "grade_slope_only"
+			return u
+		}
+		if steepest(p.GradeMax) {
+			u.Quality *= p.GradeSpikeQuality
+		}
+		u.Speed, u.Grade = *s.FlatSpeed, s.Grade
+	}
+	return u
+}
+
+// DriftAdjustment is the multiplicative A correction of a window to the
+// policy's reference running time (1 when disabled).
+func DriftAdjustment(p Policy, s wf.RunFitnessSegment) float64 {
+	if p.DriftGamma == 0 {
+		return 1
+	}
+	t := s.RunningAt + s.Seconds/2
+	return math.Exp(clamp(p.DriftGamma*(t-p.DriftTRef)/60, -p.DriftMaxLog, p.DriftMaxLog))
+}
+
+// PostEffortRecovery reports a steady window inside the lagging heart-rate
+// recovery after a hard effort.
+func PostEffortRecovery(p Policy, s wf.RunFitnessSegment, ref Reference) bool {
+	return s.Kind == "steady" && s.PriorPeakHR != nil && s.PriorPeakSpeed != nil && hrr(*s.PriorPeakHR, ref) >= p.PostEffortHRR &&
+		s.Speed <= p.PostEffortSpeed**s.PriorPeakSpeed
+}
+
+// SteadyFactor is the window's steadiness weight.
+func SteadyFactor(p Policy, s wf.RunFitnessSegment) float64 {
+	if s.Kind == "cycle_averaged" {
+		return 1
+	}
+	w := math.Max(.25, 1-s.SpeedCV/.10)
+	if p.SteadyWeight != SteadySpeedCV {
+		w *= math.Max(.25, 1-math.Abs(s.HRTrend)/3)
+	}
+	return w
+}
+
 type usedSegment struct {
-	speed, hr, weight float64
+	speed, hr, weight, adj float64
 }
 
 // weightedMedianLog returns exp(weighted median of ln x) with a fixed
@@ -196,7 +294,7 @@ func aFor(segs []usedSegment, rest, maxHR, speedFactor, beta float64) float64 {
 		if r <= 0 {
 			r = 1e-6
 		}
-		xs[i] = s.speed * speedFactor * math.Pow(RefIntensity/r, beta)
+		xs[i] = s.speed * speedFactor * math.Pow(RefIntensity/r, beta) * s.adj
 		ws[i] = s.weight
 	}
 	return weightedMedianLog(xs, ws)
@@ -230,7 +328,7 @@ func SingleWithPolicy(p Policy, in SingleInput) SingleResult {
 	if f.Indoor == nil {
 		out.Reasons = addReason(out.Reasons, "environment_unknown")
 	}
-	cond, noUpgrade, condReasons := conditionWeight(f, indoor)
+	cond, noUpgrade, condReasons := conditionWeight(p, f, indoor)
 	out.NoUpgrade = noUpgrade
 	out.Reasons = addReason(out.Reasons, condReasons...)
 	if in.Effort != nil {
@@ -356,6 +454,7 @@ func singleReliable(out SingleResult, f *wf.RunFitnessFeatures) bool {
 func singleHR(p Policy, f *wf.RunFitnessFeatures, ref Reference, indoor bool, cond float64, distanceOK bool, out *SingleResult) *HRSingle {
 	h := &HRSingle{Segments: []SegmentUse{}, ConditionWeight: cond}
 	var used []usedSegment
+	var baseWeights []float64
 	unadjusted := false
 	sourceQ := func(s wf.RunFitnessSegment) float64 {
 		if s.HREpoch == "ambiguous" || s.SpeedEpoch == "ambiguous" {
@@ -426,24 +525,20 @@ func singleHR(p Policy, f *wf.RunFitnessFeatures, ref Reference, indoor bool, co
 				exclude("hr_not_steady")
 				continue
 			}
+			if PostEffortRecovery(p, s, ref) {
+				exclude("post_high_effort_recovery")
+				out.Reasons = addReason(out.Reasons, "post_high_effort_recovery")
+				continue
+			}
 		}
-		speed := s.Speed
-		condQ := cond
-		switch {
-		case indoor:
-			// Treadmill: grade treated as known (0 without a record).
-		case s.FlatSpeed == nil:
-			unadjusted = true
-			condQ *= p.UnadjustedWeight
-		case s.MaxAbsGrade != nil && *s.MaxAbsGrade > p.GradeMax || s.Grade != nil && math.Abs(*s.Grade) > p.GradeMax:
-			exclude("grade_too_steep")
+		g := SegmentGrade(p, s, indoor)
+		if g.Exclude != "" {
+			exclude(g.Exclude)
 			continue
-		case s.Grade != nil && math.Abs(*s.Grade) > p.GradeCore:
-			exclude("grade_slope_only")
-			continue
-		default:
-			speed = *s.FlatSpeed
 		}
+		speed := g.Speed
+		condQ := cond * g.Quality
+		unadjusted = unadjusted || g.Unadjusted
 		switch {
 		case s.Kind == "cycle_averaged":
 			condQ *= p.CycleQuality
@@ -460,19 +555,25 @@ func singleHR(p Policy, f *wf.RunFitnessFeatures, ref Reference, indoor bool, co
 		default:
 			u.Domain = "core"
 		}
-		steady := math.Max(.25, 1-s.SpeedCV/.10) * math.Max(.25, 1-math.Abs(s.HRTrend)/3)
-		if s.Kind == "cycle_averaged" {
-			steady = 1
-		}
+		steady := SteadyFactor(p, s)
 		drift := 1.0
 		if s.RunningAt > p.DriftAfter {
 			drift = p.DriftWeight
 		}
-		w := s.Coverage * q * steady * condQ * drift
-		a := speed * math.Pow(RefIntensity/r, p.Beta)
+		base := s.Coverage * q * steady * condQ
+		w := base * drift
+		adj := DriftAdjustment(p, s)
+		a := speed * math.Pow(RefIntensity/r, p.Beta) * adj
 		u.A, u.Weight, u.Status, u.Reason = ptr(a), w, "used", ""
 		h.Segments = append(h.Segments, u)
-		used = append(used, usedSegment{speed, s.HR, w})
+		used = append(used, usedSegment{speed, s.HR, w, adj})
+		baseWeights = append(baseWeights, base)
+		if g.Shrunk {
+			out.Reasons = addReason(out.Reasons, "elevation_noise_shrunk")
+		}
+		if adj != 1 {
+			out.Reasons = addReason(out.Reasons, "drift_normalized")
+		}
 		h.NetSeconds += s.Seconds
 		for _, reason := range []string{map[string]string{"low_proxy": "low_intensity_proxy", "high_edge": "high_intensity_edge"}[u.Domain]} {
 			out.Reasons = addReason(out.Reasons, reason)
@@ -531,12 +632,13 @@ func singleHR(p Policy, f *wf.RunFitnessFeatures, ref Reference, indoor bool, co
 	lr := spanOf(logs)
 	h.LogAHalfWidth = (lr.High - lr.Low) / 2
 	h.AbilityRange = *spanOf(abilities)
-	total, sumW := 0.0, 0.0
-	for _, u := range used {
-		total += u.weight
-		sumW++
+	// Quality is the mean base window weight: the long-run drift weight only
+	// orders windows inside the run, so long runs are not penalised.
+	total := 0.0
+	for _, w := range baseWeights {
+		total += w
 	}
-	h.Quality = math.Min(1, total/sumW)
+	h.Quality = math.Min(1, total/float64(len(baseWeights)))
 	if indoor {
 		h.Quality *= p.IndoorWeight
 	}

@@ -28,11 +28,26 @@ const (
 	rfLongRunSeconds    = 3600
 	rfLongRunSkip       = 600
 	rfMinRunningSpeed   = 1.4
+	// Segment net grade: median altitude and along-track distance of the
+	// first and last 30 s of the window (at least 5 points each, one track,
+	// at least 150 m apart).
+	rfNetGradeEndSeconds = 30
+	rfNetGradeMinPoints  = 5
+	rfNetGradeMinMeters  = 150
+	// Prior-effort context: peaks in the 600 s before a segment, within the
+	// same active interval (30 s mean smoothed HR, 60 s mean smoothed speed).
+	rfPriorSeconds      = 600
+	rfPriorHRSeconds    = 30
+	rfPriorSpeedSeconds = 60
 )
+
+// RunFitnessNetGradeEndSeconds is the end-group length of the segment net
+// grade, so consumers can estimate its baseline distance.
+const RunFitnessNetGradeEndSeconds = rfNetGradeEndSeconds
 
 // RunFitnessPolicy is hashed into the features configuration.
 func RunFitnessPolicy() string {
-	return "segment180-greedy;warmup120;resume90;hr-gap15;speed-gap10;hr-median15;speed-mean10;cycle3x-600s;best60/90/120-native5;best180/360/720/1200/2400-native10;block900-after600;peak-hr15;tt30-recorded-main/v2"
+	return "segment180-greedy;warmup120;resume90;hr-gap15;speed-gap10;hr-median15;speed-mean10;cycle3x-600s;best60/90/120-native5;best180/360/720/1200/2400-native10;block900-after600;peak-hr15;tt30-recorded-main/v2;humidity-fraction;net-grade-ends30s-min5-150m-vacc;prior-peak600-hr30-speed60;route-extent/v3"
 }
 
 // RunFitnessSegment is one deterministic 180-second window, or one
@@ -60,6 +75,15 @@ type RunFitnessSegment struct {
 	// it can only provide a demonstrated lower bound.
 	WalkRecovery bool `json:"walkRecovery,omitempty"`
 	Cycles       int  `json:"cycles,omitempty"`
+	// NetGrade is the window's net elevation change over its along-track
+	// distance (smoothed ends); ElevationNoise is the median route vertical
+	// accuracy inside the window (m). Both are nil without enough points.
+	NetGrade       *float64 `json:"netGrade,omitempty"`
+	ElevationNoise *float64 `json:"elevationNoiseM,omitempty"`
+	// PriorPeakHR / PriorPeakSpeed are the 30 s heart-rate and 60 s speed
+	// peaks in the 600 s before the window in the same active interval.
+	PriorPeakHR    *float64 `json:"priorPeakHR10m,omitempty"`
+	PriorPeakSpeed *float64 `json:"priorPeakSpeed10m,omitempty"`
 }
 
 // RunFitnessBest is the fastest contiguous native-supported window of one
@@ -108,6 +132,9 @@ type RunFitnessFeatures struct {
 	TemperatureC  *float64 `json:"temperatureC"`
 	Humidity      *float64 `json:"humidity"`
 	SampleSeconds *float64 `json:"medianNativeSpeedIntervalSeconds"`
+	// RouteExtentM is the longer side of the route's bounding box (m), for
+	// offline route-type diagnostics only.
+	RouteExtentM *float64 `json:"routeExtentM,omitempty"`
 }
 
 // RecordedTestMain uses the public activity timestamps and active duration.
@@ -165,7 +192,7 @@ type rfSecond struct {
 func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance DistanceChoice, env Environment) *RunFitnessFeatures {
 	out := &RunFitnessFeatures{Schema: RunFitnessSchema, Policy: RunFitnessPolicy(), Segments: []RunFitnessSegment{}, Best: []RunFitnessBest{}, Blocks: []RunFitnessBlock{},
 		DistanceM: distance.Preferred, Elapsed: float64(s.End-s.Start) / 1e6, Indoor: env.Indoor, TemperatureC: env.TemperatureC, Humidity: env.Humidity,
-		TT30Main: TT30MainActivity(s)}
+		TT30Main: TT30MainActivity(s), RouteExtentM: t.Route.ExtentM}
 	out.DistanceCheck = "unavailable"
 	ratio := distance.DifferenceRatio
 	if distance.RouteDifferenceRatio != nil && (ratio == nil || *distance.RouteDifferenceRatio > *ratio) {
@@ -216,6 +243,7 @@ func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance Dista
 	cycleSpans := [][2]int{}
 	for _, iv := range intervals {
 		if c, ok := cycleSegment(sec, hrSmooth, speedSmooth, iv, t.Start, running); ok {
+			c.NetGrade, c.ElevationNoise = netGrade(t.Route.Elevation, c.Start, c.End)
 			out.Segments = append(out.Segments, c)
 			cycleSpans = append(cycleSpans, [2]int{int((c.Start - t.Start) / 1e6), int((c.End - t.Start) / 1e6)})
 		}
@@ -230,6 +258,8 @@ func runFitnessFeatures(s RawWorkoutSnapshot, t AnalysisTimeline, distance Dista
 				continue
 			}
 			if seg, ok := steadySegment(sec, hrSmooth, speedSmooth, a, a+rfSegmentSeconds, t.Start, running+float64(a-iv.a)); ok {
+				seg.NetGrade, seg.ElevationNoise = netGrade(t.Route.Elevation, seg.Start, seg.End)
+				seg.PriorPeakHR, seg.PriorPeakSpeed = priorPeaks(sec, hrSmooth, speedSmooth, a)
 				out.Segments = append(out.Segments, seg)
 			}
 		}
@@ -677,4 +707,79 @@ func longRunBlocks(sec []rfSecond, hrSmooth, speedSmooth []float64, start int64)
 		blocks = append(blocks, block)
 	}
 	return float64(bestB - bestA), blocks
+}
+
+// netGrade is the net grade of [from, to) from the median altitude and
+// along-track distance of its first and last 30 s, and the median vertical
+// accuracy inside it. It ignores the within-window profile on purpose: on a
+// loop the window's net climb is near zero however noisy single 100 m cells
+// are, and one endpoint difference averages altitude noise far better than a
+// mean of per-cell grades.
+func netGrade(profile []ElevationSample, from, to int64) (grade, noise *float64) {
+	lo := sort.Search(len(profile), func(i int) bool { return profile[i].At >= from })
+	hi := sort.Search(len(profile), func(i int) bool { return profile[i].At >= to })
+	if hi-lo < 2*rfNetGradeMinPoints {
+		return nil, nil
+	}
+	end := int64(rfNetGradeEndSeconds * 1e6)
+	var ah, ad, bh, bd, acc []float64
+	track := profile[lo].Track
+	for _, x := range profile[lo:hi] {
+		if x.Track != track {
+			return nil, nil
+		}
+		acc = append(acc, x.VAcc)
+		if x.At < from+end {
+			ah, ad = append(ah, x.Altitude), append(ad, x.Distance)
+		}
+		if x.At >= to-end {
+			bh, bd = append(bh, x.Altitude), append(bd, x.Distance)
+		}
+	}
+	if len(ah) < rfNetGradeMinPoints || len(bh) < rfNetGradeMinPoints {
+		return nil, nil
+	}
+	d := *medianOf(bd) - *medianOf(ad)
+	if !(d >= rfNetGradeMinMeters) {
+		return nil, nil
+	}
+	g := (*medianOf(bh) - *medianOf(ah)) / d
+	if !finite(g) {
+		return nil, nil
+	}
+	return ptr(g), medianOf(acc)
+}
+
+// priorPeaks returns the highest 30 s mean smoothed heart rate and 60 s mean
+// smoothed speed in the 600 s before second a, counting only complete
+// windows inside a's active interval.
+func priorPeaks(sec []rfSecond, hrSmooth, speedSmooth []float64, a int) (hr, speed *float64) {
+	if a <= 0 || a >= len(sec) {
+		return nil, nil
+	}
+	from := max(0, a-rfPriorSeconds)
+	active := sec[a].active
+	peak := func(xs []float64, width int) *float64 {
+		var best *float64
+		sum, n := 0.0, 0
+		for i := from; i < a; i++ {
+			if sec[i].active != active || math.IsNaN(xs[i]) {
+				sum, n = 0, 0
+				continue
+			}
+			sum += xs[i]
+			n++
+			if n > width {
+				sum -= xs[i-width]
+				n = width
+			}
+			if n == width {
+				if m := sum / float64(width); best == nil || m > *best {
+					best = ptr(m)
+				}
+			}
+		}
+		return best
+	}
+	return peak(hrSmooth, rfPriorHRSeconds), peak(speedSmooth, rfPriorSpeedSeconds)
 }

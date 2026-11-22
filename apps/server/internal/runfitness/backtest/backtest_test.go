@@ -216,3 +216,37 @@ func TestBacktestNeedsCommonTrainingTargetsToRank(t *testing.T) {
 		t.Fatalf("test-only common targets: %+v %v", report, err)
 	}
 }
+
+func TestDriftSlopeIsWithinRunAndWalkForward(t *testing.T) {
+	// Three earlier runs whose heart rate rises 0.5 bpm/min at constant
+	// speed, on top of different day levels; a later run is not used.
+	var prior [][]target
+	var days []int
+	for run, level := range []float64{140, 150, 160} {
+		var ts []target
+		for k := 0; k < 6; k++ {
+			m := 5 + 3*float64(k)
+			ts = append(ts, target{speed: 3, hr: level + .5*m, minutes: m})
+		}
+		prior, days = append(prior, ts), append(days, run)
+	}
+	if got := driftSlope(prior, days, 3); math.Abs(got-.5) > 1e-9 {
+		t.Fatalf("slope %v", got)
+	}
+	if got := driftSlope(prior, days, 2); got != 0 {
+		t.Fatalf("fewer than three earlier runs must give 0, got %v", got)
+	}
+}
+
+func TestStabilityMetrics(t *testing.T) {
+	run := Run{DayScores: map[string]float64{"2026-01-01": 40, "2026-01-03": 41, "2026-01-05": 38.5}}
+	lin := []WindowTrace{{5, 45}, {8, 44}, {11, 43}, {14, 42}}
+	run.Singles = []SingleTrace{{Day: "2026-01-01", Score: 40, Windows: lin}, {Day: "2026-01-03", Score: 43}, {Day: "2026-01-20", Score: 30}}
+	st := StabilityOf(run, nil)
+	if st.WithinRuns != 1 || st.WithinRunSD > 1e-9 {
+		t.Fatalf("a linear trend has no detrended spread: %+v", st)
+	}
+	if st.SingleMAD != 3 || st.MaxDayJump != 2.5 {
+		t.Fatalf("changes: %+v", st)
+	}
+}
