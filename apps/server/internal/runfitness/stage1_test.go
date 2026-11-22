@@ -166,32 +166,69 @@ func TestLongRunQualityIgnoresDriftWeight(t *testing.T) {
 	}
 }
 
-func TestDriftNormalisationIsOffByDefaultAndCapped(t *testing.T) {
+func TestRunningTimeNormalisationShapeAndCap(t *testing.T) {
 	p := DefaultPolicy()
-	seg := features(1, 3, 150).Segments[0]
-	seg.RunningAt = 1410 // midpoint 1500 s
-	if DriftAdjustment(p, seg) != 1 {
-		t.Fatal("drift normalisation must be off by default")
+	at := func(mid float64) wf.RunFitnessSegment {
+		seg := features(1, 3, 150).Segments[0]
+		seg.RunningAt = mid - seg.Seconds/2
+		return seg
 	}
+	if got := DriftAdjustment(p, at(p.DriftTRef)); math.Abs(got-1) > 1e-12 {
+		t.Fatalf("reference time must be neutral: %v", got)
+	}
+	// Early windows are lowered (heart rate still catching up), late ones
+	// raised by the slow drift.
+	want := math.Exp(p.DriftGamma*(210-p.DriftTRef)/60 - p.KineticsLog*(math.Exp(-210/p.KineticsTau)-math.Exp(-p.DriftTRef/p.KineticsTau)))
+	if got := DriftAdjustment(p, at(210)); math.Abs(got-want) > 1e-12 || !(got < .95) {
+		t.Fatalf("early window %v, want %v", got, want)
+	}
+	if got := DriftAdjustment(p, at(3600)); !(got > 1.03 && got < math.Exp(p.DriftMaxLog+p.KineticsLog)) {
+		t.Fatalf("late window %v", got)
+	}
+	p.KineticsLog = 0
 	p.DriftGamma = .004
-	if got := DriftAdjustment(p, seg); math.Abs(got-math.Exp(.004*15)) > 1e-12 {
-		t.Fatalf("adjustment %v", got)
+	if got := DriftAdjustment(p, at(p.DriftTRef+900)); math.Abs(got-math.Exp(.004*15)) > 1e-12 {
+		t.Fatalf("drift-only adjustment %v", got)
 	}
-	seg.RunningAt = 7200
-	if got := DriftAdjustment(p, seg); math.Abs(got-math.Exp(p.DriftMaxLog)) > 1e-12 {
+	if got := DriftAdjustment(p, at(7290)); math.Abs(got-math.Exp(p.DriftMaxLog)) > 1e-12 {
 		t.Fatalf("cap %v", got)
 	}
-	late := func() *wf.RunFitnessFeatures {
-		f := features(6, 3, 150)
-		for i := range f.Segments {
-			f.Segments[i].RunningAt += 1200 // every window after the reference time
-		}
-		return f
+	p.DriftGamma = 0
+	if DriftAdjustment(p, at(210)) != 1 {
+		t.Fatal("both terms disabled must leave A unchanged")
 	}
-	base := single("b", "2026-11-01", late())
-	in := SingleInput{WorkoutID: "d", Day: "2026-11-01", Start: base.Start, End: base.End, SourceEpoch: "watch", Features: late(), Reference: testRef}
-	r := SingleWithPolicy(p, in)
-	if !contains(r.Reasons, "drift_normalized") || !(r.HR.A > base.HR.A) {
-		t.Fatalf("windows after the reference time must be raised: %v vs %v %v", r.HR.A, base.HR.A, r.Reasons)
+}
+
+// kineticRun builds n windows at one pace whose heart rate follows the
+// default running-time shape around a true A.
+func kineticRun(n int, a float64) *wf.RunFitnessFeatures {
+	p := DefaultPolicy()
+	f := features(n, 3, 150)
+	for i := range f.Segments {
+		apparent := a / DriftAdjustment(p, f.Segments[i])
+		r := RefIntensity * 3 / apparent
+		f.Segments[i].HR = testRef.RestHR + r*(testRef.MaxHR-testRef.RestHR)
+	}
+	return f
+}
+
+func TestSingleScoreDoesNotDependOnRunLength(t *testing.T) {
+	off := DefaultPolicy()
+	off.DriftGamma, off.KineticsLog = 0, 0
+	score := func(p Policy, n int) float64 {
+		f := kineticRun(15, 2.8)
+		f.Segments = f.Segments[:n]
+		r := SingleWithPolicy(p, SingleInput{WorkoutID: "k", Day: "2026-11-01", SourceEpoch: "watch", Features: f, Reference: testRef})
+		return r.HR.Score
+	}
+	if d := score(DefaultPolicy(), 4) - score(DefaultPolicy(), 15); math.Abs(d) > .05 {
+		t.Fatalf("default: first 14 minutes minus whole run %v", d)
+	}
+	if d := score(off, 4) - score(off, 15); d < 3 {
+		t.Fatalf("without normalisation early windows should inflate a short run: %v", d)
+	}
+	r := single("k", "2026-11-01", kineticRun(6, 2.8))
+	if !contains(r.Reasons, "drift_normalized") || math.Abs(r.HR.A-2.8) > 1e-9 {
+		t.Fatalf("normalised A %v reasons %v", r.HR.A, r.Reasons)
 	}
 }

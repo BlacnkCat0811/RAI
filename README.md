@@ -84,12 +84,27 @@ cd apps/server && go run ./cmd/rai-backtest -in ../../.local/backtest/run-fitnes
 ```
 
 导出与其他 `rai analysis` 命令一样用 `RAI_DATABASE_URL` 连库，只读一个快照、不写库。回测默认只出现行策略的基线；
-`-sweep beta|tau|window|drift` 或 `-candidates 文件`（`[{"name":"…","policy":{"beta":1.1}}]`）做走前比较，
-`-json` 输出完整报告。
+`-sweep beta|tau|window|share|time` 或 `-candidates 文件`（`[{"name":"…","policy":{"beta":1.1}}]`）做走前比较，
+`-json` 输出完整报告。选优看扣偏后的按次 MAE（`test cWMAE`），原始 MAE 只作参考：只平移分数刻度的候选会让原始 MAE 看起来大幅改善。
 
-**当前结论（2026-11-18）**：同一来源只有约 15 次可用于心率回测的跑步，覆盖约一个月；β 扫描各切分日选出的值不一致，
-误差随强度的斜率不随 β 或静息心率偏移消失，说明它不是单个参数能修的。现阶段不改生产参数。2025-11 之前的跑步没有心率，
-只能提供轨迹速度下界。
+其他手表（Garmin、COROS 等）的历史跑步可从 FIT 文件转换后同样回测（多来源时加 `-source all`）：
+
+```bash
+cd apps/server && go run ./cmd/rai-fit-export -out ../../.local/backtest/fit-export.json -reference ../../.local/backtest/run-fitness-export.json <FIT 导出目录>...
+cd apps/server && go run ./cmd/rai-backtest -in ../../.local/backtest/fit-export.json -source all -sweep time
+```
+
+`-reference` 沿用云端导出的心率参考与时区，也可用 `-max-hr`、`-rest-hr`、`-timezone` 显式给出。FIT 不带环境天气，按缺天气计权。
+
+**当前结论（2026-11-22）**：用约 300 次 Garmin／COROS 历史跑步（2023–2026）和云端约 45 次 Apple Watch 跑步复核：
+
+- 单次分原先取决于跑多久：同一次长跑只取前 15 分钟计分会高约 5 分（两套设备一致），因为前 10–15 分钟心率还没跟上配速。
+  策略 1.4 起默认按跑动时间校正（前段动力学 + 缓慢漂移，形状由跑内固定效应拟合，用另一套设备样本外验证），跑长偏差降到 ±1 分以内，
+  平均水平基本不变。这是结构性修正，依据是跑内截断检验，不是心率 MAE（各时间模型在公平回测下心率误差只差 ±2%）。
+- 旧回测把一个共用的线性漂移项加在所有候选上，又按原始 MAE 选优，使旧线性漂移校正显得降低误差 10–25%，其实主要是常数偏差；
+  现在每个候选用自己的时间模型预测，并按扣偏后误差选优。
+- β：1.05–1.2 在公平回测下只把心率误差降 1–4%，却让单次分波动增加 15–30%，并降低与 Garmin VO₂max 走势的一致性，保持 1.0。
+  τ、窗口、单日占比上限、净坡度模式都没有稳定收益。最大心率设定与历年实测峰值吻合。
 
 **积累可用数据**
 
@@ -104,8 +119,8 @@ cd apps/server && go run ./cmd/rai-backtest -in ../../.local/backtest/run-fitnes
 5. 每月导出一次并跑 `-sweep beta`，观察结论是否稳定。
 
 **何时考虑改 `DefaultPolicy`**（新 ConfigHash、新模型栈，部署后回填修订历史）：同一来源 ≥40 次带稳态片段的跑步、
-各切分日都选中同一候选、测试段按次心率 MAE 比现行策略低 10% 以上，三条同时满足。若届时斜率仍不随 β 消失，
-问题在模型结构而非参数，应先在回测里把误差拆成同次跑步内与跑步之间两部分，再决定如何改模型。
+各切分日都选中同一候选、测试段扣偏后按次心率 MAE 比现行策略低 10% 以上，三条同时满足；或者像跑动时间校正那样，
+同次跑步内的检验（跑长偏差、跑内去趋势标准差）在两套设备上都确认了结构性偏差，且心率误差不变差。
 
 ## 部署
 

@@ -16,9 +16,9 @@ for package in packages:
     path = package['ImportPath']
     if path == 'rai/server/internal/admin' or path.startswith('rai/server/migrations') or path.startswith('github.com/pressly/goose'):
         raise SystemExit('FAIL: online graph reaches maintenance package: ' + path)
-    if path == 'rai/server/internal/runfitness/backtest':
-        raise SystemExit('FAIL: online graph reaches the offline running-fitness backtest: ' + path)
-print('PASS: online import graph excludes admin, migration, goose and the running-fitness backtest (%d packages)' % len(packages))
+    if path in ('rai/server/internal/runfitness/backtest', 'rai/server/internal/fitimport'):
+        raise SystemExit('FAIL: online graph reaches offline running-fitness research code: ' + path)
+print('PASS: online import graph excludes admin, migration, goose, the running-fitness backtest and FIT import (%d packages)' % len(packages))
 
 # The running-fitness backtest is offline research: pure, no database,
 # network, filesystem, randomness source or clock.
@@ -35,6 +35,20 @@ for path in raw.split():
     if path in ('rai/server/internal/admin', 'rai/server/internal/httpapi') or path.startswith('rai/server/migrations'):
         raise SystemExit('FAIL: rai-backtest reaches an online or maintenance package: ' + path)
 print('PASS: rai-backtest stays an offline file reader (no admin, httpapi or migrations)')
+# FIT import is pure decoding: bytes in, snapshots out; the command does the
+# file I/O and stays away from online and maintenance packages.
+fitimport = json.loads(subprocess.check_output(['go', 'list', '-json', './internal/fitimport'], cwd=root, text=True))
+for dependency in fitimport.get('Imports', []):
+    if dependency.startswith(('rai/server/internal/storage', 'rai/server/internal/admin', 'rai/server/internal/httpapi', 'github.com/', 'net', 'os', 'database/', 'math/rand')):
+        raise SystemExit('FAIL: FIT import reaches I/O: ' + dependency)
+for source in (root / 'internal/fitimport').glob('*.go'):
+    if not source.name.endswith('_test.go') and 'time.Now(' in source.read_text():
+        raise SystemExit('FAIL: FIT import reads the clock: ' + str(source))
+raw = subprocess.check_output(['go', 'list', '-deps', '-f', '{{.ImportPath}}', './cmd/rai-fit-export'], cwd=root, text=True)
+for path in raw.split():
+    if path in ('rai/server/internal/admin', 'rai/server/internal/httpapi') or path.startswith('rai/server/migrations'):
+        raise SystemExit('FAIL: rai-fit-export reaches an online or maintenance package: ' + path)
+print('PASS: FIT import is pure and rai-fit-export stays an offline file converter')
 
 algorithms = json.loads(subprocess.check_output(['go', 'list', '-json', './internal/analysis'], cwd=root, text=True))
 for dependency in algorithms.get('Imports', []):

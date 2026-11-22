@@ -34,7 +34,11 @@ func single(id, day string, f *wf.RunFitnessFeatures) SingleResult {
 }
 
 func TestSyntheticExampleMatchesDocument(t *testing.T) {
-	r := single("w", "2026-11-01", features(4, 2.6, 141))
+	// The design document's example predates running-time normalisation.
+	p := DefaultPolicy()
+	p.DriftGamma, p.KineticsLog = 0, 0
+	f := features(4, 2.6, 141)
+	r := SingleWithPolicy(p, SingleInput{WorkoutID: "w", Day: "2026-11-01", SourceEpoch: "watch", Features: f, Reference: testRef})
 	if r.HR == nil || math.Abs(r.HR.A-2.8) > 1e-9 || math.Abs(r.HR.Score-48.87) > .02 {
 		t.Fatalf("A/score: %+v", r.HR)
 	}

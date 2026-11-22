@@ -94,11 +94,17 @@ type Policy struct {
 	PostEffortSpeed float64 `json:"postEffortSpeedRatio"`
 	// Steadiness weight: speed CV only (heart-rate trend is a gate only).
 	SteadyWeight string `json:"steadyWeight"`
-	// Drift normalisation of each window's ln A to DriftTRef seconds of
-	// running at DriftGamma per minute, capped at DriftMaxLog. 0 disables.
+	// Running-time normalisation of each window's ln A to DriftTRef seconds
+	// of running. Early windows overstate A because heart rate is still
+	// catching up with the pace: by KineticsLog*exp(-t/KineticsTau) at
+	// window midpoint t. Afterwards a slow drift lowers A by DriftGamma per
+	// minute (capped at DriftMaxLog). The single-run score then no longer
+	// depends on how long the run lasted. 0 disables either term.
 	DriftGamma  float64 `json:"driftGammaPerMinute"`
 	DriftTRef   float64 `json:"driftReferenceSeconds"`
 	DriftMaxLog float64 `json:"driftMaxLogAdjustment"`
+	KineticsLog float64 `json:"kineticsLog"`
+	KineticsTau float64 `json:"kineticsTauSeconds"`
 	// Humidity counts only from HumidMinTempC upward.
 	HumidMinTempC    float64 `json:"humidMinTempC"`
 	LimitedSeconds   float64 `json:"limitedSeconds"`
@@ -139,7 +145,7 @@ type Policy struct {
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Version: "rai.running_fitness.policy/1.3", Rating: RatingPolicy, Calendar: CalendarPolicy,
+		Version: "rai.running_fitness.policy/1.4", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;tt30-recorded-step-complete-and-bounds;speed-test-330-390s-best360-within-segment60s/v4",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
@@ -153,7 +159,7 @@ func DefaultPolicy() Policy {
 		UnadjustedWeight: .6, IndoorWeight: .5, DriftAfter: 3600, DriftWeight: .5,
 		GradeMode: GradePerSecond, GradeTrueSD: .015, GradeHardMax: .15, GradeSpikeQuality: .75, GradeNoiseM: 3, GradeShrinkFlag: .8,
 		PostEffortHRR: .85, PostEffortSpeed: .85, SteadyWeight: SteadySpeedCV,
-		DriftGamma: 0, DriftTRef: 600, DriftMaxLog: .08, HumidMinTempC: 20,
+		DriftGamma: .0006, DriftTRef: 900, DriftMaxLog: .08, KineticsLog: .16, KineticsTau: 720, HumidMinTempC: 20,
 		LimitedSeconds: 180, SupportedSeconds: 600,
 		RestSensitivity: 5, MaxSensitivity: 10, AgeMaxSensitive: 12, SpeedSensitivity: .02, UnknownGradeSens: .08,
 		DailyWindow: 42, DailyTau: 21, DailyTaper: 7, RaceWindow: 90, RaceTau: 42, RaceTaper: 14, RaceBudget: 2, MinutesFull: 20,

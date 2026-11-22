@@ -33,7 +33,7 @@ func main() {
 	}
 }
 
-const usage = `usage: rai-backtest -in EXPORT.json [-sweep diagnose|beta|tau|window|drift2] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
+const usage = `usage: rai-backtest -in EXPORT.json [-sweep diagnose|beta|tau|window|share|time] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
 
 type options struct {
 	in, sweep, candidates, source, splits string
@@ -215,18 +215,22 @@ func preset(name string) ([]CandidateSpec, error) {
 		return spec("dailyWindowDays", 21, 28, 35, 56), nil
 	case "share":
 		return spec("maxDailyShare", .20, .22, .25, .30, .35), nil
-	case "drift2":
-		// Drift normalisation of single-run windows (prior gamma x tRef).
-		var out []CandidateSpec
-		for _, g := range []float64{.002, .004, .006} {
-			for _, t := range []float64{600, 900} {
-				out = append(out, CandidateSpec{Name: fmt.Sprintf("gamma=%g,tRef=%g", g, t),
-					Policy: json.RawMessage(fmt.Sprintf(`{"driftGammaPerMinute":%g,"driftReferenceSeconds":%g}`, g, t))})
+	case "time":
+		// Running-time normalisation of single-run windows: off, the
+		// pre-1.4 linear drift, and the early kinetics amplitude x decay.
+		out := []CandidateSpec{
+			{Name: "off", Policy: json.RawMessage(`{"driftGammaPerMinute":0,"kineticsLog":0}`)},
+			{Name: "linear=0.004", Policy: json.RawMessage(`{"driftGammaPerMinute":0.004,"kineticsLog":0,"driftReferenceSeconds":600}`)},
+		}
+		for _, k := range []float64{.08, .12, .16, .20} {
+			for _, tau := range []float64{480, 720, 960} {
+				out = append(out, CandidateSpec{Name: fmt.Sprintf("kinetics=%g,tau=%g", k, tau),
+					Policy: json.RawMessage(fmt.Sprintf(`{"kineticsLog":%g,"kineticsTauSeconds":%g}`, k, tau))})
 			}
 		}
 		return out, nil
 	}
-	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|drift2|share)")
+	return nil, errors.New("unknown -sweep preset (diagnose|beta|tau|window|share|time)")
 }
 
 // overlay applies JSON policy fields to the default; unknown fields and
@@ -248,6 +252,8 @@ func overlay(raw json.RawMessage) (rf.Policy, error) {
 		return p, errors.New("maxDailyShare must be within (0,1]")
 	case !(p.DriftGamma >= 0 && p.DriftTRef >= 0 && p.DriftMaxLog >= 0 && p.GradeTrueSD > 0 && p.GradeNoiseM >= 0):
 		return p, errors.New("drift parameters must be non-negative and gradeTrueSD positive")
+	case !(p.KineticsLog >= 0 && (p.KineticsLog == 0 || p.KineticsTau > 0)):
+		return p, errors.New("kineticsLog must be non-negative and needs a positive kineticsTauSeconds")
 	case p.DailyWindow <= p.DailyTaper || p.DailyTaper <= 0:
 		return p, errors.New("dailyWindowDays must exceed a positive dailyTaperDays")
 	case p.RaceWindow <= p.RaceTaper || p.RaceTaper <= 0 || !(p.RaceTau > 0):
@@ -363,8 +369,8 @@ func printText(out io.Writer, r output) error {
 	}
 	b := r.Baseline
 	fmt.Fprintf(w, "\nbaseline (current policy): %d of %d heart-rate targets predicted, %d races\n", b.Predicted, b.Targets, b.RaceTargets)
-	fmt.Fprintf(w, "drift term %.3f bpm/min; stability: within-run detrended SD %.2f (%d runs), single median |change| %.2f, max long-term day jump %.2f\n",
-		b.Kappa, b.Stability.WithinRunSD, b.Stability.WithinRuns, b.Stability.SingleMAD, b.Stability.MaxDayJump)
+	fmt.Fprintf(w, "residual drift %.3f bpm/min; stability: within-run detrended SD %.2f (%d runs), single median |change| %.2f, max long-term day jump %.2f, run-length bias %+.2f (%d long runs)\n",
+		b.Kappa, b.Stability.WithinRunSD, b.Stability.WithinRuns, b.Stability.SingleMAD, b.Stability.MaxDayJump, b.Stability.RunLengthBias, b.Stability.RunLengthRuns)
 	fmt.Fprintln(w, "group\tworkouts\tsegments\tworkout MAE\tsegment MAE\tbias\tslope/0.1HRR\trun slope\t")
 	row := func(name string, m backtest.Metrics) {
 		fmt.Fprintf(w, "%s\t%d\t%d\t%.2f\t%.2f\t%+.2f\t%+.2f\t%+.2f\t\n", name, m.Workouts, m.Segments, m.WorkoutMAE, m.SegmentMAE, m.Bias, m.SlopePer10HRR, m.RunSlopePer10HRR)
@@ -397,20 +403,20 @@ func printText(out io.Writer, r output) error {
 		fmt.Fprintf(w, "races predicted %d: mean |error| %.1f%%, bias %+.1f%% (positive = predicted slower)\n", b.Overall.Races, b.Overall.RaceMAPE, b.Overall.RaceBias)
 	}
 	for _, rep := range r.Splits {
-		fmt.Fprintf(w, "\nsplit %s (chosen on train only; %d common targets) best: %s\n", rep.Split, rep.CommonKeys, rep.Best)
-		fmt.Fprintln(w, "candidate\tcoverage\ttrain WMAE\ttest WMAE\ttest vs default\ttest bias\ttest slope\trun slope\twithin SD\tsingle |chg|\tLT jump\ttest races\ttest race err%\t")
-		def := rep.Candidates[0].Test.WorkoutMAE
+		fmt.Fprintf(w, "\nsplit %s (chosen on train calibrated WMAE only; %d common targets) best: %s\n", rep.Split, rep.CommonKeys, rep.Best)
+		fmt.Fprintln(w, "candidate\tcoverage\ttrain cWMAE\ttest cWMAE\ttest vs default\ttest WMAE\ttest bias\ttest slope\trun slope\twithin SD\tsingle |chg|\tLT jump\trun-length bias\ttest races\ttest race err%\t")
+		def := rep.Candidates[0].Test.CalibratedWorkoutMAE
 		for _, c := range rep.Candidates {
 			rel := 0.0
 			if def > 0 {
-				rel = (c.Test.WorkoutMAE/def - 1) * 100
+				rel = (c.Test.CalibratedWorkoutMAE/def - 1) * 100
 			}
 			mark := ""
 			if c.Name == rep.Best {
 				mark = " *"
 			}
-			fmt.Fprintf(w, "%s%s\t%.0f%%\t%.2f\t%.2f\t%+.1f%%\t%+.2f\t%+.2f\t%+.2f\t%.2f\t%.2f\t%.2f\t%d\t%.1f\t\n", c.Name, mark, c.Coverage*100, c.Train.WorkoutMAE, c.Test.WorkoutMAE, rel,
-				c.Test.Bias, c.Test.SlopePer10HRR, c.Test.RunSlopePer10HRR, c.Stability.WithinRunSD, c.Stability.SingleMAD, c.Stability.MaxDayJump, c.Test.Races, c.Test.RaceMAPE)
+			fmt.Fprintf(w, "%s%s\t%.0f%%\t%.2f\t%.2f\t%+.1f%%\t%.2f\t%+.2f\t%+.2f\t%+.2f\t%.2f\t%.2f\t%.2f\t%+.2f\t%d\t%.1f\t\n", c.Name, mark, c.Coverage*100, c.Train.CalibratedWorkoutMAE, c.Test.CalibratedWorkoutMAE, rel,
+				c.Test.WorkoutMAE, c.Test.Bias, c.Test.SlopePer10HRR, c.Test.RunSlopePer10HRR, c.Stability.WithinRunSD, c.Stability.SingleMAD, c.Stability.MaxDayJump, c.Stability.RunLengthBias, c.Test.Races, c.Test.RaceMAPE)
 		}
 	}
 	if len(r.BestBySplit) > 0 {

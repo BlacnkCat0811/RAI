@@ -17,12 +17,20 @@
 //     elapsed time. Races are rare; they speak to the curve shape (bL), not
 //     to the daily evidence parameters.
 //
-// Heart rate drifts upward through a run, so the prediction adds a drift
-// term kappa*(t - tRef): kappa (bpm per minute) is the within-run slope of
-// the reference targets on running time, estimated walk-forward from earlier
-// Workouts only, and tRef is the candidate's reference running time. A
-// candidate whose single-run A better represents the efficiency at tRef
-// predicts better.
+// Heart rate changes through a run. A candidate's A is the efficiency at
+// its reference running time tRef; a window at running time t is predicted
+// from the apparent A/adj(t) of the candidate's own running-time adjustment
+// (rf.DriftAdjustment, 1 when disabled), plus a drift term kappa*(t - tRef):
+// kappa (bpm per minute) is the within-run slope, on running time, of the
+// residuals that candidate left on earlier Workouts only (walk-forward). A
+// candidate whose running-time model is wrong leaves a trend that kappa can
+// only fit linearly.
+//
+// The 0.70 reference intensity and the reference running time set A's
+// scale, which heart rate cannot identify: a candidate that only moves the
+// scale shifts every prediction by a near-constant bias. Compare therefore
+// ranks on the calibrated WorkoutMAE, after removing the candidate's own
+// train-period mean workout error, and reports the raw error beside it.
 //
 // The target set is fixed by the reference policy, not by the candidate, so a
 // candidate cannot look better by excluding hard segments; candidates are
@@ -125,7 +133,17 @@ type SingleTrace struct {
 	Day       string
 	Score     float64
 	Windows   []WindowTrace
+	// Short is the score of the same run cut to its windows that end within
+	// ShortRunSeconds, for runs of at least LongRunSeconds (nil otherwise).
+	Short *float64
 }
+
+// Run-length invariance: a long run's single score should not change much
+// when only its first part is scored.
+const (
+	ShortRunSeconds = 900
+	LongRunSeconds  = 2400
+)
 
 // WindowTrace is one used window: running minutes and its own score.
 type WindowTrace struct {
@@ -150,6 +168,9 @@ type target struct {
 	speed   float64
 	hr      float64
 	minutes float64
+	// adj is the candidate's running-time adjustment of this window's A
+	// (rf.DriftAdjustment): the apparent A at this time is A/adj.
+	adj float64
 }
 
 // Evaluate replays one candidate. reference fixes the target set (normally
@@ -191,15 +212,18 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 		states[day] = s
 		return s
 	}
-	// all reads target speeds as the reference does (drift slope, identical
-	// for every candidate); own reads them as the candidate does, so its A
-	// and the target speeds share one speed scale.
-	all := make([][]target, len(ws))
+	// Target speeds are read as the candidate does, so its A and the target
+	// speeds share one speed scale, and each target carries the candidate's
+	// own running-time adjustment (its A is the efficiency at its reference
+	// running time).
 	own := make([][]target, len(ws))
 	for i, w := range ws {
-		all[i] = targets(reference, reference, w)
 		own[i] = targets(reference, c.Policy, w)
 	}
+	// resid holds, per already-predicted Workout, its targets with hr
+	// replaced by the residual before the drift term, so kappa is the
+	// running-time trend the candidate's own model leaves, walk-forward.
+	resid := make([][]target, len(ws))
 	tRef := c.Policy.DriftTRef / 60
 	for i, w := range ws {
 		pre := days[i] - 1
@@ -214,7 +238,7 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 		}
 		st := stateFor(pre)
 		a := st.Params.A
-		kappa := driftSlope(all[:i], days[:i], days[i])
+		kappa := driftSlope(resid[:i], days[:i], days[i])
 		run.Kappa = kappa
 		for _, t := range ts {
 			if a == nil || !(*a > 0) || w.Reference == nil {
@@ -222,10 +246,14 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 				continue
 			}
 			ref := *w.Reference
-			r := rf.RefIntensity * math.Pow(t.speed / *a, 1/c.Policy.Beta)
+			r := rf.RefIntensity * math.Pow(t.speed*t.adj / *a, 1/c.Policy.Beta)
+			base := ref.RestHR + r*(ref.MaxHR-ref.RestHR)
 			run.Residuals[t.key] = Residual{Key: t.key, Day: w.Day, FlatSpeed: t.speed, HR: t.hr,
-				PredictedHR: ref.RestHR + r*(ref.MaxHR-ref.RestHR) + kappa*(t.minutes-tRef), PredictedHRR: r, StateStatus: st.Status,
+				PredictedHR: base + kappa*(t.minutes-tRef), PredictedHRR: r, StateStatus: st.Status,
 				TemperatureC: w.Features.TemperatureC, Minutes: t.minutes, Route: routeKind(w.Features)}
+			rt := t
+			rt.hr = t.hr - base
+			resid[i] = append(resid[i], rt)
 		}
 		if race {
 			d, sec := *w.Features.DistanceM, w.Features.Elapsed
@@ -242,7 +270,7 @@ func Evaluate(reference rf.Policy, c Candidate, workouts []Workout) (Run, error)
 		if s.HR == nil || w.Effort != nil {
 			continue
 		}
-		tr := SingleTrace{WorkoutID: w.ID, Day: w.Day, Score: s.HR.Score}
+		tr := SingleTrace{WorkoutID: w.ID, Day: w.Day, Score: s.HR.Score, Short: shortScore(c.Policy, w)}
 		for _, u := range s.HR.Segments {
 			if u.Status == "used" && u.A != nil {
 				sc, _, _ := rf.ScoreA(*u.A)
@@ -301,14 +329,36 @@ func driftSlope(prior [][]target, days []int, day int) float64 {
 	return (a*e - b*d) / det
 }
 
+// shortScore is the single score of w's windows that end within
+// ShortRunSeconds of running, for runs of at least LongRunSeconds.
+func shortScore(p rf.Policy, w Workout) *float64 {
+	if w.Features == nil || w.Features.RunningSeconds < LongRunSeconds {
+		return nil
+	}
+	f := *w.Features
+	f.Segments = nil
+	for _, seg := range w.Features.Segments {
+		if seg.RunningAt+seg.Seconds <= ShortRunSeconds {
+			f.Segments = append(f.Segments, seg)
+		}
+	}
+	in := input(w)
+	in.Features = &f
+	if s := rf.SingleWithPolicy(p, in); s.HR != nil {
+		return &s.HR.Score
+	}
+	return nil
+}
+
 func input(w Workout) rf.SingleInput {
 	return rf.SingleInput{WorkoutID: w.ID, Day: w.Day, Start: w.Start, End: w.End, KnownAt: w.KnownAt, SourceEpoch: w.SourceEpoch, Features: w.Features,
 		Reference: w.Reference, ReferenceConflict: w.ReferenceConflict, Effort: w.Effort}
 }
 
 // targets are the steady segments the reference policy uses (a candidate
-// cannot drop hard ones), each with the speed that policy speed reads for it
-// (rf.SegmentGrade) and its running time.
+// cannot drop hard ones), each with the speed and running-time adjustment
+// that policy speed reads for it (rf.SegmentGrade, rf.DriftAdjustment) and
+// its running time.
 func targets(reference, speed rf.Policy, w Workout) []target {
 	if w.Features == nil || w.Reference == nil || w.ReferenceConflict {
 		return nil
@@ -330,7 +380,7 @@ func targets(reference, speed rf.Policy, w Workout) []target {
 			continue
 		}
 		v := rf.SegmentGrade(speed, seg, indoor).Speed
-		out = append(out, target{SegmentKey{w.ID, seg.Start}, v, seg.HR, (seg.RunningAt + seg.Seconds/2) / 60})
+		out = append(out, target{SegmentKey{w.ID, seg.Start}, v, seg.HR, (seg.RunningAt + seg.Seconds/2) / 60, rf.DriftAdjustment(speed, seg)})
 	}
 	return out
 }
@@ -363,6 +413,10 @@ type Metrics struct {
 	Races            int     `json:"races"`
 	RaceMAPE         float64 `json:"raceMAPE"` // mean |ln(pred/actual)| x100
 	RaceBias         float64 `json:"raceBias"` // mean ln(pred/actual) x100
+	// CalibratedWorkoutMAE (Compare only) is WorkoutMAE after subtracting
+	// the candidate's train-period mean workout error, so a pure scale
+	// shift neither wins nor loses.
+	CalibratedWorkoutMAE float64 `json:"calibratedWorkoutMAE"`
 }
 
 // Filter selects targets by day; nil keeps all.
@@ -496,6 +550,11 @@ type Stability struct {
 	// MaxDayJump is the largest change of the long-term score between
 	// consecutive Workout days.
 	MaxDayJump float64 `json:"maxLongTermDayJump"`
+	// RunLengthBias is the mean, over long runs (SingleTrace.Short), of the
+	// first-part score minus the whole-run score: positive when early
+	// windows make short runs score higher than long ones.
+	RunLengthBias float64 `json:"runLengthBias"`
+	RunLengthRuns int     `json:"runLengthRuns"`
 }
 
 // StabilityOf scores the runs on days kept by keep (nil: all).
@@ -511,6 +570,10 @@ func StabilityOf(run Run, keep Filter) Stability {
 		if len(t.Windows) >= 4 {
 			sds = append(sds, detrendedSD(t.Windows))
 		}
+		if t.Short != nil {
+			st.RunLengthBias += *t.Short - t.Score
+			st.RunLengthRuns++
+		}
 		if prev != nil {
 			a, _ := dayNumber(prev.Day)
 			b, _ := dayNumber(t.Day)
@@ -524,6 +587,9 @@ func StabilityOf(run Run, keep Filter) Stability {
 		st.WithinRunSD += x / float64(len(sds))
 	}
 	st.WithinRuns = len(sds)
+	if st.RunLengthRuns > 0 {
+		st.RunLengthBias /= float64(st.RunLengthRuns)
+	}
 	if len(changes) > 0 {
 		sort.Float64s(changes)
 		st.SingleMAD = changes[len(changes)/2]
@@ -578,8 +644,8 @@ type CandidateReport struct {
 	Stability  Stability `json:"testStability"`
 }
 
-// Report is a walk-forward comparison: the winner is chosen by train
-// WorkoutMAE only (days before Split) and judged on later days.
+// Report is a walk-forward comparison: the winner is chosen by the train
+// CalibratedWorkoutMAE only (days before Split) and judged on later days.
 type Report struct {
 	Split      string            `json:"split"`
 	CommonKeys int               `json:"commonTargets"`
@@ -614,12 +680,54 @@ func Compare(reference rf.Policy, candidates []Candidate, workouts []Workout, sp
 		if r.Targets > 0 {
 			cr.Coverage = float64(len(r.Residuals)) / float64(r.Targets)
 		}
-		if cr.Train.Workouts > 0 && cr.Train.WorkoutMAE < best-1e-12 {
-			best, rep.Best = cr.Train.WorkoutMAE, r.Name
+		trainMeans := workoutMeans(r, keys, train)
+		offset := 0.0
+		for _, e := range trainMeans {
+			offset += e / float64(len(trainMeans))
+		}
+		cr.Train.CalibratedWorkoutMAE = meanAbsAround(trainMeans, offset)
+		cr.Test.CalibratedWorkoutMAE = meanAbsAround(workoutMeans(r, keys, test), offset)
+		if cr.Train.Workouts > 0 && cr.Train.CalibratedWorkoutMAE < best-1e-12 {
+			best, rep.Best = cr.Train.CalibratedWorkoutMAE, r.Name
 		}
 		rep.Candidates = append(rep.Candidates, cr)
 	}
 	return rep, nil
+}
+
+// workoutMeans are the per-Workout mean errors over keys on kept days, in
+// Workout ID order.
+func workoutMeans(run Run, keys []SegmentKey, keep Filter) []float64 {
+	sum, n := map[string]float64{}, map[string]int{}
+	for _, k := range keys {
+		r, ok := run.Residuals[k]
+		if !ok || keep != nil && !keep(r.Day) {
+			continue
+		}
+		sum[k.WorkoutID] += r.Error()
+		n[k.WorkoutID]++
+	}
+	ids := make([]string, 0, len(sum))
+	for id := range sum {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]float64, len(ids))
+	for i, id := range ids {
+		out[i] = sum[id] / float64(n[id])
+	}
+	return out
+}
+
+func meanAbsAround(xs []float64, offset float64) float64 {
+	if len(xs) == 0 {
+		return 0
+	}
+	total := 0.0
+	for _, x := range xs {
+		total += math.Abs(x - offset)
+	}
+	return total / float64(len(xs))
 }
 
 var epoch = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)

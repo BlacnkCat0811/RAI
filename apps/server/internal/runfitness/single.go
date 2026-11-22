@@ -232,13 +232,19 @@ func SegmentGrade(p Policy, s wf.RunFitnessSegment, indoor bool) GradeUse {
 }
 
 // DriftAdjustment is the multiplicative A correction of a window to the
-// policy's reference running time (1 when disabled).
+// policy's reference running time (1 when both terms are disabled): the
+// early heart-rate kinetics excess is removed and the slow drift added back.
 func DriftAdjustment(p Policy, s wf.RunFitnessSegment) float64 {
-	if p.DriftGamma == 0 {
+	kinetics := p.KineticsLog != 0 && p.KineticsTau > 0
+	if p.DriftGamma == 0 && !kinetics {
 		return 1
 	}
 	t := s.RunningAt + s.Seconds/2
-	return math.Exp(clamp(p.DriftGamma*(t-p.DriftTRef)/60, -p.DriftMaxLog, p.DriftMaxLog))
+	l := clamp(p.DriftGamma*(t-p.DriftTRef)/60, -p.DriftMaxLog, p.DriftMaxLog)
+	if kinetics {
+		l -= p.KineticsLog * (math.Exp(-t/p.KineticsTau) - math.Exp(-p.DriftTRef/p.KineticsTau))
+	}
+	return math.Exp(l)
 }
 
 // PostEffortRecovery reports a steady window inside the lagging heart-rate

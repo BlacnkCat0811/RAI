@@ -26,9 +26,10 @@ type SyntheticRace struct {
 	DistanceM float64
 }
 
-// Athlete is the ground truth. Heart rate follows r = 0.70*(v/A)^(1/Beta)
-// exactly, plus noise; races follow the two-segment curve's long branch with
-// vT = A*(RT/0.70)^Beta and shape BL.
+// Athlete is the ground truth. Heart rate follows r = 0.70*(v/A')^(1/Beta)
+// exactly, plus noise, where A' is A times the running-time effect; races
+// follow the two-segment curve's long branch with vT = A*(RT/0.70)^Beta and
+// shape BL.
 type Athlete struct {
 	MaxHR, RestHR float64
 	Beta          float64
@@ -40,6 +41,18 @@ type Athlete struct {
 	// segment; SpeedJitter the relative sd of segment speed around the
 	// session's intended pace.
 	DayNoise, HRNoise, SpeedJitter float64
+	// RunningTime multiplies the apparent 70%-HRR speed of a window centred
+	// at that running time in seconds (nil: 1), e.g. RunningTimeOf(policy):
+	// early heart-rate kinetics and slow drift.
+	RunningTime func(seconds float64) float64
+}
+
+// RunningTimeOf is the running-time effect that policy p's DriftAdjustment
+// removes, so a synthetic athlete can carry exactly that shape.
+func RunningTimeOf(p rf.Policy) func(float64) float64 {
+	return func(t float64) float64 {
+		return 1 / rf.DriftAdjustment(p, wf.RunFitnessSegment{RunningAt: t - 90, Seconds: 180})
+	}
 }
 
 // SyntheticConfig describes a deterministic synthetic history.
@@ -94,9 +107,13 @@ func Synthesize(c SyntheticConfig) ([]Workout, error) {
 			dist := pace * 120
 			for k := 0; k < s.Segments; k++ {
 				v := pace * math.Exp(a.SpeedJitter*rng.norm())
-				r := rf.RefIntensity * math.Pow(v/form, 1/a.Beta)
-				hr := a.RestHR + r*(a.MaxHR-a.RestHR) + a.HRNoise*rng.norm()
 				at := float64(120 + k*180)
+				apparent := form
+				if a.RunningTime != nil {
+					apparent *= a.RunningTime(at + 90)
+				}
+				r := rf.RefIntensity * math.Pow(v/apparent, 1/a.Beta)
+				hr := a.RestHR + r*(a.MaxHR-a.RestHR) + a.HRNoise*rng.norm()
 				f.Segments = append(f.Segments, wf.RunFitnessSegment{Kind: "steady", Start: begin.Add(time.Duration(at) * time.Second).UnixMicro(),
 					End: begin.Add(time.Duration(at+180) * time.Second).UnixMicro(), Seconds: 180, RunningAt: at, Speed: v, FlatSpeed: ptr(v),
 					Grade: ptr(0.0), MaxAbsGrade: ptr(0.0), HR: hr, SpeedCV: .02, MinSpeed: v * .97, Coverage: 1, GradeSupport: 1, SpeedEpoch: "watch", HREpoch: "watch"})

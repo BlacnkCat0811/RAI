@@ -19,7 +19,7 @@ func week() []Session {
 }
 
 func athlete(beta float64, a func(int) float64) Athlete {
-	return Athlete{MaxHR: 190, RestHR: 50, Beta: beta, RT: .85, BL: 1.10, A: a, DayNoise: .01, HRNoise: 1.5, SpeedJitter: .01}
+	return Athlete{MaxHR: 190, RestHR: 50, Beta: beta, RT: .85, BL: 1.10, A: a, DayNoise: .01, HRNoise: 1.5, SpeedJitter: .01, RunningTime: RunningTimeOf(rf.DefaultPolicy())}
 }
 
 func constant(v float64) func(int) float64 { return func(int) float64 { return v } }
@@ -248,5 +248,54 @@ func TestStabilityMetrics(t *testing.T) {
 	}
 	if st.SingleMAD != 3 || st.MaxDayJump != 2.5 {
 		t.Fatalf("changes: %+v", st)
+	}
+}
+
+// withoutRunningTime disables both running-time terms (the pre-1.4 policy).
+func withoutRunningTime() rf.Policy {
+	p := rf.DefaultPolicy()
+	p.DriftGamma, p.KineticsLog = 0, 0
+	return p
+}
+
+// An athlete whose early windows overstate A (heart rate still catching up):
+// without the running-time normalisation the first 15 minutes of a long run
+// score clearly higher than the whole run and heart rate is predicted worse;
+// the default normalisation removes both.
+func TestRunningTimeNormalisationOnKineticAthlete(t *testing.T) {
+	long := append(week(), Session{time.Sunday, .65, 16})
+	ws := synth(t, SyntheticConfig{StartDay: "2026-01-05", Days: 120, Seed: 13, Athlete: athlete(1, constant(2.8)), Week: long})
+	rep, err := Compare(rf.DefaultPolicy(), []Candidate{{"default", rf.DefaultPolicy()}, {"off", withoutRunningTime()}}, ws, "2026-03-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, off := find(rep, "default"), find(rep, "off")
+	if rep.Best != "default" || !(def.Test.CalibratedWorkoutMAE < off.Test.CalibratedWorkoutMAE) {
+		t.Fatalf("best %s: default %+v off %+v", rep.Best, def.Test, off.Test)
+	}
+	if def.Stability.RunLengthRuns < 5 || math.Abs(def.Stability.RunLengthBias) > .5 || off.Stability.RunLengthBias < 2 {
+		t.Fatalf("run-length bias default %+v off %+v", def.Stability, off.Stability)
+	}
+}
+
+// The calibrated error removes the train-period mean workout error only.
+func TestCalibratedErrorRemovesTrainOffset(t *testing.T) {
+	run := Run{Residuals: map[SegmentKey]Residual{}}
+	add := func(id, day string, start int64, err float64) {
+		k := SegmentKey{id, start}
+		run.Residuals[k] = Residual{Key: k, Day: day, HR: 150 + err, PredictedHR: 150}
+	}
+	add("a", "2026-01-01", 1, -4)
+	add("a", "2026-01-01", 2, -2)
+	add("b", "2026-01-02", 1, -4)
+	add("c", "2026-02-01", 1, -1)
+	keys := CommonKeys([]Run{run})
+	train := workoutMeans(run, keys, func(d string) bool { return d < "2026-01-15" })
+	if len(train) != 2 || train[0] != -3 || train[1] != -4 {
+		t.Fatalf("train means %v", train)
+	}
+	test := workoutMeans(run, keys, func(d string) bool { return d >= "2026-01-15" })
+	if got := meanAbsAround(test, -3.5); math.Abs(got-2.5) > 1e-12 || meanAbsAround(nil, 1) != 0 {
+		t.Fatalf("calibrated %v", got)
 	}
 }

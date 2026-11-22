@@ -88,7 +88,7 @@ func TestBetaSweepWinsEverySplit(t *testing.T) {
 	if err := run([]string{"-in", path, "-sweep", "beta", "-splits", "2026-04-01"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if s := out.String(); !strings.Contains(s, "split 2026-04-01") || !strings.Contains(s, "best by split:") || !strings.Contains(s, "slope/0.1HRR") {
+	if s := out.String(); !strings.Contains(s, "split 2026-04-01") || !strings.Contains(s, "best by split:") || !strings.Contains(s, "slope/0.1HRR") || !strings.Contains(s, "test cWMAE") || !strings.Contains(s, "run-length bias") {
 		t.Fatalf("text report:\n%s", s)
 	}
 }
@@ -120,12 +120,21 @@ func TestCandidatesFileAndValidation(t *testing.T) {
 		"window.json":  `[{"name":"x","policy":{"dailyWindowDays":5}}]`,
 		"dup.json":     `[{"name":"default","policy":{"beta":1.1}}]`,
 		"shape.json":   `{"name":"x"}`,
+		"tau.json":     `[{"name":"x","policy":{"kineticsLog":0.1,"kineticsTauSeconds":0}}]`,
 	} {
 		if err := run([]string{"-in", path, "-candidates", write(name, body)}, &bytes.Buffer{}); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
-	for _, args := range [][]string{{}, {"-in", path, "-sweep", "nope"}, {"-in", path, "-source", "watch-z"}, {"-in", write("bad.json", `{"schemaVersion":"other"}`)}} {
+	out.Reset()
+	if err := run([]string{"-in", path, "-sweep", "time", "-splits", "2026-04-01", "-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	// The preset entry equal to the default (kinetics=0.16,tau=720) is dropped.
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || len(r.Splits[0].Candidates) != 14 || r.Splits[0].Candidates[1].Name != "off" {
+		t.Fatalf("time sweep: %v %+v", err, r.Splits)
+	}
+	for _, args := range [][]string{{}, {"-in", path, "-sweep", "nope"}, {"-in", path, "-sweep", "drift2"}, {"-in", path, "-source", "watch-z"}, {"-in", write("bad.json", `{"schemaVersion":"other"}`)}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Fatalf("%v accepted", args)
 		}
