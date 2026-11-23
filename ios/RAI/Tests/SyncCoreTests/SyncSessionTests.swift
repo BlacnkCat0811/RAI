@@ -158,4 +158,85 @@ private func handshake(_ d: SyncSessionDescriptor) -> JSON {
         let copied = SyncSessionDescriptor(datasetID: a.datasetID, serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: a.baseURL)
         await #expect(throws: (any Error).self) { try await store.prepare(copied, token: "new") }
     }
+    @Test func connectionInputParsesSimplifiedAddressTokenAndLinkVariants() throws {
+        let query = try ConnectionInput.parse(address: " https://synthetic.example/?token=tok-query\n")
+        #expect(query.baseURL.absoluteString == "https://synthetic.example")
+        #expect(query.token == "tok-query")
+
+        let fragment = try ConnectionInput.parse(address: "https://synthetic.example#token=tok-frag")
+        #expect(fragment.baseURL.absoluteString == "https://synthetic.example")
+        #expect(fragment.token == "tok-frag")
+
+        let bareHost = try ConnectionInput.parse(address: "synthetic.example?token=tok-bare")
+        #expect(bareHost.baseURL.absoluteString == "https://synthetic.example")
+        #expect(bareHost.token == "tok-bare")
+
+        let separate = try ConnectionInput.parse(address: "synthetic.example", token: " tok-sep\n")
+        #expect(separate.baseURL.absoluteString == "https://synthetic.example")
+        #expect(separate.token == "tok-sep")
+
+        let connectWithoutEpoch = try ConnectionInput.parse(address: "rai://connect?url=https%3A%2F%2Fsynthetic.example&token=tok-link")
+        #expect(connectWithoutEpoch.baseURL.absoluteString == "https://synthetic.example")
+        #expect(connectWithoutEpoch.token == "tok-link")
+
+        let connectWithEpoch = try ConnectionInput.parse(address: "rai://connect?url=https%3A%2F%2Fsynthetic.example&epoch=\(Wire.id())&token=tok-epoch")
+        #expect(connectWithEpoch.baseURL.absoluteString == "https://synthetic.example")
+        #expect(connectWithEpoch.token == "tok-epoch")
+
+        let debugHTTP = try ConnectionInput.parse(address: "http://127.0.0.1:8080?token=tok-dbg", debugHTTPHost: "127.0.0.1", isDebug: true)
+        #expect(debugHTTP.baseURL.absoluteString == "http://127.0.0.1:8080")
+        #expect(debugHTTP.token == "tok-dbg")
+
+        let cases: [(String, String, String?, Bool, String)] = [
+            ("http://127.0.0.1:8080?token=tok", "", "127.0.0.1", false, "https_required"),
+            ("http://other.synthetic.invalid?token=tok", "", "127.0.0.1", true, "http_requires_configured_debug_host"),
+            ("https://synthetic.example", "  ", nil, false, "missing_device_token"),
+            ("https://synthetic.example", "bad token", nil, false, "device_token_contains_whitespace"),
+            ("https://synthetic.example?token=bad%20token", "", nil, false, "device_token_contains_whitespace"),
+            ("https://synthetic.example/v2?token=tok", "", nil, false, "invalid_api_origin"),
+            ("https://synthetic.example?token=tok&extra=1", "", nil, false, "invalid_api_origin"),
+            ("https://synthetic.example#section", "tok", nil, false, "invalid_api_origin"),
+            ("https://synthetic.example?token=tok-a#token=tok-b", "", nil, false, "invalid_api_origin"),
+        ]
+        for (address, token, debugHost, isDebug, expected) in cases {
+            #expect(throws: SyncFailure.invalid(expected)) {
+                try ConnectionInput.parse(address: address, token: token, debugHTTPHost: debugHost, isDebug: isDebug)
+            }
+        }
+    }
+    @Test func connectAllowsDomainSwitchTokenRotationReconnectAndLegacyOutbox() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = SyntheticSessionCredentials()
+        let oldScope = Scope(serviceID: Wire.id(), datasetID: Wire.id(), datasetEpoch: Wire.id(), collectorEpoch: Wire.id())
+        let legacyOutbox = try OutboxStore(directory: root); try await legacyOutbox.bind(oldScope)
+
+        let sessions = try SyncSessionStore(root: root, credentials: credentials)
+        let first = SyncSessionDescriptor(datasetID: oldScope.datasetID, serviceID: oldScope.serviceID, datasetEpoch: oldScope.datasetEpoch,
+            deviceID: Wire.id(), collectorEpoch: oldScope.collectorEpoch, baseURL: URL(string: "https://a.synthetic.invalid")!)
+        let active1 = try await sessions.connect(first, token: "tok-1", handshake: handshake(first))
+        let outbox1 = try OutboxStore(directory: SyncSessionStore.directory(root: root, sessionID: active1.sessionID))
+        var state = await outbox1.snapshot(); state.receipts["kept"] = .string("yes"); try await outbox1.commit(state)
+
+        let switched = SyncSessionDescriptor(datasetID: first.datasetID, serviceID: first.serviceID, datasetEpoch: first.datasetEpoch,
+            deviceID: first.deviceID, collectorEpoch: first.collectorEpoch, baseURL: URL(string: "https://b.synthetic.invalid")!)
+        let active2 = try await sessions.connect(switched, token: "tok-2", handshake: handshake(switched))
+        #expect(active2.sessionID == active1.sessionID)
+        #expect(active2.baseURL.absoluteString == "https://b.synthetic.invalid")
+        #expect(active2.status == .active)
+        #expect(try credentials.load(sessionID: active1.sessionID) == "tok-2")
+        let outboxReopened = try OutboxStore(directory: SyncSessionStore.directory(root: root, sessionID: active1.sessionID))
+        #expect(await outboxReopened.snapshot().receipts["kept"] == .string("yes"))
+
+        let second = descriptor()
+        let activeOther = try await sessions.connect(second, token: "tok-2", handshake: handshake(second))
+        #expect(activeOther.sessionID != active1.sessionID)
+        #expect(try await sessions.snapshot().sessions[active1.sessionID]?.status == .retired)
+        #expect(try await sessions.requireActive(activeOther.sessionID).sessionID == activeOther.sessionID)
+
+        let reconnected = try await sessions.connect(first, token: "tok-3", handshake: handshake(first))
+        #expect(reconnected.sessionID == active1.sessionID)
+        #expect(reconnected.status == .active)
+        #expect(try credentials.load(sessionID: active1.sessionID) == "tok-3")
+        #expect(try await sessions.snapshot().sessions[activeOther.sessionID]?.status == .retired)
+    }
 }

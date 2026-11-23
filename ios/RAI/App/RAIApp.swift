@@ -83,6 +83,8 @@ final class SyncModel {
     var inspectionStatus: String?
     #endif
     private(set) var activeSessionID: String?
+    private(set) var activeServerHost: String?
+    private(set) var connectionRevision = 0
     var sessions: SyncSessionStore?
     var transferRegistry: [String: BackgroundTransfers] = [:]
     private(set) var transfers: BackgroundTransfers?
@@ -135,53 +137,60 @@ final class SyncModel {
         self.store = store; self.transfers = transfers
         self.coordinator = SyncCoordinator(store: store, sessionStore: sessions, sessionID: descriptor.sessionID)
         activeSessionID = descriptor.sessionID
+        activeServerHost = descriptor.baseURL.host
+        connectionRevision += 1
         acceptedWorkoutsFile = directory.appendingPathComponent(Self.acceptedWorkoutsName)
         acceptedWorkouts = Self.readAcceptedWorkouts(acceptedWorkoutsFile)
         workouts = []; selected = []; batch = nil; currentWorkoutID = nil
         workoutResults = acceptedWorkouts.mapValues { WorkoutUploadResult(state: .succeeded, acceptedAt: $0) }
         workoutCursor = nil; pageWorkoutIDs = []; hasMoreWorkouts = false; pendingChanges = 0
     }
-    func bindNewSession(baseURL: String, collectorEpoch: String, token: String) async throws {
+    func bindNewSession(address: String, token: String = "", expectedCollectorEpoch: String? = nil) async throws {
         guard !busy, !loadingWorkouts, let sessions else { throw SyncFailure.localState("session_switch_busy") }
         busy = true; defer { busy = false }
         recoveryWake?.cancel()
-        let secret = try ClientConfiguration.validatedSecret(baseURL: baseURL, collectorEpoch: collectorEpoch, token: token)
-        let api = RAIAPIClient(baseURL: secret.configuration.baseURL, token: secret.token)
+        let connection = try ClientConfiguration.validatedConnection(address: address, token: token)
+        var normalizedExpectedEpoch: String?
+        if let expected = expectedCollectorEpoch?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty {
+            guard let uuid = UUID(uuidString: expected), uuid.uuidString != "00000000-0000-0000-0000-000000000000" else {
+                throw SyncFailure.invalid("invalid_collector_epoch")
+            }
+            normalizedExpectedEpoch = uuid.uuidString.lowercased()
+        }
+        let api = RAIAPIClient(baseURL: connection.baseURL, token: connection.token)
         // Probe supplies operator-enrolled identity; it never creates a dataset.
         let hello = try await api.call("GET", "/v2/handshake")
         guard let dataset = hello["datasetID"].text, let epoch = hello["datasetEpoch"].text,
               let service = hello["serviceID"].text, let device = hello["deviceID"].text,
-              hello["collectorEpoch"].text == secret.configuration.collectorEpoch else { throw SyncFailure.invalid("session_handshake_mismatch") }
-        if let legacy = try ClientConfiguration.loadLegacy(), legacy.token == secret.token || legacy.configuration.collectorEpoch == secret.configuration.collectorEpoch {
-            throw SyncFailure.invalid("legacy_session_identity_reused")
+              let collectorEpoch = hello["collectorEpoch"].text else { throw SyncFailure.invalid("session_handshake_mismatch") }
+        if let normalizedExpectedEpoch, collectorEpoch != normalizedExpectedEpoch {
+            throw SyncFailure.invalid("session_handshake_mismatch")
         }
-        let manifest = try await sessions.snapshot()
-        let existing = manifest.sessions.values.first { $0.datasetID == dataset && $0.deviceID == device }
-        let descriptor = existing ?? SyncSessionDescriptor(datasetID: dataset, serviceID: service, datasetEpoch: epoch, deviceID: device,
-            collectorEpoch: secret.configuration.collectorEpoch, baseURL: secret.configuration.baseURL)
-        if existing == nil { _ = try await sessions.prepare(descriptor, token: token) }
-        else {
-            guard descriptor.baseURL == secret.configuration.baseURL, try SessionKeychain().load(sessionID: descriptor.sessionID) == secret.token else { throw SyncFailure.invalid("session_identity_conflict") }
-        }
-        try await sessions.activate(descriptor.sessionID, handshake: hello)
-        try install(try await sessions.requireActive(descriptor.sessionID))
+        let candidate = SyncSessionDescriptor(datasetID: dataset, serviceID: service, datasetEpoch: epoch, deviceID: device,
+            collectorEpoch: collectorEpoch, baseURL: connection.baseURL)
+        let active = try await sessions.connect(candidate, token: connection.token, handshake: hello)
+        try install(active)
         apply(await store!.snapshot()); status = "已连接，等待同步"
     }
-    /// A `rai://connect?url=…&epoch=…&token=…` link only proposes a server; the
-    /// user confirms it by name before anything is stored or contacted.
+    func bindNewSession(baseURL: String, collectorEpoch: String, token: String) async throws {
+        try await bindNewSession(address: baseURL, token: token, expectedCollectorEpoch: collectorEpoch)
+    }
+    /// A `rai://connect?url=…&token=…` link or pasted URL with token only
+    /// proposes a server; the user confirms it by name before anything is stored.
     struct PendingConnection: Equatable {
-        let baseURL: String, collectorEpoch: String, token: String
+        let baseURL: String, token: String
         var host: String { URL(string: baseURL)?.host ?? baseURL }
     }
     var pendingConnection: PendingConnection?
     func receiveConnectLink(_ link: URL) {
-        guard link.scheme == "rai", link.host == "connect",
-              let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems else { return }
-        func value(_ name: String) -> String { items.first { $0.name == name }?.value ?? "" }
-        guard (try? ClientConfiguration.validatedSecret(baseURL: value("url"), collectorEpoch: value("epoch"), token: value("token"))) != nil else {
-            connectionNotice = "连接链接无效，请重新生成。"; return
+        guard link.scheme?.lowercased() == "rai", link.host?.lowercased() == "connect" else { return }
+        receiveConnectionText(link.absoluteString)
+    }
+    func receiveConnectionText(_ text: String) {
+        guard let parsed = try? ClientConfiguration.validatedConnection(address: text) else {
+            connectionNotice = "连接地址无效，请检查地址和访问令牌。"; return
         }
-        pendingConnection = PendingConnection(baseURL: value("url"), collectorEpoch: value("epoch"), token: value("token"))
+        pendingConnection = PendingConnection(baseURL: parsed.baseURL.absoluteString, token: parsed.token)
     }
     /// Result of the last connection attempt, shown as an alert wherever the
     /// user happens to be: a link can arrive on any screen.
@@ -198,15 +207,15 @@ final class SyncModel {
         pendingConnection = nil
         await waitUntilIdle()
         do {
-            try await bindNewSession(baseURL: pending.baseURL, collectorEpoch: pending.collectorEpoch, token: pending.token)
+            try await bindNewSession(address: pending.baseURL, token: pending.token)
             error = nil
             status = "已连接到 \(pending.host)"
             connectionNotice = UserDefaults.standard.bool(forKey: "healthAuthorizationRequested")
                 ? "已连接到 \(pending.host)。"
                 : "已连接到 \(pending.host)。下一步：在「我的 → 服务器与健康授权」中授权读取健康数据。"
-        } catch let failure as SyncFailure {
-            connectionNotice = "连接未保存：" + UserFacingText.syncFailure(failure) + "。"
-        } catch { connectionNotice = "连接未保存：无法访问服务器，或凭证与服务器不匹配。" }
+        } catch {
+            connectionNotice = UserFacingText.connectionFailure(error, prefix: "连接未保存：")
+        }
     }
     func importRecoverySession(_ data: Data) async throws {
         guard !busy, !loadingWorkouts, let sessions else { throw SyncFailure.localState("session_switch_busy") }
@@ -216,7 +225,7 @@ final class SyncModel {
         busy = true; defer { busy = false }
         recoveryWake?.cancel()
         _ = try await sessions.prepare(descriptor, token: package.enrollment.token, recovery: true)
-        activeSessionID = nil; coordinator = nil; transfers = nil
+        activeSessionID = nil; activeServerHost = nil; coordinator = nil; transfers = nil
         let hello = try await RAIAPIClient(baseURL: descriptor.baseURL, token: package.enrollment.token).call("GET", "/v2/handshake")
         try await sessions.activate(descriptor.sessionID, handshake: hello)
         try install(try await sessions.requireActive(descriptor.sessionID))
@@ -891,16 +900,12 @@ struct SyncView: View {
     @Bindable var model: SyncModel
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var apiURL = ""
-    @State private var collector = ""
     @State private var token = ""
     @State private var importingRecovery = false
     @State private var configurationStatus: String?
     @State private var manualExpanded = false
     @AppStorage("developerOptions") private var developerOptions = false
-    private var serverHost: String? {
-        guard model.activeSessionID != nil else { return nil }
-        return (try? ClientConfiguration.load())?.configuration.baseURL.host
-    }
+    private var serverHost: String? { model.activeServerHost }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: RAISpacing.cardGap) {
@@ -966,26 +971,19 @@ struct SyncView: View {
                     .foregroundStyle(RAIColors.secondary)
             }
             Divider().overlay(RAIColors.divider)
-            Button("粘贴连接链接") { pasteLink() }
+            Button("粘贴连接地址") { pasteLink() }
                 .buttonStyle(RAISecondaryButtonStyle())
                 .disabled(model.busy)
             DisclosureGroup("手动填写", isExpanded: $manualExpanded) {
                 VStack(alignment: .leading, spacing: 10) {
-                    TextField("服务器地址（https://…）", text: $apiURL)
+                    TextField("服务器地址（https://域名 或 带 ?token=…）", text: $apiURL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                         .textFieldStyle(.plain)
                         .font(.subheadline)
                         .foregroundStyle(RAIColors.primary)
                         .padding(.horizontal, 12).padding(.vertical, 10)
                         .raiInnerSurface(radius: RAIRadius.control)
-                    TextField("设备标识", text: $collector)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                        .foregroundStyle(RAIColors.primary)
-                        .padding(.horizontal, 12).padding(.vertical, 10)
-                        .raiInnerSurface(radius: RAIRadius.control)
-                    SecureField("访问令牌", text: $token)
+                    SecureField("访问令牌（地址已带 token 时可留空）", text: $token)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .textFieldStyle(.plain)
                         .font(.subheadline)
@@ -993,7 +991,7 @@ struct SyncView: View {
                         .padding(.horizontal, 12).padding(.vertical, 10)
                         .raiInnerSurface(radius: RAIRadius.control)
                     RAIPrimaryButton(title: "连接", icon: "link") { connect() }
-                        .disabled(model.busy || apiURL.isEmpty || collector.isEmpty || token.isEmpty)
+                        .disabled(model.busy || apiURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }.padding(.top, 8)
             }
             .font(RAITypography.rowTitle)
@@ -1004,7 +1002,7 @@ struct SyncView: View {
                     .foregroundStyle(RAIColors.graphite)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("在电脑上运行 scripts/connect-link.py 生成 rai:// 链接，发到手机后直接点开，或复制后在这里粘贴。三项手动信息都在服务器生成的凭证文件里。")
+            Text("支持直接粘贴 https://域名?token=… 或 rai:// 链接，也可以分别填写服务器地址与访问令牌。")
                 .font(.caption)
                 .foregroundStyle(RAIColors.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1012,6 +1010,7 @@ struct SyncView: View {
         .padding(RAISpacing.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .raiGlass(.prominent)
+        .onAppear { if serverHost == nil { manualExpanded = true } }
     }
     private var authorizationCard: some View {
         let requested = UserDefaults.standard.bool(forKey: "healthAuthorizationRequested")
@@ -1098,29 +1097,26 @@ struct SyncView: View {
     private func pasteLink() {
         configurationStatus = nil
         guard let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let url = URL(string: text), url.scheme == "rai" else {
-            model.error = "剪贴板里没有 rai:// 连接链接。"
+              !text.isEmpty else {
+            model.error = "剪贴板里没有连接地址。"
             return
         }
         model.error = nil
-        model.receiveConnectLink(url)
+        model.receiveConnectionText(text)
     }
     private func connect() {
         configurationStatus = nil
         Task {
             await model.waitUntilIdle()
             do {
-                try await model.bindNewSession(baseURL: apiURL, collectorEpoch: collector, token: token)
+                let parsed = try ClientConfiguration.validatedConnection(address: apiURL, token: token)
+                try await model.bindNewSession(address: parsed.baseURL.absoluteString, token: parsed.token)
+                apiURL = parsed.baseURL.absoluteString
                 token = ""; model.error = nil
                 configurationStatus = "已连接。接下来请授权读取健康数据。"
-            } catch let failure as SyncFailure {
-                let code: String
-                switch failure {
-                case .invalid(let value), .localState(let value): code = value
-                case .receiptMismatch: code = "receipt_mismatch"
-                }
-                model.error = "连接未保存：\(UserFacingText.error(code))。"
-            } catch { model.error = "连接失败：无法访问服务器或凭证不匹配。" }
+            } catch {
+                model.error = UserFacingText.connectionFailure(error, prefix: "连接未保存：")
+            }
         }
     }
 }

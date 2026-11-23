@@ -31,7 +31,124 @@ public struct SyncSessionDescriptor: Codable, Equatable, Sendable, Identifiable 
 }
 public protocol SessionCredentialStore: Sendable {
     func save(token: String, sessionID: String) throws
+    func replace(token: String, sessionID: String) throws
     func load(sessionID: String) throws -> String?
+}
+public extension SessionCredentialStore {
+    func replace(token: String, sessionID: String) throws { try save(token: token, sessionID: sessionID) }
+}
+public struct ConnectionInput: Equatable, Sendable {
+    public let baseURL: URL
+    public let token: String
+
+    public init(baseURL: URL, token: String) {
+        self.baseURL = baseURL
+        self.token = token
+    }
+
+    public static func parse(
+        address: String,
+        token explicitToken: String = "",
+        debugHTTPHost: String? = nil,
+        isDebug: Bool = false
+    ) throws -> ConnectionInput {
+        try parse(address: address, token: explicitToken, debugHTTPHost: debugHTTPHost, isDebug: isDebug, allowConnectScheme: true)
+    }
+
+    private static func parse(
+        address: String,
+        token explicitToken: String,
+        debugHTTPHost: String?,
+        isDebug: Bool,
+        allowConnectScheme: Bool
+    ) throws -> ConnectionInput {
+        let rawAddress = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawExplicitToken = explicitToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawAddress.isEmpty else { throw SyncFailure.invalid("invalid_api_origin") }
+
+        if allowConnectScheme && rawAddress.lowercased().hasPrefix("rai://") {
+            guard let link = URL(string: rawAddress),
+                  let components = URLComponents(url: link, resolvingAgainstBaseURL: false),
+                  components.scheme?.lowercased() == "rai",
+                  components.host?.lowercased() == "connect",
+                  components.user == nil, components.password == nil,
+                  components.path.isEmpty || components.path == "/",
+                  let items = components.queryItems else {
+                throw SyncFailure.invalid("invalid_api_origin")
+            }
+            let urlItem = items.first { $0.name == "url" }?.value ?? ""
+            let tokenItem = items.first { $0.name == "token" }?.value ?? ""
+            let effectiveToken = rawExplicitToken.isEmpty ? tokenItem : rawExplicitToken
+            return try parse(address: urlItem, token: effectiveToken, debugHTTPHost: debugHTTPHost, isDebug: isDebug, allowConnectScheme: false)
+        }
+
+        let normalizedAddress = rawAddress.contains("://") ? rawAddress : "https://" + rawAddress
+        guard let url = URL(string: normalizedAddress),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil,
+              components.path.isEmpty || components.path == "/",
+              let host = components.host, !host.isEmpty else {
+            throw SyncFailure.invalid("invalid_api_origin")
+        }
+
+        var queryToken: String?
+        if let items = components.queryItems {
+            for item in items {
+                guard ["token", "epoch"].contains(item.name) || (item.name.isEmpty && (item.value ?? "").isEmpty) else {
+                    throw SyncFailure.invalid("invalid_api_origin")
+                }
+            }
+            if let value = items.first(where: { $0.name == "token" && !($0.value ?? "").isEmpty })?.value {
+                queryToken = value
+            }
+        }
+
+        var fragmentToken: String?
+        if let fragment = components.fragment, !fragment.isEmpty {
+            guard let fragmentComponents = URLComponents(string: "https://placeholder.invalid?" + fragment),
+                  let items = fragmentComponents.queryItems,
+                  items.contains(where: { $0.name == "token" }) else {
+                throw SyncFailure.invalid("invalid_api_origin")
+            }
+            for item in items {
+                guard ["token", "epoch"].contains(item.name) || (item.name.isEmpty && (item.value ?? "").isEmpty) else {
+                    throw SyncFailure.invalid("invalid_api_origin")
+                }
+            }
+            if let value = items.first(where: { $0.name == "token" && !($0.value ?? "").isEmpty })?.value {
+                fragmentToken = value
+            }
+        }
+
+        if let q = queryToken, let f = fragmentToken, q != f {
+            throw SyncFailure.invalid("invalid_api_origin")
+        }
+
+        let embeddedToken = (queryToken ?? fragmentToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalToken = rawExplicitToken.isEmpty ? embeddedToken : rawExplicitToken
+        guard !finalToken.isEmpty else { throw SyncFailure.invalid("missing_device_token") }
+        guard finalToken.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            throw SyncFailure.invalid("device_token_contains_whitespace")
+        }
+
+        let scheme = components.scheme?.lowercased()
+        if scheme != "https" {
+            if isDebug {
+                guard scheme == "http", let debugHTTPHost, !debugHTTPHost.isEmpty, host == debugHTTPHost else {
+                    throw SyncFailure.invalid("http_requires_configured_debug_host")
+                }
+            } else {
+                throw SyncFailure.invalid("https_required")
+            }
+        }
+
+        components.queryItems = nil
+        components.query = nil
+        components.fragment = nil
+        components.path = ""
+        guard let baseURL = components.url else { throw SyncFailure.invalid("invalid_api_origin") }
+        return ConnectionInput(baseURL: baseURL, token: finalToken)
+    }
 }
 public struct SyncSessionManifest: Codable, Sendable {
     public var version = 1
@@ -118,6 +235,50 @@ public actor SyncSessionStore {
         if let old = m.activeSessionID, old != sessionID { m.sessions[old]?.status = .retired }
         descriptor.status = .active; m.sessions[sessionID] = descriptor; m.activeSessionID = sessionID
         try persist(m)
+    }
+    @discardableResult
+    public func connect(_ candidate: SyncSessionDescriptor, token: String, handshake: JSON) async throws -> SyncSessionDescriptor {
+        guard !activating else { throw SyncFailure.localState("session_activation_in_progress") }
+        activating = true; defer { activating = false }
+        guard !token.isEmpty else { throw SyncFailure.invalid("missing_device_token") }
+        for id in [candidate.datasetID, candidate.serviceID, candidate.datasetEpoch, candidate.deviceID, candidate.collectorEpoch] {
+            guard let uuid = UUID(uuidString: id), uuid.uuidString.lowercased() == id,
+                  id != "00000000-0000-0000-0000-000000000000" else { throw SyncFailure.invalid("invalid_session_identity") }
+        }
+        try candidate.validateHandshake(handshake)
+        var m = try Self.read(root: root)
+        var target: SyncSessionDescriptor
+        if let existing = m.sessions.values
+            .filter({ $0.scope == candidate.scope && $0.deviceID == candidate.deviceID })
+            .sorted(by: { ($0.status == .active ? 1 : 0, $0.createdAt) > ($1.status == .active ? 1 : 0, $1.createdAt) })
+            .first {
+            target = SyncSessionDescriptor(
+                sessionID: existing.sessionID,
+                datasetID: existing.datasetID,
+                serviceID: existing.serviceID,
+                datasetEpoch: existing.datasetEpoch,
+                deviceID: existing.deviceID,
+                collectorEpoch: existing.collectorEpoch,
+                baseURL: candidate.baseURL,
+                createdAt: existing.createdAt
+            )
+        } else {
+            target = candidate
+        }
+        let directory = try Self.directory(root: root, sessionID: target.sessionID)
+        let store = try OutboxStore(directory: directory)
+        try await store.bind(target.scope)
+        try credentials.replace(token: token, sessionID: target.sessionID)
+        // No await between the current manifest read and its atomic replacement.
+        m = try Self.read(root: root)
+        for (id, old) in m.sessions where id != target.sessionID && (old.status == .active || old.status == .recoveryRequired) {
+            m.sessions[id]?.status = .retired
+        }
+        target.status = .active
+        m.sessions[target.sessionID] = target
+        m.activeSessionID = target.sessionID
+        try persist(m)
+        return target
     }
     /// Only an explicit operator declaration or validated identity mismatch calls this.
     /// HTTP status, timeout and connectivity errors never enter this transition.

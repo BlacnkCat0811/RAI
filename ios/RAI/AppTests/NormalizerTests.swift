@@ -208,6 +208,29 @@ final class NormalizerTests: XCTestCase {
             }
         }
     }
+    func testValidatedConnectionSupportsTokenURLAndSeparateFields() throws {
+        let fromURL = try ClientConfiguration.validatedConnection(address: " https://synthetic.example/?token=synthetic-tok-1\n")
+        XCTAssertEqual(fromURL.baseURL.absoluteString, "https://synthetic.example")
+        XCTAssertEqual(fromURL.token, "synthetic-tok-1")
+
+        let fromFragment = try ClientConfiguration.validatedConnection(address: "synthetic.example#token=synthetic-tok-2")
+        XCTAssertEqual(fromFragment.baseURL.absoluteString, "https://synthetic.example")
+        XCTAssertEqual(fromFragment.token, "synthetic-tok-2")
+
+        let fromConnect = try ClientConfiguration.validatedConnection(address: "rai://connect?url=https%3A%2F%2Fsynthetic.example&token=synthetic-tok-3")
+        XCTAssertEqual(fromConnect.baseURL.absoluteString, "https://synthetic.example")
+        XCTAssertEqual(fromConnect.token, "synthetic-tok-3")
+
+        let fromFields = try ClientConfiguration.validatedConnection(address: "https://synthetic.example", token: " synthetic-tok-4\n")
+        XCTAssertEqual(fromFields.baseURL.absoluteString, "https://synthetic.example")
+        XCTAssertEqual(fromFields.token, "synthetic-tok-4")
+
+        XCTAssertThrowsError(try ClientConfiguration.validatedConnection(address: "http://unconfigured.synthetic.example?token=synthetic-tok")) { error in
+            guard case SyncFailure.invalid("http_requires_configured_debug_host") = error else {
+                return XCTFail("Expected http_requires_configured_debug_host, got \(error)")
+            }
+        }
+    }
 }
 
 
@@ -465,6 +488,14 @@ final class Phase5ASessionPlatformTests: XCTestCase {
         XCTAssertEqual(try keychain.load(sessionID: b), "synthetic-new")
         XCTAssertThrowsError(try keychain.save(token: "replacement", sessionID: a))
         XCTAssertEqual(try keychain.load(sessionID: a), "synthetic-old")
+        try keychain.replace(token: "synthetic-rotated", sessionID: a)
+        XCTAssertEqual(try keychain.load(sessionID: a), "synthetic-rotated")
+        let c = Wire.id()
+        defer {
+            SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "RAI.V3.SyncSession", kSecAttrAccount as String: c] as CFDictionary)
+        }
+        try keychain.replace(token: "synthetic-inserted", sessionID: c)
+        XCTAssertEqual(try keychain.load(sessionID: c), "synthetic-inserted")
     }
     func testLateOldBackgroundCallbackCannotWriteNewSessionDirectory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("rai-platform-session-" + Wire.id())

@@ -49,6 +49,7 @@ enum UserFacingText {
       "invalid_api_origin": "服务器地址无效",
       "invalid_collector_epoch": "设备标识无效",
       "missing_device_token": "缺少访问令牌",
+      "device_token_contains_whitespace": "访问令牌不能包含空格或换行",
       "https_required": "服务器地址必须以 https:// 开头",
       "unsupported_handshake": "App 与服务器版本不兼容，请更新",
       "unsupported_protocol": "App 与服务器版本不兼容，请更新 App",
@@ -83,6 +84,39 @@ enum UserFacingText {
     case .invalid(let code), .localState(let code): return error(code)
     case .receiptMismatch: return "服务器返回结果异常，请重试"
     }
+  }
+
+  static func connectionFailure(_ error: any Error, prefix: String = "") -> String {
+    if let failure = error as? SyncFailure {
+      return "\(prefix)\(syncFailure(failure))。"
+    }
+    if let upload = error as? UploadError {
+      if upload.status == 401 || upload.code == "unauthorized" {
+        return "\(prefix)访问令牌无效，请检查令牌。"
+      }
+      if upload.status == 404 {
+        return "\(prefix)该地址未提供 RAI 服务，请检查服务器地址。"
+      }
+      if upload.status >= 500 {
+        return "\(prefix)服务器暂时不可用，请稍后重试。"
+      }
+      switch upload.code {
+      case "network_-1009":
+        return "\(prefix)当前无网络连接，请检查手机网络或「设置 → RAI 跑步训练 → 无线数据」。"
+      case "network_-1003":
+        return "\(prefix)无法解析服务器域名，请检查服务器地址或网络。"
+      case "network_-1001":
+        return "\(prefix)连接服务器超时，请检查网络或代理设置。"
+      case "network_-1200", "network_-1202":
+        return "\(prefix)安全证书校验失败，请检查系统时间或网络代理。"
+      default:
+        if upload.code.hasPrefix("network_") {
+          return "\(prefix)无法访问服务器，请检查网络、代理或无线数据权限。"
+        }
+        return "\(prefix)无法访问服务器或凭证无效。"
+      }
+    }
+    return "\(prefix)无法访问服务器或凭证无效。"
   }
 
   static func generationFailure(_ code: String) -> String {
@@ -262,10 +296,10 @@ final class ProductModel {
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
     ).appendingPathComponent("RAIV2Product").appendingPathComponent(namespace)
     let store = try ProductJournal(directory: directory)
-    let identity = secret.configuration.baseURL.absoluteString + ":" + hello.string("serviceID") + ":"
-      + hello.string("datasetID") + ":" + hello.string("datasetEpoch")
-    try await store.bind(identity)
-    bindFieldTest(namespace: Wire.hash(Data((namespace + "\n" + identity).utf8)))
+    let datasetIdentity = hello.string("serviceID") + ":" + hello.string("datasetID") + ":"
+      + hello.string("datasetEpoch")
+    try await store.bind(datasetIdentity, matchingDataset: datasetIdentity)
+    bindFieldTest(namespace: Wire.hash(Data((namespace + "\n" + datasetIdentity).utf8)))
     api = productAPI
     journal = store
     configured = true

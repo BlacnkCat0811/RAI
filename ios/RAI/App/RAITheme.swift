@@ -272,7 +272,7 @@ struct AmbientBackground: View {
 
 enum RAIBackdrop {
   case ambient
-  case home, activities, training, statistics, profile
+  case home, activities, training, statistics, profile, workoutDetail
   /// Pushed detail pages: readiness and recovery, running fitness and field tests,
   /// training load and models, and workout / session / settings pages.
   case snowfield, dusk, meadow, forest
@@ -285,6 +285,7 @@ enum RAIBackdrop {
     case .training: "TrainingBackground"
     case .statistics: "StatisticsBackground"
     case .profile: "ProfileBackground"
+    case .workoutDetail: "WorkoutDetailBackground"
     case .snowfield: "SnowfieldBackground"
     case .dusk: "DuskBackground"
     case .meadow: "MeadowBackground"

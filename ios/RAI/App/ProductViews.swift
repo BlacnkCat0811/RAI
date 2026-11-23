@@ -27,7 +27,7 @@ struct ProductTabs: View {
       }.tag(4)
     }.tint(RAIColors.primary)
       .task { await model.refresh() }
-      .onChange(of: sync.activeSessionID) { _, _ in model = ProductModel(); Task { await model.refresh() } }
+      .onChange(of: sync.connectionRevision) { _, _ in model = ProductModel(); Task { await model.refresh() } }
       .onChange(of: phase) { _, value in
         if value == .active { Task { await model.sceneBecameActive(lastUploadAt: sync.lastUploadAt) } }
       }
@@ -198,7 +198,7 @@ struct SetupCard: View {
         Text("完成下面几步，RAI 就能读取你的跑步并给出分析。").font(.subheadline)
           .foregroundStyle(RAIColors.secondary)
       }
-      step(1, "连接你的服务器", connected ? "已连接" : "打开服务器生成的 rai:// 链接，或手动填写。", done: connected)
+      step(1, "连接你的服务器", connected ? "已连接" : "粘贴带 token 的服务器地址，或分别填写地址与令牌。", done: connected)
       step(2, "授权读取健康数据", authorized ? "已请求授权" : "只读取跑步、心率和睡眠，不会写入。", done: authorized)
       step(3, "填写最大心率", "在「我的 → 静息与最大心率」填写，用于计算训练负荷。", done: false, optional: true)
       if !connected {

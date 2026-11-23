@@ -49,7 +49,7 @@ xcodebuild build-for-testing -project ios/RAI/RAI.xcodeproj -scheme RAI \
 ## 签名与服务器配置
 
 - 真机签名：把 `Config/Developer.xcconfig.example` 复制为被忽略的 `Config/Developer.xcconfig` 并填入 Apple Development Team。
-- 连接服务器：在 App「我的 → 服务器与健康授权」粘贴 `scripts/connect-link.py` 生成的 `rai://` 链接，或手动填写服务器地址、设备标识与访问令牌；凭证存 Keychain（`AfterFirstUnlockThisDeviceOnly`），握手绑定 service/dataset/epoch/collector，之后不可更改。
+- 连接服务器：在 App「我的 → 服务器与健康授权」直接填写或粘贴 `https://域名?token=…`、`rai://` 链接，或分别填写服务器地址与访问令牌（可由 `scripts/connect-link.py` 生成）；不再需要手填设备标识，握手时自动从服务端获取并绑定 service/dataset/epoch/collector，同数据集换域名或轮换令牌可直接重连更新，凭证存 Keychain（`AfterFirstUnlockThisDeviceOnly`）。
 - Release 必须 HTTPS。Debug 只对 `RAI_DEV_HTTP_HOST`（`Config/Debug.xcconfig`，默认 `rai-dev.local`）开放 HTTP，没有全局 ATS 豁免。仓库中不含个人 IP，凭证不入日志、不入库。
 
 ## 同步要点

@@ -58,14 +58,20 @@ python3 scripts/local/device.py training # 打开训练页面，使用独立命�
 
 ## 把手机连上服务器
 
-服务器用 `rai init`（或 `rai admin new-dataset`）生成凭证文件后，在电脑上运行：
+打开 App「我的 → 服务器与健康授权」，直接填写或粘贴带令牌的地址即可连接（设备标识在握手时自动从服务端获取）：
+
+- 在「手动填写」填入 `https://域名?token=你的令牌`（或分别填服务器地址和访问令牌）；
+- 也可以复制后在页面点「粘贴连接地址」。
+
+若服务器用 `rai init`（或 `rai admin new-dataset`）生成了凭证文件，也可在电脑上运行：
 
 ```bash
-python3 scripts/connect-link.py /绝对路径/凭证文件.json
+python3 scripts/connect-link.py /绝对路径/凭证文件.json        # 生成 rai://connect?...
+python3 scripts/connect-link.py --url /绝对路径/凭证文件.json  # 生成 https://...?token=...
 ```
 
-把输出的 `rai://connect?…` 链接用 AirDrop / 备忘录发到 iPhone 并点开，确认服务器域名即可。
-链接里含设备令牌，用完即删，不要贴到聊天或工单里。也可以复制链接后在 App「我的 → 服务器与健康授权」点「粘贴连接链接」，或在同一页「手动填写」。
+把输出的 `rai://connect?…` 链接用 AirDrop / 备忘录发到 iPhone 并点开确认，或直接粘贴到 App 里。
+链接里含设备令牌，用完即删，不要贴到聊天或工单里。
 首次打开 App 时首页的「开始使用」卡片会依次引导：连接服务器 → 授权读取健康数据 → 填写最大心率。
 
 连接后，新的跑步在跑完约 1 分钟后自动上传（约 30 分钟后再补传一次晚到的数据）；更早的历史在

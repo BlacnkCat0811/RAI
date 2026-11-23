@@ -162,6 +162,18 @@ struct ProductTests {
     #expect(await final.pending() == nil)
     #expect(await final.executionIDs() == ["synthetic-execution"])
   }
+  @Test func journalBindMigratesLegacyBaseURLPrefixForSameDataset() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let datasetSuffix = "svc:ds:ep"
+    let store = try ProductJournal(directory: dir)
+    try await store.bind("https://a.synthetic.invalid:" + datasetSuffix)
+    try await store.bind(datasetSuffix, matchingDataset: datasetSuffix)
+    try await store.bind(datasetSuffix, matchingDataset: datasetSuffix)
+    await #expect(throws: SyncFailure.self) {
+      try await store.bind("svc:other:ep", matchingDataset: "svc:other:ep")
+    }
+  }
   @Test func rejectedCommandRetainsDraftUntilExplicitReview() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

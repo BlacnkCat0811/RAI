@@ -385,8 +385,9 @@ public actor ProductJournal {
     try OutboxStore.write(JSONEncoder().encode(next), to: file)
     state = next
   }
-  public func bind(_ identity: String) throws {
-    guard state.binding.isEmpty || state.binding == identity else {
+  public func bind(_ identity: String, matchingDataset suffix: String? = nil) throws {
+    let matchesLegacyBaseURL = suffix.map { !$0.isEmpty && state.binding.hasSuffix(":" + $0) } ?? false
+    guard state.binding.isEmpty || state.binding == identity || matchesLegacyBaseURL else {
       throw SyncFailure.invalid("product_dataset_changed")
     }
     var next = state

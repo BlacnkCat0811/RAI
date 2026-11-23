@@ -27,6 +27,14 @@ struct ClientConfiguration: Codable, Sendable {
         }
         return Secret(configuration: .init(baseURL: url, collectorEpoch: epoch.uuidString.lowercased()), token: credential)
     }
+    static func validatedConnection(address: String, token: String = "") throws -> ConnectionInput {
+        #if DEBUG
+        let debugHost = Bundle.main.object(forInfoDictionaryKey: "RAIDevelopmentHTTPHost") as? String
+        return try ConnectionInput.parse(address: address, token: token, debugHTTPHost: debugHost, isDebug: true)
+        #else
+        return try ConnectionInput.parse(address: address, token: token, debugHTTPHost: nil, isDebug: false)
+        #endif
+    }
     static func save(baseURL: String, collectorEpoch: String, token: String) throws {
         let secret = try validatedSecret(baseURL: baseURL, collectorEpoch: collectorEpoch, token: token)
         let data = try JSONEncoder().encode(secret)
@@ -86,6 +94,19 @@ struct SessionKeychain: SessionCredentialStore {
             kSecAttrAccount as String: sessionID, kSecValueData as String: Data(token.utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw SyncFailure.localState("session_keychain_save_failed") }
+    }
+    func replace(token: String, sessionID: String) throws {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+            kSecAttrAccount as String: sessionID]
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: Data(token.utf8)] as CFDictionary)
+        if status == errSecItemNotFound {
+            var insert = query
+            insert[kSecValueData as String] = Data(token.utf8)
+            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            guard SecItemAdd(insert as CFDictionary, nil) == errSecSuccess else { throw SyncFailure.localState("session_keychain_save_failed") }
+        } else if status != errSecSuccess {
+            throw SyncFailure.localState("session_keychain_save_failed_\(status)")
+        }
     }
     func load(sessionID: String) throws -> String? {
         var value: CFTypeRef?
