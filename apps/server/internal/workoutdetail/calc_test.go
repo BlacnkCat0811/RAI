@@ -342,3 +342,79 @@ func TestHeartRateSupportKeepsBarriers(t *testing.T) {
 		t.Fatal("long gap bridged")
 	}
 }
+
+func altitudeRoute(seconds int, alt func(sec int) float64) []RouteSample {
+	out := make([]RouteSample, 0, seconds)
+	for i := 0; i < seconds; i++ {
+		out = append(out, RouteSample{AtUs: int64(i) * 1_000_000, AltitudeM: Ptr(alt(i)), VerticalAccuracyM: Ptr(1.5)})
+	}
+	return out
+}
+
+func TestElevationGainIgnoresTrackOscillationAndJitter(t *testing.T) {
+	// 33 minutes on a flat 400 m track: GPS altitude swings ±1.2 m once per
+	// ~150 s lap with 0.3 m second-to-second jitter. Raw edge sums report
+	// >100 m here; the smoothed hysteresis estimate must stay small.
+	route := altitudeRoute(33*60, func(s int) float64 {
+		return 50 + 1.2*math.Sin(2*math.Pi*float64(s)/150) + 0.3*math.Sin(float64(s)*2.7)
+	})
+	got := ElevationGain(route)
+	if got == nil || *got > 5 {
+		t.Fatalf("flat track gain = %v, want <= 5 m", deref(got))
+	}
+}
+
+func TestElevationGainKeepsRealClimbs(t *testing.T) {
+	// Two 40 m climbs and descents with jitter: about 80 m of real ascent.
+	route := altitudeRoute(1200, func(s int) float64 {
+		base := 40 * (0.5 - 0.5*math.Cos(2*math.Pi*float64(s)/600))
+		return 20 + base + 0.4*math.Sin(float64(s)*3.1)
+	})
+	got := ElevationGain(route)
+	if got == nil || *got < 75 || *got > 85 {
+		t.Fatalf("hill gain = %v, want about 80 m", deref(got))
+	}
+}
+
+func TestElevationGainSkipsSpikesAndBadAccuracy(t *testing.T) {
+	route := altitudeRoute(300, func(int) float64 { return 10 })
+	route[100].AltitudeM = Ptr(80)         // spike splits the profile
+	route[200].VerticalAccuracyM = Ptr(25) // unusable point is dropped
+	route[200].AltitudeM = Ptr(40)
+	if got := ElevationGain(route); got == nil || *got != 0 {
+		t.Fatalf("spike or inaccurate point counted: %v", got)
+	}
+	if ElevationGain([]RouteSample{{AtUs: 0}, {AtUs: 1}}) != nil {
+		t.Fatal("route without altitude must be unavailable")
+	}
+}
+
+func TestWorkoutElevationGainPrefersDeviceAscent(t *testing.T) {
+	route := altitudeRoute(600, func(s int) float64 { return float64(s) / 10 }) // 60 m GPS climb
+	cases := []struct {
+		name string
+		md   map[string]any
+		want float64
+	}{
+		{"metres", map[string]any{"HKElevationAscended": map[string]any{"unit": "m", "value": 18.36}}, 18.4},
+		{"feet", map[string]any{"HKElevationAscended": map[string]any{"unit": "ft", "value": 100.0}}, 30.5},
+		{"bare number", map[string]any{"HKElevationAscended": 12.0}, 12},
+		{"zero is a real value", map[string]any{"HKElevationAscended": map[string]any{"unit": "m", "value": 0.0}}, 0},
+		{"unknown unit falls back", map[string]any{"HKElevationAscended": map[string]any{"unit": "furlong", "value": 1.0}}, 59.0},
+		{"negative falls back", map[string]any{"HKElevationAscended": map[string]any{"unit": "m", "value": -3.0}}, 59.0},
+		{"missing falls back", map[string]any{}, 59.0},
+	}
+	for _, c := range cases {
+		got := WorkoutElevationGain(c.md, route)
+		if got == nil || math.Abs(*got-c.want) > 0.11 {
+			t.Fatalf("%s: got %v, want %.1f", c.name, deref(got), c.want)
+		}
+	}
+}
+
+func deref(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}

@@ -986,7 +986,7 @@ func (d *workoutDetailData) buildDetail() workoutdetail.Detail {
 		out.Summary.CoveredSplits = grade.CoveredSplits
 		out.Summary.TotalSplits = grade.TotalSplits
 	}
-	if gain := workoutdetail.ElevationGain(d.Route); d.AnalysisAvailable && gain != nil {
+	if gain := workoutdetail.WorkoutElevationGain(d.metadata(), d.Route); d.AnalysisAvailable && gain != nil {
 		out.Summary.ElevationGainM = gain
 	} else if m := d.metric("elevation_gain"); m != nil {
 		out.Summary.ElevationGainM = m.Value

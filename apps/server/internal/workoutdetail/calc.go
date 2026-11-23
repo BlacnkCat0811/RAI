@@ -299,31 +299,140 @@ func speedToMetersPerSecond(v float64, unit string) (float64, bool) {
 
 // ---------------------------------------------------------------- route / grade
 
-// ElevationGain sums positive altitude changes that survive the spike filter:
-// a single edge may not climb more than 30 m, and both endpoints need a usable
-// vertical accuracy when the source supplied one. This is a display metric, not
-// a survey.
-func ElevationGain(route []RouteSample) *float64 {
-	var gain float64
-	edges := 0
-	for i := 1; i < len(route); i++ {
-		a, b := route[i-1], route[i]
-		if a.AltitudeM == nil || b.AltitudeM == nil || b.AtUs <= a.AtUs {
-			continue
-		}
-		if !usableAltitudeAccuracy(a.VerticalAccuracyM) || !usableAltitudeAccuracy(b.VerticalAccuracyM) {
-			continue
-		}
-		diff := *b.AltitudeM - *a.AltitudeM
-		if math.Abs(diff) > 30 {
-			continue
-		}
-		if diff > 0 {
-			gain += diff
-		}
-		edges++
+// WorkoutElevationGain prefers the recording device's own ascent
+// (HKElevationAscended, barometer-assisted on Apple Watch) and only falls back
+// to the GPS route estimate when the workout carries none. Route altitude has
+// position-correlated bias of several metres (e.g. every lap of a flat track),
+// so summing it overstates climbing even after smoothing.
+func WorkoutElevationGain(metadata map[string]any, route []RouteSample) *float64 {
+	if v, ok := metadataLengthM(metadata, "HKElevationAscended"); ok && v >= 0 {
+		return Ptr(round(v, 1))
 	}
-	if edges == 0 {
+	return ElevationGain(route)
+}
+
+// metadataLengthM reads a length quantity from workout metadata in metres.
+// Unknown units are rejected rather than guessed.
+func metadataLengthM(metadata map[string]any, key string) (float64, bool) {
+	raw, ok := metadata[key]
+	if !ok {
+		return 0, false
+	}
+	var value float64
+	unit := "m"
+	switch v := raw.(type) {
+	case map[string]any:
+		n, ok := numeric(v["value"])
+		if !ok {
+			return 0, false
+		}
+		value = n
+		if u, ok := v["unit"].(string); ok && u != "" {
+			unit = u
+		}
+	default:
+		n, ok := numeric(raw)
+		if !ok {
+			return 0, false
+		}
+		value = n
+	}
+	if !valid(value) {
+		return 0, false
+	}
+	switch strings.ToLower(strings.TrimSpace(unit)) {
+	case "m":
+		return value, true
+	case "cm":
+		return value / 100, true
+	case "km":
+		return value * 1000, true
+	case "ft":
+		return value * 0.3048, true
+	}
+	return 0, false
+}
+
+const (
+	elevationSmoothingHalfWindowUs = 10_000_000 // ±10 s moving mean
+	elevationHysteresisM           = 3.0
+)
+
+// ElevationGain estimates climbing from GPS route altitude. Points need a
+// usable vertical accuracy when the source supplied one and edges climbing more
+// than 30 m are treated as spikes that split the profile. Each run of points is
+// smoothed with a ±10 s moving mean, then only rises that clear a 3 m
+// hysteresis band count, so second-to-second jitter and small oscillations do
+// not accumulate. This is a display metric, not a survey.
+func ElevationGain(route []RouteSample) *float64 {
+	type point struct {
+		at  int64
+		alt float64
+	}
+	var gain float64
+	usable := false
+	flush := func(seg []point) {
+		if len(seg) < 2 {
+			return
+		}
+		usable = true
+		smoothed := make([]float64, len(seg))
+		lo, hi := 0, 0
+		sum := 0.0
+		for i := range seg {
+			for hi < len(seg) && seg[hi].at-seg[i].at <= elevationSmoothingHalfWindowUs {
+				sum += seg[hi].alt
+				hi++
+			}
+			for seg[i].at-seg[lo].at > elevationSmoothingHalfWindowUs {
+				sum -= seg[lo].alt
+				lo++
+			}
+			smoothed[i] = sum / float64(hi-lo)
+		}
+		// Hysteresis: ref tracks the running extreme in the current direction;
+		// a reversal is only accepted after moving the band width away from it.
+		ref, low := smoothed[0], smoothed[0]
+		climbing := false
+		for _, x := range smoothed[1:] {
+			if climbing {
+				if x > ref {
+					ref = x
+				} else if ref-x >= elevationHysteresisM {
+					gain += ref - low
+					climbing, low, ref = false, x, x
+				}
+				continue
+			}
+			if x < low {
+				low, ref = x, x
+			} else if x-low >= elevationHysteresisM {
+				climbing, ref = true, x
+			}
+		}
+		if climbing {
+			gain += ref - low
+		}
+	}
+	var seg []point
+	for _, s := range route {
+		if s.AltitudeM == nil || !valid(*s.AltitudeM) || !usableAltitudeAccuracy(s.VerticalAccuracyM) {
+			continue
+		}
+		p := point{at: s.AtUs, alt: *s.AltitudeM}
+		if n := len(seg); n > 0 {
+			if p.at <= seg[n-1].at {
+				continue
+			}
+			if math.Abs(p.alt-seg[n-1].alt) > 30 {
+				flush(seg)
+				seg = nil
+			}
+		}
+		seg = append(seg, p)
+	}
+	flush(seg)
+	if !usable {
 		return nil
 	}
 	return Ptr(round(gain, 1))

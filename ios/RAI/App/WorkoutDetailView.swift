@@ -928,40 +928,73 @@ struct WorkoutRouteMap: View {
     }
     let center = CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLon + maxLon) / 2)
     return MKCoordinateRegion(center: center, span: MKCoordinateSpan(
-      latitudeDelta: max((maxLat - minLat) * 1.4, 0.003),
-      longitudeDelta: max((maxLon - minLon) * 1.4, 0.003)))
+      latitudeDelta: max((maxLat - minLat) * 1.18, 0.0009),
+      longitudeDelta: max((maxLon - minLon) * 1.18, 0.0009)))
+  }
+
+  /// MapKit spreads a plain `Gradient` along the polyline from start to finish.
+  private static let routeGradient = Gradient(colors: [RAIChartStyle.accentBlue, RAIChartStyle.accentLavender])
+
+  private func routeStroke(_ width: CGFloat) -> StrokeStyle {
+    StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
+  }
+
+  private func endpoint(fill: Color, rim: Color, diameter: CGFloat) -> some View {
+    Circle().fill(fill)
+      .overlay {
+        Circle().fill(RadialGradient(
+          colors: [.white.opacity(0.8), .clear],
+          center: UnitPoint(x: 0.3, y: 0.22), startRadius: 0, endRadius: diameter * 0.65
+        ))
+      }
+      .overlay { Circle().strokeBorder(rim, lineWidth: 2) }
+      .frame(width: diameter, height: diameter)
+      .shadow(color: RAIChartStyle.accentDeep.opacity(0.22), radius: 2.5, y: 1)
+  }
+
+  @MapContentBuilder private var routeLayers: some MapContent {
+    // Route sits above roads but below labels, so street and place names stay readable.
+    MapPolyline(coordinates: coordinates)
+      .stroke(Color.white.opacity(0.95), style: routeStroke(3.8))
+      .mapOverlayLevel(level: .aboveRoads)
+    MapPolyline(coordinates: coordinates)
+      .stroke(Self.routeGradient, style: routeStroke(2.4))
+      .mapOverlayLevel(level: .aboveRoads)
+  }
+
+  @MapContentBuilder private var markerLayers: some MapContent {
+    if let first = coordinates.first {
+      Annotation("起点", coordinate: first) {
+        endpoint(fill: RAIColors.surface, rim: RAIChartStyle.accentBlue, diameter: 11)
+      }.annotationTitles(.hidden)
+    }
+    if let last = coordinates.last {
+      Annotation("终点", coordinate: last) {
+        endpoint(fill: RAIChartStyle.accentLavender, rim: .white, diameter: 12)
+      }.annotationTitles(.hidden)
+    }
+    ForEach(route.kilometerMarkers) { marker in
+      Annotation("\(marker.kilometer) 公里", coordinate: CLLocationCoordinate2D(latitude: marker.latitude, longitude: marker.longitude)) {
+        Text("\(marker.kilometer)").font(.system(size: 9, weight: .bold, design: .rounded)).monospacedDigit()
+          .foregroundStyle(RAIColors.graphite)
+          .frame(minWidth: 17, minHeight: 17)
+          .background(.white.opacity(0.94), in: Circle())
+          .overlay(Circle().strokeBorder(RAIChartStyle.accentBlue.opacity(0.35), lineWidth: 1))
+          .shadow(color: RAIChartStyle.accentDeep.opacity(0.14), radius: 2, y: 1)
+      }.annotationTitles(.hidden)
+    }
   }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: RAIRadius.inner, style: .continuous)
     ZStack(alignment: .bottomTrailing) {
       Map(initialPosition: .region(region), interactionModes: interactive ? .all : []) {
-        MapPolyline(coordinates: coordinates)
-          .stroke(RAIChartStyle.accentDeep, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-        if let first = coordinates.first {
-          Annotation("起点", coordinate: first) {
-            Circle().fill(RAIColors.surface).frame(width: 12, height: 12)
-              .overlay(Circle().stroke(RAIChartStyle.accentDeep, lineWidth: 2.5))
-          }
-        }
-        if let last = coordinates.last {
-          Annotation("终点", coordinate: last) {
-            Circle().fill(RAIChartStyle.accentDeep).frame(width: 12, height: 12)
-              .overlay(Circle().stroke(RAIColors.onDark, lineWidth: 2))
-          }
-        }
-        ForEach(route.kilometerMarkers) { marker in
-          Annotation("\(marker.kilometer) 公里", coordinate: CLLocationCoordinate2D(latitude: marker.latitude, longitude: marker.longitude)) {
-            Text("\(marker.kilometer)").font(.system(size: 9, weight: .bold)).foregroundStyle(RAIColors.primary)
-              .frame(width: 17, height: 17)
-              .background(RAIColors.surface, in: Circle())
-              .overlay(Circle().stroke(RAIColors.glassInteractiveEdge, lineWidth: 1))
-          }
-        }
+        routeLayers
+        markerLayers
       }
-      .mapStyle(.standard(elevation: .flat, emphasis: .muted))
+      .mapStyle(.standard(elevation: .flat, pointsOfInterest: .all, showsTraffic: false))
       .mapControlVisibility(.hidden)
-      .saturation(0.45)
+      .environment(\.colorScheme, .light)
       .allowsHitTesting(interactive)
       if !interactive {
         Color.clear.contentShape(Rectangle()).onTapGesture { interactive = true }
@@ -976,7 +1009,7 @@ struct WorkoutRouteMap: View {
         }.padding(8).accessibilityLabel("锁定地图，恢复上下滑动翻页")
       }
     }
-    .frame(height: 200)
+    .frame(height: 240)
     .clipShape(shape)
     .overlay {
       shape.strokeBorder(
