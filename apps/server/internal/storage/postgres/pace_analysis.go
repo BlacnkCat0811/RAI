@@ -170,7 +170,7 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	} else {
 		l := Lease{DatasetID: dataset, TargetGeneration: generation}
 		// Query once, then filter exact end timestamps separately for each reference.
-		if workouts, err = stackWorkouts(ctx, tx, l, rel.stack, from, end, captured, 0); err != nil {
+		if workouts, err = stackWorkouts(ctx, tx, l, rel.stack, from, end, captured, 0, nil); err != nil {
 			return fail(err)
 		}
 		if inputs, err = inputsForWorkouts(ctx, tx, dataset, captured, from, end, workouts); err != nil {

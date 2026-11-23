@@ -77,6 +77,9 @@ func TestRunFitnessExportReproducesPublishedState(t *testing.T) {
 	if _, err := f.s.Pool.Exec(ctx, `DELETE FROM model_workout_results WHERE dataset_id=$1`, f.p.DatasetID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.s.Pool.Exec(ctx, `DELETE FROM workout_feature_cache WHERE dataset_id=$1`, f.p.DatasetID); err != nil {
+		t.Fatal(err)
+	}
 	cold, err := f.s.ExportRunFitness(ctx, f.p.DatasetID, modelmanifest.StackID(), from, through, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)

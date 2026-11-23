@@ -144,3 +144,8 @@ GRANT SELECT ON model_workout_failures TO rai_api;
 -- Schema 67: distance-distribution bases, written by the day job.
 GRANT SELECT, INSERT, UPDATE ON workout_distance_bases TO rai_worker;
 GRANT SELECT ON workout_distance_bases TO rai_api;
+
+-- Schema 75: stack-independent per-Workout feature cache, filled by the day
+-- job; read-time pace analysis and running ability tests read it.
+GRANT SELECT, INSERT, UPDATE ON workout_feature_cache TO rai_worker;
+GRANT SELECT ON workout_feature_cache TO rai_api;

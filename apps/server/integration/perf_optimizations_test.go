@@ -522,7 +522,9 @@ func TestFeatureCacheReusedAcrossModelStacks(t *testing.T) {
 	}
 	// The current stack's rows become an earlier stack's; its per-Workout VO2
 	// and effect caches are dropped so today's release must read the borrowed
-	// rows' effort points and raw facts.
+	// rows' effort points and raw facts. The stack-independent feature cache
+	// is emptied too, as before it existed: the fill must seed it from the
+	// earlier stack's rows instead of recomputing them.
 	retire := func() {
 		if _, err := f.s.Pool.Exec(ctx, `DELETE FROM model_workout_results WHERE dataset_id=$1 AND stack_id=$2`, f.p.DatasetID, old); err != nil {
 			t.Fatal(err)
@@ -531,6 +533,25 @@ func TestFeatureCacheReusedAcrossModelStacks(t *testing.T) {
  WHERE dataset_id=$1 AND stack_id=$3`, f.p.DatasetID, old, stack); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := f.s.Pool.Exec(ctx, `DELETE FROM workout_feature_cache WHERE dataset_id=$1`, f.p.DatasetID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cached := func() map[string]string {
+		rows, err := f.s.Pool.Query(ctx, `SELECT workout_uuid::text,feature::text FROM workout_feature_cache WHERE dataset_id=$1`, f.p.DatasetID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]string{}
+		for rows.Next() {
+			var id, feature string
+			if err := rows.Scan(&id, &feature); err != nil {
+				t.Fatal(err)
+			}
+			out[id] = feature
+		}
+		return out
 	}
 	first := read(stack)
 	if len(first) != 6 {
@@ -542,11 +563,15 @@ func TestFeatureCacheReusedAcrossModelStacks(t *testing.T) {
 	if len(reused) != len(first) {
 		t.Fatalf("reused %d of %d", len(reused), len(first))
 	}
+	seeded := cached()
 	for id, want := range first {
 		got := reused[id]
 		// A recomputed feature would carry this release's generation and as-of.
 		if got.feature != borrowed[id].feature || got.exposure != borrowed[id].exposure {
 			t.Fatalf("Workout %s recomputed instead of reusing the other stack's row", id)
+		}
+		if seeded[id] != borrowed[id].feature {
+			t.Fatalf("feature cache of %s was not seeded from the other stack's row", id)
 		}
 		if got.effect != want.effect {
 			t.Fatalf("training effect of %s differs: %s, want %s", id, got.effect, want.effect)
@@ -571,7 +596,11 @@ func TestFeatureCacheReusedAcrossModelStacks(t *testing.T) {
 	if len(recomputed) != len(first) {
 		t.Fatalf("recomputed %d of %d", len(recomputed), len(first))
 	}
+	refilled := cached()
 	for id, got := range recomputed {
+		if refilled[id] != got.feature {
+			t.Fatalf("Workout %s: this stack's row is not the cached feature", id)
+		}
 		var x struct {
 			RunFitness struct {
 				Policy string `json:"policy"`

@@ -24,12 +24,26 @@ func (s *Store) ProcessModelStack(ctx context.Context, l Lease, now time.Time) (
 	if l.Kind != modelmanifest.StackJobKind || !ok {
 		return "", &analysis.Failure{Code: "analysis_unsupported_algorithm"}
 	}
+	expected, err := modelmanifest.CurrentHash()
+	if err != nil {
+		return "", err
+	}
+	// Features are cached one Workout per transaction first, so the bounded
+	// transaction below reads them instead of computing the whole window.
+	filled, err := s.fillStackFeatures(ctx, l, stack, day, expected)
+	if err != nil {
+		return "", err
+	}
+	analysis.Mark(ctx, "feature_fill")
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout='5s'; SET LOCAL transaction_timeout='45s'`); err != nil {
+	// The transaction bound covers the whole read; the pool's 5-second idle
+	// bound (meant for API requests) would cut the computation between two
+	// statements.
+	if _, err = tx.Exec(ctx, `SET LOCAL statement_timeout='5s'; SET LOCAL transaction_timeout='45s'; SET LOCAL idle_in_transaction_session_timeout='45s'`); err != nil {
 		return "", err
 	}
 	var epoch, collector, timezone, manifest string
@@ -46,10 +60,6 @@ func (s *Store) ProcessModelStack(ctx context.Context, l Lease, now time.Time) (
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", analysis.Invalid()
 	}
-	if err != nil {
-		return "", err
-	}
-	expected, err := modelmanifest.CurrentHash()
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +82,7 @@ func (s *Store) ProcessModelStack(ctx context.Context, l Lease, now time.Time) (
 		return "", analysis.Invalid()
 	}
 	at := minTime(captured, date.AddDate(0, 0, 1).Add(-time.Microsecond))
-	results, err := computeModelStackDay(ctx, tx, l, stack, date, at, captured, revision, epoch, collector)
+	results, err := computeModelStackDay(ctx, tx, l, stack, date, at, captured, revision, epoch, collector, filled)
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +151,7 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 	}
 	status := "SUPERSEDED"
 	if current && modelStackProductsPresent(artifacts) {
-		var loads []workoutResultRow
+		var loads, computed []workoutResultRow
 		var features []stackArtifact
 		var caches workoutCaches
 		for _, a := range artifacts {
@@ -164,6 +174,9 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 				if err := writeWorkoutResult(ctx, tx, l.DatasetID, stack, r); err != nil {
 					return "", err
 				}
+				if r.failure == "" && r.feature != nil {
+					computed = append(computed, r)
+				}
 				continue
 			}
 			if _, ok := a.value.(wf.WorkoutFeatures); ok {
@@ -185,6 +198,11 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 			}
 		}
 		if err := writeWorkoutLoads(ctx, tx, l.DatasetID, stack, loads); err != nil {
+			return "", err
+		}
+		// Workouts this transaction computed itself (facts changed after the
+		// fill) go into the feature cache too.
+		if err := cacheComputedFeatures(ctx, tx, l.DatasetID, stack, computed); err != nil {
 			return "", err
 		}
 		if err := writeStackWorkouts(ctx, tx, l, stack, manifest, revision, day, features); err != nil {

@@ -114,7 +114,7 @@ func (s *Store) ExportRunFitness(ctx context.Context, dataset, stack, from, thro
 			blockEnd = last
 		}
 		// stackWorkouts is inclusive at both ends; drop the shared boundary.
-		workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, block, blockEnd, captured, 0)
+		workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, block, blockEnd, captured, 0, nil)
 		if err != nil {
 			return out, fmt.Errorf("load workouts: %w", err)
 		}

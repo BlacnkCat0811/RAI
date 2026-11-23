@@ -45,6 +45,10 @@ func TestModelOptimizationResources(t *testing.T) {
 				if _, e := f.s.Pool.Exec(ctx, `DELETE FROM model_workout_results WHERE dataset_id=$1 AND stack_id=$2`, f.p.DatasetID, modelmanifest.StackID()); e != nil {
 					t.Fatal(e)
 				}
+				// A feature contract change: no cached feature of any stack applies.
+				if _, e := f.s.Pool.Exec(ctx, `DELETE FROM workout_feature_cache WHERE dataset_id=$1`, f.p.DatasetID); e != nil {
+					t.Fatal(e)
+				}
 			}
 			if _, e := f.s.Pool.Exec(ctx, `SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())`, f.p.DatasetID, modelmanifest.StackID(), today.Format(time.DateOnly)); e != nil {
 				t.Fatal(e)

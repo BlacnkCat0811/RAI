@@ -55,7 +55,7 @@ func runFitnessWorkoutInput(ctx context.Context, tx pgx.Tx, dataset, stack strin
 	if err != nil {
 		return rf.SingleInput{}, err
 	}
-	workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, end, end, captured, 0)
+	workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, end, end, captured, 0, nil)
 	if err != nil {
 		return rf.SingleInput{}, err
 	}
@@ -530,7 +530,7 @@ func replayFitnessAt(ctx context.Context, tx pgx.Tx, dataset, stack string, loc 
 	if err != nil {
 		return rf.State{}, err
 	}
-	workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, cutoff.AddDate(0, 0, -90), cutoff, captured, 0)
+	workouts, err := stackWorkouts(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, stack, cutoff.AddDate(0, 0, -90), cutoff, captured, 0, nil)
 	if err != nil {
 		return rf.State{}, err
 	}

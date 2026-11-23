@@ -236,7 +236,7 @@ func workoutHealth(ctx context.Context, tx pgx.Tx, out *ModelStackHealth, datase
 		HRCoverage: HealthCounts{}, HRMaxGap: HealthCounts{}, Performance: HealthCounts{}, PerformanceReasons: HealthCounts{}, VO2: HealthCounts{}, VO2Reasons: HealthCounts{}}
 	l := Lease{DatasetID: dataset, TargetGeneration: 1, ID: "model-stack-health"}
 	stack := modelmanifest.StackID()
-	workouts, err := stackWorkouts(ctx, tx, l, stack, first, now, now, revision)
+	workouts, err := stackWorkouts(ctx, tx, l, stack, first, now, now, revision, nil)
 	if err != nil {
 		return err
 	}

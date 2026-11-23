@@ -439,7 +439,7 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 		for _, j := range effectJobs {
 			need = append(need, &pending[j.i].w)
 		}
-		if err := loadEffortPoints(ctx, tx, l.DatasetID, stack, need); err != nil {
+		if err := loadEffortPoints(ctx, tx, l.DatasetID, need); err != nil {
 			return nil, nil, nil, rd.V4Result{}, err
 		}
 		for _, j := range effectJobs {

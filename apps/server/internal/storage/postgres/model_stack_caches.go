@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -26,8 +25,9 @@ type workoutCacheRow struct {
 	value   []byte
 }
 
-// workoutCacheCopy is a cached feature row of another model stack that the
-// day release reused; it is copied into this stack's row.
+// workoutCacheCopy is a cached feature that this stack's row does not hold
+// yet; the day release copies it into that row, with the VO2 and effect
+// caches of another stack's row (from, empty when none was borrowed).
 type workoutCacheCopy struct {
 	id, from   string
 	generation int64
@@ -92,8 +92,8 @@ func stackEffectKey(w stackWorkout, in te.Input) string {
 }
 
 // loadEffortPoints restores the effort points of cached features that were
-// read without them, in one query.
-func loadEffortPoints(ctx context.Context, tx pgx.Tx, dataset, stack string, workouts []*stackWorkout) error {
+// read without them, in one query on the same snapshot.
+func loadEffortPoints(ctx context.Context, tx pgx.Tx, dataset string, workouts []*stackWorkout) error {
 	byID := map[string]*stackWorkout{}
 	ids := make([]string, 0, len(workouts))
 	for _, w := range workouts {
@@ -105,13 +105,8 @@ func loadEffortPoints(ctx context.Context, tx pgx.Tx, dataset, stack string, wor
 	if len(ids) == 0 {
 		return nil
 	}
-	// A cache hit borrowed from another stack keeps its points in that stack's row.
-	stacks := make([]string, len(ids))
-	for i, id := range ids {
-		stacks[i] = cmp.Or(byID[id].cacheStack, stack)
-	}
-	rows, err := tx.Query(ctx, `SELECT r.workout_uuid::text,r.fact_generation,r.feature->'effort'->'points' FROM model_workout_results r
- JOIN unnest($2::text[],$3::uuid[]) v(s,id) ON r.stack_id=v.s AND r.workout_uuid=v.id WHERE r.dataset_id=$1`, dataset, stacks, ids)
+	rows, err := tx.Query(ctx, `SELECT f.workout_uuid::text,f.fact_generation,f.feature->'effort'->'points' FROM workout_feature_cache f
+ WHERE f.dataset_id=$1 AND f.feature_contract=$2 AND f.workout_uuid=ANY($3::uuid[])`, dataset, featureContract(), ids)
 	if err != nil {
 		return err
 	}
@@ -140,10 +135,13 @@ func loadEffortPoints(ctx context.Context, tx pgx.Tx, dataset, stack string, wor
 	return rows.Err()
 }
 
-// copyWorkoutCaches copies the cached rows that this release borrowed from
-// other stacks into this stack, before loads and cache updates are written to
-// it. Only a source row still at the fact generation that was read is copied;
-// this stack's load (if any) is kept, as in a cache fill.
+// copyWorkoutCaches copies the cached features this release read into this
+// stack's rows that do not hold them, before loads and cache updates are
+// written to those rows. The VO2 and effect caches come from the borrowed
+// row of another stack (if any) and replace the row's own, which were keyed
+// to another feature. Only a cache row still at the fact generation that was
+// read is copied; this stack's load (if any) is kept, as in a cache fill.
+// The copy runs inside PostgreSQL, so no feature JSON passes through Go.
 func copyWorkoutCaches(ctx context.Context, tx pgx.Tx, dataset, stack string, copies []workoutCacheCopy) error {
 	if len(copies) == 0 {
 		return nil
@@ -153,12 +151,14 @@ func copyWorkoutCaches(ctx context.Context, tx pgx.Tx, dataset, stack string, co
 		ids[i], froms[i], gens[i] = c.id, c.from, c.generation
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO model_workout_results(dataset_id,stack_id,workout_uuid,fact_generation,source_epoch,feature,exposure,vo2_key,vo2_evidence,effect_key,effect)
- SELECT p.dataset_id,$2,p.workout_uuid,p.fact_generation,p.source_epoch,p.feature,p.exposure,p.vo2_key,p.vo2_evidence,p.effect_key,p.effect
+ SELECT f.dataset_id,$2,f.workout_uuid,f.fact_generation,f.source_epoch,f.feature,f.exposure,p.vo2_key,p.vo2_evidence,p.effect_key,p.effect
  FROM unnest($3::uuid[],$4::text[],$5::bigint[]) v(id,s,g)
- JOIN model_workout_results p ON p.dataset_id=$1 AND p.stack_id=v.s AND p.workout_uuid=v.id AND p.fact_generation=v.g
+ JOIN workout_feature_cache f ON f.dataset_id=$1 AND f.workout_uuid=v.id AND f.feature_contract=$6 AND f.fact_generation=v.g
+ LEFT JOIN model_workout_results p ON p.dataset_id=$1 AND p.stack_id=v.s AND p.workout_uuid=v.id AND p.fact_generation=v.g
+  AND p.exposure->>'inputHash'=f.exposure->>'inputHash'
  ON CONFLICT(dataset_id,stack_id,workout_uuid) DO UPDATE SET fact_generation=EXCLUDED.fact_generation,source_epoch=EXCLUDED.source_epoch,
  feature=EXCLUDED.feature,exposure=EXCLUDED.exposure,vo2_key=EXCLUDED.vo2_key,vo2_evidence=EXCLUDED.vo2_evidence,
- effect_key=EXCLUDED.effect_key,effect=EXCLUDED.effect,updated_at=clock_timestamp()`, dataset, stack, ids, froms, gens)
+ effect_key=EXCLUDED.effect_key,effect=EXCLUDED.effect,updated_at=clock_timestamp()`, dataset, stack, ids, froms, gens, featureContract())
 	return err
 }
 
