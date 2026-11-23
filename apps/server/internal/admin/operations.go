@@ -14,10 +14,15 @@ import (
 )
 
 // Operations is an explicit maintenance command, outside the online graph.
-// No command deletes facts, receipts, barriers, jobs, or immutable history.
+// No command deletes facts, receipts, barriers, jobs, training history or
+// model inputs. retention-apply (owner only, explicit --confirm) is the one
+// writer: it removes derived model history that retention-dry-run lists.
 func Operations(ctx context.Context, url string, args []string, out io.Writer) error {
+	if len(args) == 2 && args[0] == "retention-apply" && args[1] == "--confirm" {
+		return retentionApply(ctx, url, out)
+	}
 	if len(args) != 1 || (args[0] != "snapshot" && args[0] != "verify" && args[0] != "retention-dry-run") {
-		return errors.New("usage: rai ops snapshot|verify|retention-dry-run")
+		return errors.New("usage: rai ops snapshot|verify|retention-dry-run|retention-apply --confirm")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
@@ -38,7 +43,15 @@ func Operations(ctx context.Context, url string, args []string, out io.Writer) e
 	if args[0] == "snapshot" {
 		result, err = operationsSnapshot(ctx, tx)
 	} else {
-		result, err = operationsInventory(ctx, tx, args[0] == "verify")
+		var inv Inventory
+		inv, err = operationsInventory(ctx, tx, args[0] == "verify")
+		if err == nil && args[0] == "retention-dry-run" {
+			var plan RetentionPlan
+			if plan, err = retentionPlan(ctx, tx, releaseStacks()); err == nil {
+				inv.Retention = &plan
+			}
+		}
+		result = inv
 	}
 	if err != nil {
 		return errors.New("operations inspection failed")
@@ -91,6 +104,8 @@ type Inventory struct {
 	Tables              []TableInventory `json:"tables"`
 	InvariantViolations int64            `json:"invariant_violations"`
 	AutomaticDeletion   bool             `json:"automatic_deletion"`
+	// Retention (retention-dry-run only) lists what retention-apply would remove.
+	Retention *RetentionPlan `json:"retention,omitempty"`
 }
 
 func operationsInventory(ctx context.Context, tx pgx.Tx, verify bool) (Inventory, error) {
