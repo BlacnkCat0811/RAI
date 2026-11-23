@@ -248,7 +248,10 @@ func TestRaceAgingIsSmoothAndDailyExitHasNoStep(t *testing.T) {
 			}
 			break
 		}
-		if prev != nil && math.Abs(*st.Overall.RawScore-*prev) > .5 {
+		// Daily evidence leaves over its 7-day taper; with race evidence
+		// fading over 28 days (policy 1.5) the handoff ramp is steeper but
+		// still spread over days, never a jump.
+		if prev != nil && math.Abs(*st.Overall.RawScore-*prev) > .75 {
 			t.Fatalf("day %s step %.3f", day, *st.Overall.RawScore-*prev)
 		}
 		if i > 0 && *st.Params.BL > prevBL+1e-9 && prevBL > 1.10 || i > 0 && *st.Params.BL < prevBL-1e-9 && prevBL < 1.10 {

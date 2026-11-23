@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,6 +138,46 @@ func TestCandidatesFileAndValidation(t *testing.T) {
 	for _, args := range [][]string{{}, {"-in", path, "-sweep", "nope"}, {"-in", path, "-sweep", "drift2"}, {"-in", path, "-source", "watch-z"}, {"-in", write("bad.json", `{"schemaVersion":"other"}`)}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Fatalf("%v accepted", args)
+		}
+	}
+}
+
+// Official results (no Workout in the export) are race labels kept under any
+// -source; each is listed in sequence and alone.
+func TestOfficialRacesFile(t *testing.T) {
+	path := syntheticExport(t)
+	dir := t.TempDir()
+	races := filepath.Join(dir, "races.json")
+	body := `[{"day":"2026-03-01","distanceM":21097.5,"seconds":6300},{"day":"2026-04-12","start":"2026-04-12T07:30:00Z","distanceM":21097.5,"seconds":6250,"temperatureC":18}]`
+	if err := os.WriteFile(races, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-in", path, "-races", races, "-json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var r output
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	rs := r.Baseline.Races
+	if r.Baseline.RaceTargets != 2 || len(rs) != 2 || rs[0].Support != "prior_based" || rs[1].Support != "direct" || rs[0].AloneErrorPct == nil || rs[1].AloneErrorPct == nil ||
+		math.Abs(*rs[0].AloneErrorPct-rs[0].ErrorPct) > 1e-9 || rs[1].Actual != 6250 {
+		t.Fatalf("races %+v", rs)
+	}
+	out.Reset()
+	if err := run([]string{"-in", path, "-races", races}, &out); err != nil || !strings.Contains(out.String(), "alone (training only)") {
+		t.Fatalf("text report %v:\n%s", err, out.String())
+	}
+	for name, body := range map[string]string{
+		"shape.json": `{"day":"2026-03-01"}`,
+		"pace.json":  `[{"day":"2026-03-01","distanceM":21097.5,"seconds":1000}]`,
+		"start.json": `[{"day":"2026-03-01","start":"2026-03-02T07:00:00Z","distanceM":21097.5,"seconds":6300}]`,
+	} {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, []byte(body), 0o600)
+		if err := run([]string{"-in", path, "-races", p}, &bytes.Buffer{}); err == nil {
+			t.Fatalf("%s accepted", name)
 		}
 	}
 }

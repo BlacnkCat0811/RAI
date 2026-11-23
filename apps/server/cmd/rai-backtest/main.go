@@ -24,6 +24,7 @@ import (
 	rf "rai/server/internal/runfitness"
 	"rai/server/internal/runfitness/backtest"
 	"rai/server/internal/storage/postgres"
+	wf "rai/server/internal/workoutfeatures"
 )
 
 func main() {
@@ -33,11 +34,11 @@ func main() {
 	}
 }
 
-const usage = `usage: rai-backtest -in EXPORT.json [-sweep diagnose|beta|tau|window|share|time] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
+const usage = `usage: rai-backtest -in EXPORT.json [-races RESULTS.json] [-sweep diagnose|beta|tau|window|share|time] [-candidates FILE] [-source latest|all|EPOCH] [-splits YYYY-MM-DD,...] [-json]`
 
 type options struct {
-	in, sweep, candidates, source, splits string
-	asJSON                                bool
+	in, sweep, candidates, source, splits, races string
+	asJSON                                       bool
 }
 
 // CandidateSpec is one entry of a -candidates file: a name and the policy
@@ -78,6 +79,10 @@ type baselineReport struct {
 	ByRoute     map[string]backtest.Metrics `json:"byRoute"`
 	Stability   backtest.Stability          `json:"stability"`
 	Kappa       float64                     `json:"driftBPMPerMinute"`
+	// Races lists each confirmed whole-workout race: the pre-run prediction
+	// in sequence (earlier races count as evidence) and alone (only
+	// training evidence, the other races removed).
+	Races []raceRow `json:"races,omitempty"`
 }
 
 func run(args []string, out io.Writer) error {
@@ -89,6 +94,7 @@ func run(args []string, out io.Writer) error {
 	fs.StringVar(&o.candidates, "candidates", "", "")
 	fs.StringVar(&o.source, "source", "latest", "")
 	fs.StringVar(&o.splits, "splits", "", "")
+	fs.StringVar(&o.races, "races", "", "")
 	fs.BoolVar(&o.asJSON, "json", false, "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || o.in == "" {
 		return errors.New(usage)
@@ -102,6 +108,13 @@ func run(args []string, out io.Writer) error {
 		return errors.New("not a running-fitness backtest export")
 	}
 	workouts, data := select_(export, o.source)
+	if o.races != "" {
+		rs, err := officialRaces(o.races, export.Timezone)
+		if err != nil {
+			return err
+		}
+		workouts = append(workouts, rs...)
+	}
 	if len(workouts) == 0 {
 		return errors.New("no workouts for the selected source")
 	}
@@ -116,6 +129,9 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	res.Baseline = baseline(base)
+	if res.Baseline.Races, err = raceRows(ref, workouts, base); err != nil {
+		return err
+	}
 	if len(cands) > 1 {
 		splits, err := splitDays(o.splits, workouts)
 		if err != nil {
@@ -401,6 +417,14 @@ func printText(out io.Writer, r output) error {
 	}
 	if b.Overall.Races > 0 {
 		fmt.Fprintf(w, "races predicted %d: mean |error| %.1f%%, bias %+.1f%% (positive = predicted slower)\n", b.Overall.Races, b.Overall.RaceMAPE, b.Overall.RaceBias)
+		fmt.Fprintln(w, "race\tdistance\tactual s\tin sequence\tsupport\talone (training only)\t")
+		for _, r := range b.Races {
+			alone := "-"
+			if r.AloneErrorPct != nil {
+				alone = fmt.Sprintf("%+.1f%%", *r.AloneErrorPct)
+			}
+			fmt.Fprintf(w, "%s\t%s\t%.0f\t%+.1f%%\t%s\t%s\t\n", r.Day, r.Distance, r.Actual, r.ErrorPct, r.Support, alone)
+		}
 	}
 	for _, rep := range r.Splits {
 		fmt.Fprintf(w, "\nsplit %s (chosen on train calibrated WMAE only; %d common targets) best: %s\n", rep.Split, rep.CommonKeys, rep.Best)
@@ -423,4 +447,94 @@ func printText(out io.Writer, r output) error {
 		fmt.Fprintf(w, "\nbest by split: %s\n", strings.Join(r.BestBySplit, ", "))
 	}
 	return w.Flush()
+}
+
+// OfficialRace is one entry of a -races file: an official result (net time)
+// recorded without, or apart from, a Workout in the export.
+type OfficialRace struct {
+	Day          string   `json:"day"`
+	Start        string   `json:"start,omitempty"` // RFC 3339; default 08:00 local
+	DistanceM    float64  `json:"distanceM"`
+	Seconds      float64  `json:"seconds"`
+	TemperatureC *float64 `json:"temperatureC,omitempty"`
+	Humidity     *float64 `json:"humidity,omitempty"` // 0-1
+}
+
+// officialSource marks official results; they are kept whatever -source
+// selects.
+const officialSource = "official-results"
+
+func officialRaces(path, timezone string) ([]backtest.Workout, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.New("races file unreadable")
+	}
+	var rs []OfficialRace
+	if err := json.Unmarshal(b, &rs); err != nil {
+		return nil, errors.New("races file must be a JSON array of {day, distanceM, seconds}")
+	}
+	loc, err := time.LoadLocation(timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+	var out []backtest.Workout
+	for _, r := range rs {
+		day, err := time.ParseInLocation(time.DateOnly, r.Day, loc)
+		if err != nil || !(r.DistanceM >= 1000 && r.DistanceM <= 50000) || !(r.Seconds > 0) || r.Seconds/r.DistanceM*1000 < 150 || r.Seconds/r.DistanceM*1000 > 900 {
+			return nil, fmt.Errorf("race %q: need a valid day, 1-50 km and a pace of 150-900 s/km", r.Day)
+		}
+		start := day.Add(8 * time.Hour)
+		if r.Start != "" {
+			if start, err = time.Parse(time.RFC3339, r.Start); err != nil || start.In(loc).Format(time.DateOnly) != r.Day {
+				return nil, fmt.Errorf("race %q: start must be RFC 3339 on that day", r.Day)
+			}
+		}
+		d, sec := r.DistanceM, r.Seconds
+		f := &wf.RunFitnessFeatures{Schema: wf.RunFitnessSchema, Policy: wf.RunFitnessPolicy(), DistanceCheck: "consistent", Indoor: ptr(false), TemperatureC: r.TemperatureC, Humidity: r.Humidity,
+			Elapsed: sec, DistanceM: &d, RunningSeconds: sec, Segments: []wf.RunFitnessSegment{}, Best: []wf.RunFitnessBest{}, Blocks: []wf.RunFitnessBlock{}}
+		end := start.Add(time.Duration(sec * float64(time.Second)))
+		id := "official-race-" + r.Day
+		out = append(out, backtest.Workout{ID: id, Day: r.Day, Start: start.UnixMicro(), End: end.UnixMicro(), KnownAt: end.UnixMicro(), SourceEpoch: officialSource,
+			Features: f, Effort: &rf.Effort{Kind: "race", ID: id}})
+	}
+	return out, nil
+}
+
+func ptr[T any](v T) *T { return &v }
+
+type raceRow struct {
+	Day           string   `json:"day"`
+	Distance      string   `json:"distance"`
+	Actual        float64  `json:"actualSeconds"`
+	Predicted     float64  `json:"predictedSeconds"`
+	ErrorPct      float64  `json:"errorPercent"` // predicted/actual - 1, x100
+	Support       string   `json:"support"`
+	AloneErrorPct *float64 `json:"aloneErrorPercent,omitempty"`
+}
+
+// raceRows lists the reference policy's race predictions in sequence and,
+// for each race, alone: every other race removed, so only training evidence
+// predicts it.
+func raceRows(ref rf.Policy, workouts []backtest.Workout, run backtest.Run) ([]raceRow, error) {
+	var rows []raceRow
+	for _, r := range run.Races {
+		row := raceRow{Day: r.Day, Distance: r.Distance, Actual: r.Actual, Predicted: r.Predicted, ErrorPct: (math.Exp(r.LogError()) - 1) * 100, Support: r.Support}
+		var alone []backtest.Workout
+		for _, w := range workouts {
+			if w.ID == r.WorkoutID || w.Effort == nil || w.Effort.Kind != "race" {
+				alone = append(alone, w)
+			}
+		}
+		a, err := backtest.Evaluate(ref, backtest.Candidate{Name: "alone", Policy: ref}, alone)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range a.Races {
+			if x.WorkoutID == r.WorkoutID && x.Distance == r.Distance {
+				row.AloneErrorPct = ptr((math.Exp(x.LogError()) - 1) * 100)
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }

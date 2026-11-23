@@ -304,7 +304,7 @@
         "inputSchema": "rai.running_fitness.input/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "running_fitness",
-        "configHash": "4f7302b3bbe692f93e133b29474e03d813ae7aff4c9480da738e57e70d8a3d41",
+        "configHash": "d05568f0c3571c03d0eddf7d2229810d2f020b5de4a54f6bccdd14a694d31fe6",
         "sourcePolicy": "recorded-running;stable-source-identity;hr-reference-at-event;latest-effort-decision/v2;fit-evidence/v1",
         "annotationMode": "versioned-effort-annotation-known-at/v1",
         "consumerSchema": "rai.running_fitness/1"
@@ -457,13 +457,13 @@
         "schema": "rai.workout_pace_reviews/2",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "workout_pace_reviews",
-        "configHash": "52bb10eca5e2b50ece0e5c9694f412ef69b1ecfcff3ad5eb324f373b1cb2bb5b",
+        "configHash": "1ac87e30b6a55711704d8c1329840ba5719ca5130abc6429cbbe4cd90869e3d9",
         "sourcePolicy": "recorded-running;running-fitness-replay-at-event;absolute-supported-signal;five-zone-vt-review/v2",
         "consumerSchema": "rai.workout_pace_analysis/1"
       }
     },
     "loadConfigHash": "2e886eb42725db6698839142415750e836974150d11dbc15e1e3714f51601a98",
-    "abilityConfigHash": "4f7302b3bbe692f93e133b29474e03d813ae7aff4c9480da738e57e70d8a3d41",
+    "abilityConfigHash": "d05568f0c3571c03d0eddf7d2229810d2f020b5de4a54f6bccdd14a694d31fe6",
     "recoveryConfig": {
       "UnknownContextFactor": 0.7,
       "SupportDays": 21,

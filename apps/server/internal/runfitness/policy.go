@@ -145,7 +145,7 @@ type Policy struct {
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Version: "rai.running_fitness.policy/1.4", Rating: RatingPolicy, Calendar: CalendarPolicy,
+		Version: "rai.running_fitness.policy/1.5", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;tt30-recorded-step-complete-and-bounds;speed-test-330-390s-best360-within-segment60s/v4",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
@@ -162,8 +162,8 @@ func DefaultPolicy() Policy {
 		DriftGamma: .0006, DriftTRef: 900, DriftMaxLog: .08, KineticsLog: .16, KineticsTau: 720, HumidMinTempC: 20,
 		LimitedSeconds: 180, SupportedSeconds: 600,
 		RestSensitivity: 5, MaxSensitivity: 10, AgeMaxSensitive: 12, SpeedSensitivity: .02, UnknownGradeSens: .08,
-		DailyWindow: 42, DailyTau: 21, DailyTaper: 7, RaceWindow: 90, RaceTau: 42, RaceTaper: 14, RaceBudget: 2, MinutesFull: 20,
-		HuberDelta: 1.5, MinScale: .03, SigmaRace: .03, SigmaThreshold: .10, SigmaShape: .12, MaxIterations: 30, Tolerance: 1e-8,
+		DailyWindow: 42, DailyTau: 21, DailyTaper: 7, RaceWindow: 90, RaceTau: 28, RaceTaper: 14, RaceBudget: 2, MinutesFull: 20,
+		HuberDelta: 1.5, MinScale: .03, SigmaRace: .05, SigmaThreshold: .10, SigmaShape: .12, MaxIterations: 30, Tolerance: 1e-8,
 		MaxDailyShare: 1, DailyShareMinDays: 5,
 		ChangeScore: 5, ChangeAnchor: .10, PreparationDays: 56,
 		Weather:    "cold<5|hot>25:x0.7;humidity>.85-at>=20C:x0.8;humidity-fraction-0-1;missing:x0.8;<0|>30:no-upgrade/v2",

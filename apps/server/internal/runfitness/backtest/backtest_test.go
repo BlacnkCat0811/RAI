@@ -299,3 +299,27 @@ func TestCalibratedErrorRemovesTrainOffset(t *testing.T) {
 		t.Fatalf("calibrated %v", got)
 	}
 }
+
+// A race calibrates the curve, but when fitness then improves the old race
+// must not pin the next prediction: with race evidence fading over 28 days
+// and sigmaRace 0.05 (policy 1.5) the second race is predicted better than
+// with the pre-1.5 42 days and 0.03.
+func TestImprovingAthleteIsNotPinnedToAnOldRace(t *testing.T) {
+	a := func(i int) float64 { return 2.6 * (1 + .10*math.Min(1, math.Max(0, float64(i-40))/50)) }
+	at := athlete(1, a)
+	at.DayNoise = 0
+	ws := synth(t, SyntheticConfig{StartDay: "2026-01-05", Days: 110, Seed: 17, Athlete: at, Week: week(),
+		Races: []SyntheticRace{{Day: 35, DistanceM: 21097.5}, {Day: 105, DistanceM: 21097.5}}})
+	old := rf.DefaultPolicy()
+	old.RaceTau, old.SigmaRace = 42, .03
+	errAt := func(p rf.Policy) float64 {
+		run, err := Evaluate(rf.DefaultPolicy(), Candidate{"c", p}, ws)
+		if err != nil || len(run.Races) != 2 || run.Races[1].Support != "direct" {
+			t.Fatalf("races %+v %v", run.Races, err)
+		}
+		return math.Abs(run.Races[1].LogError())
+	}
+	if def, prev := errAt(rf.DefaultPolicy()), errAt(old); !(def < prev) {
+		t.Fatalf("second race |log error| default %.4f, pre-1.5 %.4f", def, prev)
+	}
+}
