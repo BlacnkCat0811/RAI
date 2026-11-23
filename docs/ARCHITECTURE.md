@@ -163,6 +163,10 @@ RAI VO2、外部 VO2、生理恢复 v4、训练准备度 v4、课次恢复 v1、
   分数仍按 0–100 公式计算，不再封顶 75；支持度最高 0.35（无心率历史最高 0.20），来源标注与缺失组件列表保留。
   缺测不再额外扣分，正常参考输入的冷启动分为 82；睡眠欠缺、心率不利偏离及训练疲劳仍照常影响分数。
   不再以 48h 或连续漏戴两晚阻断。冲突仍不伪造出分。原带封顶／缺测扣分策略的冻结产物继续按原配置读取。
+  产物不再逐条列出所用事实：`factRefs` 为空数组，改为 `factCount`（条数）和 `factRefsHash`（按 `type+id` 排序后
+  `[{type,id,hash}]` JSON 的 SHA-256），复核时按窗口从原始事实重建列表核对；`tombstoneRefs` 照常逐条列出。
+  180 天窗口的日常健康事实可达数千条，原列表每份约 1 MB 且每次日发布都复制一份。分数与 `inputHash` 不变；
+  产物形状写入 manifest（`fact-refs-count-hash`），所以是新栈。带完整列表的旧栈产物仍可解码，重新编码后与原内容哈希一致。
   替代来源通过 `components.*.inputBasis` 区分 `recent_mean`、`observed`、`user_entered`、`default_baseline`，
   `meanSamples` 记录实际次数，原始实测值仍为 `observed`，无实测为 null；iOS 展示来源文字。
   墓碑仍排除事实、进入输入哈希和审计，仅评估日相关删除降低置信度。结果只在评估日内有效，次日重新发布，
@@ -577,8 +581,8 @@ StackID 匹配。只保留两项：当前构建的栈和上一版（回滚目标
 
 | 内容 | StackID |
 |---|---|
-| 五区配速复盘与课型目标，保留读取和回滚 | `rai-v2-d4638ca37f26b373` |
-| 发布实际参与拟合的跑力证据，供跨日课表核查 | `rai-v2-27cf109936026a18`（`modelmanifest.StackID()`） |
+| 跑力比赛证据衰减策略 1.5，保留读取和回滚 | `rai-v2-cc502632fd0d62cd` |
+| 恢复 v4 产物以条数＋哈希代替事实引用列表 | `rai-v2-46818627089edc40`（`modelmanifest.StackID()`） |
 
 产品当前值、历史和训练输入按 active stack 的 `model/<stack>/athlete/day/v2/<date>` 路径定位产物，校验
 该发布的真实计算配置、manifest、dataset、generation 和内容哈希。只读取发布指针与脏范围代数一致的干净结果；

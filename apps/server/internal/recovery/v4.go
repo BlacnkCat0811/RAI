@@ -13,6 +13,10 @@ const (
 	DefaultSleep   = 8.0
 	PolicyV4Capped = "night-block30m;latest7-valid-day-arithmetic-mean;history180;baseline28-else-latest7;today-sleep-else-mean;typed-rhr-else60;neutral-sdnn50;sleep8;continuous82;estimated75;no-health-absence-veto/v4"
 	PolicyV4       = "night-block30m;latest7-valid-day-arithmetic-mean;history180;baseline28-else-latest7;today-sleep-else-mean;typed-rhr-else60;neutral-sdnn50;sleep8;continuous82;estimated-no-score-cap;no-missing-score-penalty;no-health-absence-veto/v4.1"
+	// FactRefsDigestV4 names the result form whose fact references are a
+	// count and a hash instead of a list. It is part of the release identity
+	// (manifest), not of the calculation config: scores are unchanged.
+	FactRefsDigestV4 = "fact-refs-count-hash"
 )
 
 func DefaultV4Config(tz string) Config {
@@ -98,9 +102,16 @@ func CalculateV4(in V4Input) (V4Result, error) {
 	n := len(features) - 1
 	day, today := in.Days[n], features[n]
 	r := V4Result{V2Result: V2Result{Result: Result{Schema: SchemaV4, ModelVersion: ModelV4, ConfigHash: in.Config.Hash(), Dataset: in.Dataset, DatasetEpoch: in.DatasetEpoch, Collector: in.Collector, Assignment: in.Assignment, Generation: in.Generation, AsOf: in.AsOf, CapturedAt: in.CapturedAt, Date: day.Date, Timezone: in.Config.Timezone, CalendarHash: Hash(in.Days), View: in.View, KnownThroughRevision: in.KnownThroughRevision, Status: "available", Quality: "complete", BaselineState: "established", InputHash: Hash(in), ConfidenceMeaning: "evidence_support_not_probability", Confidence: .6, Reasons: []string{}, FactRefs: []Ref{}, TombstoneRefs: []Ref{}, Coverage: in.Coverage}}, Mode: "complete", Components: map[string]V3Component{}, MissingComponents: []string{}, ValidBefore: day.End, BaselineNights: 28, TrendNights: MeanCountV4}
+	// The full list grew to thousands of daily-health references (about 1 MB
+	// per release) and was copied into every day release; its count and hash
+	// identify the same facts. Tombstones stay listed: they are few and feed
+	// the evaluation-day audit.
+	refs := make([]Ref, 0, len(in.Facts))
 	for _, f := range in.Facts {
-		r.FactRefs = append(r.FactRefs, Ref{f.Type, f.ID, f.Hash})
+		refs = append(refs, Ref{f.Type, f.ID, f.Hash})
 	}
+	count := len(refs)
+	r.FactCount, r.FactRefsHash = &count, Hash(refs)
 	for _, t := range in.Tombstones {
 		r.TombstoneRefs = append(r.TombstoneRefs, Ref{t.Type, t.ID, t.Hash})
 	}

@@ -255,10 +255,17 @@ type Result struct {
 	CapturedAt           int64      `json:"capturedAt"`
 	KnownThroughRevision int64      `json:"knownThroughRevision"`
 	FactRefs             []Ref      `json:"factRefs"`
-	TombstoneRefs        []Ref      `json:"tombstoneRefs"`
-	Coverage             []Coverage `json:"coverage"`
-	InputHash            string     `json:"inputHash"`
-	Reasons              []string   `json:"reasonCodes"`
+	// FactCount and FactRefsHash replace the reference list in v4 results
+	// (FactRefs is then empty): the length and Hash of the []Ref the list
+	// would hold, in canonical (type, id) order. A reviewer rebuilds the list
+	// from the stored facts of the window. Earlier results keep the list and
+	// lack both fields, so their payloads decode and re-encode unchanged.
+	FactCount     *int       `json:"factCount,omitempty"`
+	FactRefsHash  string     `json:"factRefsHash,omitempty"`
+	TombstoneRefs []Ref      `json:"tombstoneRefs"`
+	Coverage      []Coverage `json:"coverage"`
+	InputHash     string     `json:"inputHash"`
+	Reasons       []string   `json:"reasonCodes"`
 }
 type Bundle struct {
 	Features []DailyHealthFeatures `json:"features"`

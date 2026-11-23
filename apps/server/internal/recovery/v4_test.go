@@ -1,7 +1,9 @@
 package recovery
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"math"
 	"slices"
@@ -243,5 +245,61 @@ func TestV4FullObservationSupportsCompleteModeAndAdverseDirection(t *testing.T) 
 	adverse, err := CalculateV4(in)
 	if err != nil || adverse.Score == nil || *adverse.Score >= *r.Score {
 		t.Fatal("adverse cardiac changes did not lower recovery", err)
+	}
+}
+
+// The v4 result names its facts by count and hash, not by a list that grew
+// to thousands of references per day release. Published payloads of both
+// forms must re-encode to the same bytes: readers verify the content hash
+// after decoding, including retained releases that still hold the list.
+func TestV4FactRefsDigestAndPayloadRoundTrip(t *testing.T) {
+	in := bootstrapInput(t)
+	for age := 0; age < 30; age++ {
+		addObservedNight(&in, age, 48, 52, 7.5, "epoch")
+	}
+	r, err := CalculateV4(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sorted := canonical(in.Input).Facts
+	refs := make([]Ref, 0, len(sorted))
+	for _, f := range sorted {
+		refs = append(refs, Ref{f.Type, f.ID, f.Hash})
+	}
+	if len(r.FactRefs) != 0 || r.FactCount == nil || *r.FactCount != len(in.Facts) || r.FactRefsHash != Hash(refs) || len(in.Facts) < 100 {
+		t.Fatalf("fact references not reduced to count+hash: list=%d count=%v hash=%q facts=%d", len(r.FactRefs), r.FactCount, r.FactRefsHash, len(in.Facts))
+	}
+	// Reordered input facts give the same digest (canonical order).
+	shuffled := in
+	shuffled.Facts = slices.Clone(in.Facts)
+	slices.Reverse(shuffled.Facts)
+	if again, err := CalculateV4(shuffled); err != nil || again.FactRefsHash != r.FactRefsHash || Hash(again) != Hash(r) {
+		t.Fatal("digest depends on input order", err)
+	}
+	roundTrip := func(name string, payload []byte) {
+		var decoded V4Result
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			t.Fatal(name, err)
+		}
+		again, err := json.Marshal(decoded)
+		if err != nil || string(again) != string(payload) {
+			t.Fatalf("%s payload does not re-encode to the same bytes", name)
+		}
+	}
+	current, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip("digest", current)
+	// A retained release's result: the full list, no count or hash.
+	legacy := r
+	legacy.FactRefs, legacy.FactCount, legacy.FactRefsHash = refs, nil, ""
+	old, err := json.Marshal(legacy)
+	if err != nil || !strings.Contains(string(old), `"factRefs":[{`) || strings.Contains(string(old), "factCount") || strings.Contains(string(old), "factRefsHash") {
+		t.Fatal("legacy payload shape changed", err)
+	}
+	roundTrip("legacy", old)
+	if len(current)*5 > len(old) {
+		t.Fatalf("digest payload %d bytes is not much smaller than the list form %d", len(current), len(old))
 	}
 }
