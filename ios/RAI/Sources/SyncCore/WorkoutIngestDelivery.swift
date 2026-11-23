@@ -91,17 +91,51 @@ public struct WorkoutIngestStatus: Sendable, Equatable {
 
 /// What the server currently holds for one Workout UUID, as answered by the
 /// batch status endpoint. `notFound` is a normal answer, not an error.
+///
+/// `state`, `acceptedAt` and `errorCode` describe the most recently accepted
+/// snapshot; `imported` answers for the whole Workout (its facts are on the
+/// server). A server that predates the field is read as `false`.
 public struct WorkoutRemoteStatus: Sendable, Equatable {
     public enum State: String, Sendable {
         case accepted, committed, rejected, deleted, notFound = "not_found"
         case alreadyImported = "already_imported"
     }
+
+    /// How the sync list should read one answer for the whole Workout.
+    public enum Verdict: Sendable, Equatable {
+        /// Accepted, committed or already on the server.
+        case uploaded
+        /// The Workout is on the server, but its latest snapshot (a later
+        /// copy) was rejected. A note beside "uploaded", never a failure.
+        case uploadedSupplementRejected(code: String)
+        /// The server holds no facts for this Workout and refused its upload.
+        case rejected(code: String)
+        case notFound
+        case deleted
+    }
+
     public let workoutID: String
     public let state: State
+    public let imported: Bool
     public let acceptedAt: Date?
     public let errorCode: String?
-    public init(workoutID: String, state: State, acceptedAt: Date? = nil, errorCode: String? = nil) {
-        self.workoutID = workoutID; self.state = state; self.acceptedAt = acceptedAt; self.errorCode = errorCode
+    public init(workoutID: String, state: State, imported: Bool = false, acceptedAt: Date? = nil, errorCode: String? = nil) {
+        self.workoutID = workoutID; self.state = state; self.imported = imported
+        self.acceptedAt = acceptedAt; self.errorCode = errorCode
+    }
+
+    public var verdict: Verdict {
+        switch state {
+        case .accepted, .committed, .alreadyImported:
+            return .uploaded
+        case .rejected:
+            let code = errorCode ?? "workout_ingest_rejected"
+            return imported ? .uploadedSupplementRejected(code: code) : .rejected(code: code)
+        case .notFound:
+            return .notFound
+        case .deleted:
+            return .deleted
+        }
     }
 
     /// Rejections in which the server failed to process the bytes rather than
@@ -195,7 +229,10 @@ public struct WorkoutIngestDelivery: Sendable {
             for item in reply["items"].list {
                 guard let id = item["workoutID"].text, chunk.contains(id),
                       let raw = item["ingestStatus"].text, let state = WorkoutRemoteStatus.State(rawValue: raw) else { continue }
-                out[id] = WorkoutRemoteStatus(workoutID: id, state: state, acceptedAt: WorkoutIngestStatus.date(item["acceptedAt"]),
+                var imported = false
+                if case .bool(let value) = item["imported"] { imported = value }
+                out[id] = WorkoutRemoteStatus(workoutID: id, state: state, imported: imported,
+                                              acceptedAt: WorkoutIngestStatus.date(item["acceptedAt"]),
                                               errorCode: item["errorCode"].text)
             }
         }

@@ -11,9 +11,12 @@
 - `POST /v2/sync/workout-ingests/{uuid}` — 上传一条 protocol-6 Workout（multipart `file`，gzip 或明文 JSON）
   - 每份不同原文单独排队，补齐新样本时不用等上一份完成。相同字节按 SHA-256 查找原快照。因内容被拒的快照返回 409 及已记录的拒绝码；服务端处理失败（`processing_attempts_exhausted`、`json_decode_timeout`）的快照在配额内重新排队并返回原接收回执；待处理和已提交的快照重放原接收回执。
   - 每个数据集的待处理配额为 200 份快照和 512 MiB 原文。完成处理会释放这一配额，历史原文长期保留，显式 Workout 删除时由墓碑清除。
-- `GET /v2/sync/workout-ingests/{uuid}` — 最近接收的快照状态
+- `GET /v2/sync/workout-ingests/{uuid}` — 最近接收的快照状态，另带整条 Workout 的 `imported`
+  - `ingestStatus`、`errorCode` 等只描述最近一份快照；`imported` 表示这条 Workout 的事实已在服务端（任一快照已提交或旧协议已导入），
+    之后的补传快照排队或被拒都不改变它，删除时为 `false`。
   - Worker 每份快照最多尝试六次（瞬态失败后等 5 秒、30 秒、5 分钟、1 小时、6 小时）。用尽后状态为 `rejected`，错误码为 `processing_attempts_exhausted`，原样重传即可重新排队。
-- `POST /v2/sync/workout-ingests/status` — 批量状态，body `{"workoutIDs":[…≤200]}`，返回 `items`（含 `not_found`）
+- `POST /v2/sync/workout-ingests/status` — 批量状态，body `{"workoutIDs":[…≤200]}`，返回 `items`（含 `not_found`），
+  每项同样带 `imported`
 - `POST /v2/sync/daily-facts` / `GET /v2/sync/daily-facts/coverage` — HRV、静息心率、睡眠；每页新增+删除合计不超过握手
   `capabilities.dailyMaxChanges`（schema 54 起为 500，此前 128），请求体不超过 512 KiB。客户端保存最近一次握手的值，
   未握手时按 128 分页。删除（`deletedUUIDs`）照常上传并写墓碑，是“不做删除同步”的例外。

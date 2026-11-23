@@ -479,6 +479,15 @@ final class SyncModel {
             if acceptedWorkouts[outcome.workoutID] != nil { repeatedWorkouts.insert(outcome.workoutID) }
             recordUpload(at: outcome.acceptedAt ?? Date())
             recordAcceptedWorkout(outcome.workoutID, at: outcome.acceptedAt ?? Date())
+        } else if remoteImported.contains(outcome.workoutID), outcome.errorCode != "workout_deleted" {
+            // The run is already on the server; only this later copy failed
+            // (for example the same refused bytes answered with 409 again).
+            // A deletion means the server no longer holds it, so that stays a
+            // failure.
+            let code = outcome.errorCode ?? "sync_failed"
+            workoutResults[outcome.workoutID] = WorkoutUploadResult(state: .succeeded,
+                acceptedAt: acceptedWorkouts[outcome.workoutID], errorCode: code,
+                reason: UserFacingText.supplementRejected(code))
         } else {
             let code = outcome.errorCode ?? "sync_failed"
             workoutResults[outcome.workoutID] = WorkoutUploadResult(state: .failed, errorCode: code,
@@ -510,6 +519,9 @@ final class SyncModel {
     /// Server-side parse failures by Workout, refreshed from the batch status
     /// endpoint. Automatic sync never resends these by itself.
     private var remoteRejected: [String: String] = [:]
+    /// Workouts whose facts the server holds, whatever happened to their
+    /// latest snapshot. A failed later copy of one of these stays "已上传".
+    private var remoteImported: Set<String> = []
     private var autoSyncRunning = false
     private var lastAutoSyncAt: Date?
     private var workoutObserverInstalled = false
@@ -524,23 +536,35 @@ final class SyncModel {
 
     /// Folds one batch of server answers into the local picture. The server is
     /// authoritative: a record it does not know is not "uploaded", whatever the
-    /// local file says, and a record it rejected is shown as retryable.
+    /// local file says, and a record it rejected is shown as retryable. The
+    /// answer is read for the whole Workout: when only a later copy of an
+    /// uploaded run was rejected, the run stays "已上传" with a note and is not
+    /// put back on the upload list.
     func applyRemoteStatuses(_ remote: [String: WorkoutRemoteStatus]) {
         var changed = false
         for (id, status) in remote {
-            switch status.state {
-            case .accepted, .committed, .alreadyImported:
+            let settled = workoutResults[id]?.state != .uploading && workoutResults[id]?.state != .pending
+            if status.imported { remoteImported.insert(id) } else { remoteImported.remove(id) }
+            switch status.verdict {
+            case .uploaded:
                 remoteRejected[id] = nil
                 let at = status.acceptedAt ?? acceptedWorkouts[id] ?? Date()
                 if acceptedWorkouts[id] != at { acceptedWorkouts[id] = at; changed = true }
-                if workoutResults[id]?.state != .uploading, workoutResults[id]?.state != .pending {
-                    workoutResults[id] = WorkoutUploadResult(state: .succeeded, acceptedAt: at)
+                if settled { workoutResults[id] = WorkoutUploadResult(state: .succeeded, acceptedAt: at) }
+            case .uploadedSupplementRejected(let code):
+                // Kept out of automatic sync like any rejection, but the run
+                // itself counts as uploaded.
+                remoteRejected[id] = code
+                let at = status.acceptedAt ?? acceptedWorkouts[id] ?? Date()
+                if acceptedWorkouts[id] != at { acceptedWorkouts[id] = at; changed = true }
+                if settled {
+                    workoutResults[id] = WorkoutUploadResult(state: .succeeded, acceptedAt: at, errorCode: code,
+                                                            reason: UserFacingText.supplementRejected(code))
                 }
-            case .rejected:
-                let code = status.errorCode ?? "workout_ingest_rejected"
+            case .rejected(let code):
                 remoteRejected[id] = code
                 if acceptedWorkouts.removeValue(forKey: id) != nil { changed = true }
-                if workoutResults[id]?.state != .uploading, workoutResults[id]?.state != .pending {
+                if settled {
                     workoutResults[id] = WorkoutUploadResult(state: .failed, errorCode: code,
                                                             reason: UserFacingText.error(code))
                 }

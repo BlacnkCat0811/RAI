@@ -1,3 +1,7 @@
+## 2026-11-23 — Workout 整条导入状态 / OpenAPI 1.28.0
+
+- 单查与批量摄取状态新增必有的 `imported`：这条 Workout 的事实已在数据集里（某份快照已提交，或旧协议已导入）即为 `true`，删除与 `not_found` 为 `false`。`ingestStatus` 等原有字段仍描述最近接收的快照，含义不变。首包已提交、之后的补传快照仍在排队或被拒时，`imported` 保持 `true`；客户端据此把补传被拒显示为提示而不是上传失败。
+
 ## 2026-11-20 — 跑步能力测试主段校验 / OpenAPI 1.27.0
 
 - 30 分钟测试用实跑活动边界及有效时长校验。`test-suggestion` 可返回 `segment.recordedMain`、实际主段时长和未完成原因。无可识别分段时，用户选择实际起点并在提交的 `segment` 附上 `confirmedActualBounds: true`。

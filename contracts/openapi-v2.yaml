@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.27.0
+  version: 1.28.0
   description: >-
     Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
     explicit sync performs one handshake, then per selected Workout one
@@ -279,7 +279,10 @@ paths:
         accepted/committed/rejected (ingest row) > already_imported (Workout
         facts only) > 404 workout_ingest_not_found. committed includes
         commitRevision, analysisStatus and analysisJobIDs; rejected includes
-        errorCode. analysisStatus and analysisJobIDs are the snapshot taken when
+        errorCode. ingestStatus describes the most recently accepted snapshot;
+        imported answers for the whole Workout (its facts are in this dataset),
+        so an imported Workout whose later snapshot is still accepted or was
+        rejected keeps imported=true. analysisStatus and analysisJobIDs are the snapshot taken when
         the acceptance committed, so analysisStatus stays queued after the Worker
         finishes; read /v2/jobs/{id} for a job's live state when an ID is present,
         and /v2/workouts/{id}/detail for published Workout metrics. A 404 is never
@@ -302,7 +305,8 @@ paths:
       description: >-
         One request settles a whole list. Items come back in request order;
         a UUID the server has never seen answers `not_found` (never an error,
-        and never deletion evidence). Other states follow getWorkoutIngest.
+        and never deletion evidence). Other states and `imported` follow
+        getWorkoutIngest.
       requestBody:
         required: true
         content:
@@ -329,10 +333,11 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [workoutID, ingestStatus]
+                      required: [workoutID, ingestStatus, imported]
                       properties:
                         workoutID: {$ref: '#/components/schemas/ID'}
                         ingestStatus: {type: string, enum: [accepted, committed, rejected, deleted, already_imported, not_found]}
+                        imported: {type: boolean, description: 'Workout facts are in this dataset; false for deleted and not_found.'}
                         acceptedAt: {type: string, format: date-time}
                         commitRevision: {type: integer, format: int64}
                         errorCode: {type: string}
@@ -896,13 +901,21 @@ components:
     WorkoutIngestStatus:
       type: object
       additionalProperties: false
-      required: [workoutID, ingestStatus]
+      required: [workoutID, ingestStatus, imported]
       description: >-
-        Status of the most recently accepted snapshot for the Workout. Priority
+        Status of the most recently accepted snapshot for the Workout, plus
+        imported for the whole Workout. Priority
         is deleted > accepted/committed/rejected > already_imported > 404. Only the caller's dataset is visible.
       properties:
         workoutID: {$ref: '#/components/schemas/ID'}
         ingestStatus: {enum: [deleted, accepted, committed, rejected, already_imported]}
+        imported:
+          type: boolean
+          description: >-
+            The Workout's facts are in this dataset (some snapshot committed, or
+            an earlier protocol imported it). Independent of the latest snapshot:
+            a later snapshot that is accepted or rejected does not clear it. False
+            for deleted.
         acceptedAt: {type: string, format: date-time}
         commitRevision: {type: integer, minimum: 1}
         analysisStatus:

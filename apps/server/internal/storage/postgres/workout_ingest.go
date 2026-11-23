@@ -169,7 +169,9 @@ func ingestAcceptedReceipt(workoutID string, acceptedAt time.Time) (json.RawMess
 
 // WorkoutIngest answers from one statement snapshot. Tombstone priority is
 // checked before the ingest row, so a deletion is never hidden by an older
-// acceptance or commit.
+// acceptance or commit. Imported comes from the Workout fact row, not from the
+// latest snapshot: a later snapshot that is still queued or was rejected does
+// not make an imported Workout look unsent.
 func (s *Store) WorkoutIngest(ctx context.Context, p syncing.Principal, workoutID string) (syncing.WorkoutIngestStatus, error) {
 	if !syncing.ValidID(workoutID) {
 		return syncing.WorkoutIngestStatus{}, syncing.Fail(422, "unsupported_payload")
@@ -197,7 +199,8 @@ func (s *Store) WorkoutIngest(ctx context.Context, p syncing.Principal, workoutI
 		return syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: "deleted"}, nil
 	}
 	if state != nil {
-		status := syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: *state, AcceptedAt: acceptedAt}
+		status := syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: *state, Imported: imported,
+			AcceptedAt: acceptedAt}
 		switch *state {
 		case "committed":
 			status.CommitRevision = revision
@@ -223,7 +226,7 @@ func (s *Store) WorkoutIngest(ctx context.Context, p syncing.Principal, workoutI
 		return status, nil
 	}
 	if imported {
-		return syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: "already_imported"}, nil
+		return syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: "already_imported", Imported: true}, nil
 	}
 	return syncing.WorkoutIngestStatus{}, syncing.Fail(404, "workout_ingest_not_found")
 }
@@ -260,6 +263,7 @@ func (s *Store) WorkoutIngestStatuses(ctx context.Context, p syncing.Principal, 
 			status.IngestStatus = "deleted"
 		case state != nil:
 			status.IngestStatus = *state
+			status.Imported = imported
 			status.AcceptedAt = acceptedAt
 			if *state == "committed" {
 				status.CommitRevision = revision
@@ -269,6 +273,7 @@ func (s *Store) WorkoutIngestStatuses(ctx context.Context, p syncing.Principal, 
 			}
 		case imported:
 			status.IngestStatus = "already_imported"
+			status.Imported = true
 		default:
 			status.IngestStatus = "not_found"
 		}

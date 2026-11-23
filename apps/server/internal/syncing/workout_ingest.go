@@ -92,10 +92,16 @@ type WorkoutIngestReceipt struct {
 }
 
 // WorkoutIngestStatus is the single-snapshot status answer. The status domain
-// is deleted > accepted/committed/rejected > already_imported > not_found.
+// is deleted > accepted/committed/rejected > already_imported > not_found;
+// IngestStatus and the fields after it describe the most recently accepted
+// snapshot. Imported answers for the whole Workout: its facts are in the
+// dataset (some snapshot committed, or an earlier protocol imported it). It is
+// false for deleted and not_found, and stays true when a later snapshot is
+// still accepted or was rejected.
 type WorkoutIngestStatus struct {
 	WorkoutID      string     `json:"workoutID"`
 	IngestStatus   string     `json:"ingestStatus"`
+	Imported       bool       `json:"imported"`
 	AcceptedAt     *time.Time `json:"acceptedAt,omitempty"`
 	CommitRevision *int64     `json:"commitRevision,omitempty"`
 	AnalysisStatus string     `json:"analysisStatus,omitempty"`

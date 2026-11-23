@@ -217,7 +217,11 @@ func TestWorkoutUUIDIngestCommittedSnapshotAppended(t *testing.T) {
 	if outcome := processIngest(t, f.s); outcome.Status != "committed" {
 		t.Fatalf("first commit: %+v", outcome)
 	}
-	firstRevision := *ingestStatus(t, f.s, f.p, workoutID).CommitRevision
+	firstStatus := ingestStatus(t, f.s, f.p, workoutID)
+	if !firstStatus.Imported {
+		t.Fatalf("committed Workout not imported: %+v", firstStatus)
+	}
+	firstRevision := *firstStatus.CommitRevision
 
 	second := ingestRawSamples(t, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, workoutID, 121, 130)
 	receipt := acceptIngest(t, f, f.p, second)
@@ -227,6 +231,9 @@ func TestWorkoutUUIDIngestCommittedSnapshotAppended(t *testing.T) {
 	stored, state, attempts, _ := ingestRow(t, f.s, f.p.DatasetID, workoutID)
 	if state != "accepted" || attempts != 0 || !bytes.Equal(stored, second) {
 		t.Fatalf("replacement row: state=%s attempts=%d exact=%v", state, attempts, bytes.Equal(stored, second))
+	}
+	if pending := ingestStatus(t, f.s, f.p, workoutID); pending.IngestStatus != "accepted" || !pending.Imported {
+		t.Fatalf("queued supplement hid the import: %+v", pending)
 	}
 	if outcome := processIngest(t, f.s); outcome.Status != "committed" {
 		t.Fatalf("replacement commit: %+v", outcome)
@@ -251,6 +258,17 @@ func TestWorkoutUUIDIngestCommittedSnapshotAppended(t *testing.T) {
 	}
 	if count(t, f, "health_samples") != 2 {
 		t.Fatal("conflicting snapshot changed facts")
+	}
+	// The latest snapshot's rejection is reported beside the import, not
+	// instead of it, in the single and the batch answer alike.
+	rejected := ingestStatus(t, f.s, f.p, workoutID)
+	if rejected.IngestStatus != "rejected" || rejected.ErrorCode == "" || !rejected.Imported {
+		t.Fatalf("rejected supplement status: %+v", rejected)
+	}
+	items, err := f.s.WorkoutIngestStatuses(context.Background(), f.p, []string{workoutID})
+	if err != nil || len(items) != 1 || items[0].IngestStatus != "rejected" || items[0].ErrorCode != rejected.ErrorCode ||
+		!items[0].Imported {
+		t.Fatalf("rejected supplement batch status: %+v %v", items, err)
 	}
 }
 
@@ -352,13 +370,16 @@ func TestWorkoutUUIDIngestBatchStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []struct{ id, state string }{{unknown, "not_found"}, {rejected, "rejected"}, {pending, "accepted"}, {committed, "committed"}}
+	want := []struct {
+		id, state string
+		imported  bool
+	}{{unknown, "not_found", false}, {rejected, "rejected", false}, {pending, "accepted", false}, {committed, "committed", true}}
 	if len(items) != len(want) {
 		t.Fatalf("items: %+v", items)
 	}
 	for i, w := range want {
-		if items[i].WorkoutID != w.id || items[i].IngestStatus != w.state {
-			t.Fatalf("item %d: %+v want %s", i, items[i], w.state)
+		if items[i].WorkoutID != w.id || items[i].IngestStatus != w.state || items[i].Imported != w.imported {
+			t.Fatalf("item %d: %+v want %s imported=%v", i, items[i], w.state, w.imported)
 		}
 	}
 	if items[1].ErrorCode == "" || items[3].CommitRevision == nil {
@@ -372,7 +393,9 @@ func TestWorkoutUUIDIngestBatchStatuses(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	server.ServeHTTP(recorder, req)
-	if recorder.Code != 200 || !bytes.Contains(recorder.Body.Bytes(), []byte(`"not_found"`)) {
+	if recorder.Code != 200 || !bytes.Contains(recorder.Body.Bytes(), []byte(`"not_found"`)) ||
+		!bytes.Contains(recorder.Body.Bytes(), []byte(`"imported":true`)) ||
+		!bytes.Contains(recorder.Body.Bytes(), []byte(`"imported":false`)) {
 		t.Fatalf("HTTP batch: %d %s", recorder.Code, recorder.Body.String())
 	}
 }
@@ -957,7 +980,7 @@ func TestWorkoutUUIDIngestReactivationRespectsBacklogAndDeletion(t *testing.T) {
 	if len(outcomes) != 1 || outcomes[0].WorkoutID != exhausted || outcomes[0].Status != "committed" {
 		t.Fatalf("requeued processing: %+v", outcomes)
 	}
-	if status := ingestStatus(t, f.s, f.p, deleted); status.IngestStatus != "deleted" {
+	if status := ingestStatus(t, f.s, f.p, deleted); status.IngestStatus != "deleted" || status.Imported {
 		t.Fatalf("deleted Workout status: %+v", status)
 	}
 }

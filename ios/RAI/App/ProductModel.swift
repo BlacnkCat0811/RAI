@@ -15,6 +15,16 @@ enum UserFacingText {
     return String(code[..<separator])
   }
 
+  /// A later copy of a run that is already on the server was refused or did
+  /// not go through. The run itself is uploaded, so this is a note beside
+  /// "已上传", not a failure; only server processing failures are worth
+  /// sending again.
+  static func supplementRejected(_ code: String) -> String {
+    WorkoutRemoteStatus.retryableRejection(code)
+      ? "补传的数据未能合并，可重新上传"
+      : "补传的数据未能合并，已上传的内容不受影响"
+  }
+
   /// Two kinds of failure reach the user: the ones that fix themselves (try
   /// again later) and the ones that need an action. Everything else falls back
   /// to a generic line; the exact code stays in the diagnostics.

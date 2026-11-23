@@ -198,14 +198,14 @@ func TestWorkoutUUIDIngestStatusAndLimit(t *testing.T) {
 	revision := int64(7)
 	store := &fakeIngestStore{
 		principal: syncing.Principal{DatasetID: datasetID, DeviceID: collectorEpoch},
-		status: syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: "committed",
+		status: syncing.WorkoutIngestStatus{WorkoutID: workoutID, IngestStatus: "committed", Imported: true,
 			CommitRevision: &revision, AnalysisStatus: "queued", AnalysisJobIDs: []string{"job-1"}},
 	}
 	h := ingestHandler(store)
 	for i := 0; i < statusBurst; i++ {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, authorized("GET", "/v2/sync/workout-ingests/"+workoutID, nil, ""))
-		if w.Code != 200 {
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"imported":true`) {
 			t.Fatalf("status %d: %s", w.Code, w.Body.String())
 		}
 	}

@@ -313,6 +313,31 @@ final class WorkoutCoordinatorReliabilityTests: XCTestCase {
         }
     }
 
+    /// First copy committed, later copy rejected: the run reads "已上传" with a
+    /// note. A rejection without an import is still an upload failure.
+    @MainActor
+    func testRemoteStatusesReadTheWholeWorkout() {
+        let model = SyncModel(workoutScheduler: ForegroundSyncScheduler())
+        let supplement = Wire.id(), refused = Wire.id()
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        model.applyRemoteStatuses([
+            supplement: WorkoutRemoteStatus(workoutID: supplement, state: .rejected, imported: true, acceptedAt: at,
+                                            errorCode: "workout_identity_conflict"),
+            refused: WorkoutRemoteStatus(workoutID: refused, state: .rejected, errorCode: "workout_identity_conflict"),
+        ])
+        XCTAssertEqual(model.workoutResults[supplement]?.state, .succeeded)
+        XCTAssertEqual(model.workoutResults[supplement]?.acceptedAt, at)
+        XCTAssertEqual(model.workoutResults[supplement]?.reason, "补传的数据未能合并，已上传的内容不受影响")
+        XCTAssertEqual(model.workoutResults[refused]?.state, .failed)
+        XCTAssertEqual(model.workoutResults[refused]?.reason, "服务器已有这条跑步的不同内容")
+
+        // A later answer for the same run clears the note once a copy commits.
+        model.applyRemoteStatuses([supplement: WorkoutRemoteStatus(workoutID: supplement, state: .committed,
+                                                                  imported: true, acceptedAt: at)])
+        XCTAssertEqual(model.workoutResults[supplement]?.state, .succeeded)
+        XCTAssertNil(model.workoutResults[supplement]?.reason)
+    }
+
     @MainActor
     func testExplicitCancelPreservesSuccessAndMarksTheRestInterrupted() async {
         let scheduler = ForegroundSyncScheduler(), model = SyncModel(workoutScheduler: scheduler)

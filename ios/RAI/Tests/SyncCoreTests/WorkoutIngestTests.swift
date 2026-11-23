@@ -337,8 +337,47 @@ struct WorkoutIngestTests {
         #expect(result[committed]?.acceptedAt != nil)
         #expect(result[rejected]?.errorCode == "unsupported_payload")
         #expect(result[missing]?.state == .notFound)
+        // A server that predates `imported` reads as not imported.
+        #expect(result[committed]?.imported == false)
+        #expect(result[rejected]?.verdict == .rejected(code: "unsupported_payload"))
         #expect(IngestProtocol.calls.last?.path == "/v2/sync/workout-ingests/status")
         #expect(IngestProtocol.calls.last?.method == "POST")
+    }
+
+    /// First copy committed, later copy rejected: the run is uploaded and the
+    /// rejection is only a note. Without an import it stays a failure.
+    @Test func batchStatusesReadTheWholeWorkout() async throws {
+        defer { IngestProtocol.reset() }
+        let supplement = Wire.id(), refused = Wire.id(), queued = Wire.id(), gone = Wire.id()
+        let reply: JSON = .object(["items": .array([
+            .object(["workoutID": .string(supplement), "ingestStatus": .string("rejected"), "imported": .bool(true),
+                     "acceptedAt": .string("2026-11-09T10:30:00Z"), "errorCode": .string("workout_identity_conflict")]),
+            .object(["workoutID": .string(refused), "ingestStatus": .string("rejected"), "imported": .bool(false),
+                     "errorCode": .string("processing_attempts_exhausted")]),
+            .object(["workoutID": .string(queued), "ingestStatus": .string("accepted"), "imported": .bool(true),
+                     "acceptedAt": .string("2026-11-09T10:31:00Z")]),
+            .object(["workoutID": .string(gone), "ingestStatus": .string("deleted"), "imported": .bool(false)]),
+        ])])
+        IngestProtocol.reset(StoredReply(body: try reply.data()))
+        let result = try await WorkoutIngestDelivery(api: ingestAPI()).statuses([supplement, refused, queued, gone])
+        #expect(result[supplement]?.imported == true)
+        #expect(result[supplement]?.verdict == .uploadedSupplementRejected(code: "workout_identity_conflict"))
+        #expect(result[supplement]?.acceptedAt != nil)
+        #expect(result[refused]?.verdict == .rejected(code: "processing_attempts_exhausted"))
+        #expect(result[queued]?.verdict == .uploaded)
+        #expect(result[gone]?.verdict == .deleted)
+    }
+
+    @Test func remoteVerdictCoversEveryState() {
+        let id = Wire.id()
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .committed, imported: true).verdict == .uploaded)
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .alreadyImported, imported: true).verdict == .uploaded)
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .accepted).verdict == .uploaded)
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .rejected).verdict == .rejected(code: "workout_ingest_rejected"))
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .rejected, imported: true).verdict
+            == .uploadedSupplementRejected(code: "workout_ingest_rejected"))
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .notFound).verdict == .notFound)
+        #expect(WorkoutRemoteStatus(workoutID: id, state: .deleted).verdict == .deleted)
     }
 
     @Test func acceptanceReceiptsAreStrict() throws {

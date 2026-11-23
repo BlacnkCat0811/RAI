@@ -1361,6 +1361,10 @@ struct WorkoutSyncView: View {
       if let result, result.state == .failed, let reason = result.reason {
         Label(reason, systemImage: "exclamationmark.triangle.fill")
           .font(.caption2.weight(.semibold)).foregroundStyle(RAIColors.primary)
+      } else if let result, result.state == .succeeded, let reason = result.reason {
+        // Only a later copy failed; the run itself is on the server.
+        Label(reason, systemImage: "info.circle")
+          .font(.caption2).foregroundStyle(RAIColors.secondary)
       }
     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light, radius: RAIRadius.row)
       .accessibilityIdentifier("sync.workout.row")
@@ -1480,10 +1484,12 @@ struct WorkoutSyncDetail: View {
             RAIFactRow(title: "错误代码", value: errorCode)
           }
           if let reason = result?.reason {
+            // On an uploaded run the reason is only a note about a later copy.
+            let note = result?.state == .succeeded
             Divider().overlay(RAIColors.divider)
-            Label(reason, systemImage: "exclamationmark.triangle.fill")
-              .font(.caption.weight(.semibold))
-              .foregroundStyle(RAIColors.primary)
+            Label(reason, systemImage: note ? "info.circle" : "exclamationmark.triangle.fill")
+              .font(note ? .caption : .caption.weight(.semibold))
+              .foregroundStyle(note ? RAIColors.secondary : RAIColors.primary)
               .fixedSize(horizontal: false, vertical: true)
           }
         }
