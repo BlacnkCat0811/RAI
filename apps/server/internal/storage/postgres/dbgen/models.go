@@ -723,6 +723,17 @@ type WorkoutEvent struct {
 	Payload     []byte
 }
 
+type WorkoutFeatureCache struct {
+	DatasetID       string
+	WorkoutUuid     string
+	FeatureContract string
+	FactGeneration  int64
+	SourceEpoch     string
+	Feature         []byte
+	Exposure        []byte
+	UpdatedAt       pgtype.Timestamptz
+}
+
 type WorkoutImport struct {
 	DatasetID    string
 	WorkoutUuid  string
