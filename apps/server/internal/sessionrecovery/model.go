@@ -35,7 +35,23 @@ func Hash(v any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func ConfigHash() string            { h := sha256.Sum256([]byte(Policy)); return hex.EncodeToString(h[:]) }
+
+// ConfigHash identifies Policy together with the named constants the model
+// reads, so a changed constant changes the stack even if Policy is not
+// edited. Results carry it and the manifest pins it.
+func ConfigHash() string {
+	return Hash(struct {
+		Policy                                                 string
+		MaxWorkouts, MaxRecoveryHours, UnknownBurdenDecayHours int
+		HorizonHours                                           int
+		MaterialResidual                                       float64
+	}{Policy, MaxWorkouts, MaxRecoveryHours, UnknownBurdenDecayHours, HorizonHours, MaterialResidual})
+}
+
+// policyOnlyHash is the identity results carried before ConfigHash covered
+// the constants (same formula); the rollback release still publishes it.
+func policyOnlyHash() string { h := sha256.Sum256([]byte(Policy)); return hex.EncodeToString(h[:]) }
+
 func finite(x float64) bool         { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 func clamp(x, a, b float64) float64 { return math.Max(a, math.Min(b, x)) }
 func ptr(x float64) *float64        { return &x }
@@ -273,7 +289,7 @@ func unique(xs []string) []string {
 	return out
 }
 func Freshen(r Result, at int64) (Result, error) {
-	if r.Schema != Schema || r.ConfigHash != ConfigHash() || at < r.AsOf {
+	if r.Schema != Schema || r.ConfigHash != ConfigHash() && r.ConfigHash != policyOnlyHash() || at < r.AsOf {
 		return Result{}, ErrInvalid
 	}
 	if at >= r.ValidBefore {

@@ -25,6 +25,16 @@ func DefaultV4Config(tz string) Config {
 	return c
 }
 
+// ManifestHashV4 is the stack identity of v4: the complete default config
+// (timezone excluded, it is per dataset) plus the v4 constants outside it.
+func ManifestHashV4() string {
+	return Hash(struct {
+		Config                               Config
+		MeanCount                            int
+		DefaultHRV, DefaultRHR, DefaultSleep float64
+	}{DefaultV4Config(""), MeanCountV4, DefaultHRV, DefaultRHR, DefaultSleep})
+}
+
 // TypedRHR is an already resolved, effective, non-revoked user input. It never
 // becomes a HealthKit fact and is included in the immutable calculation hash.
 type TypedRHR struct {

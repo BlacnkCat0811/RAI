@@ -243,7 +243,7 @@
     },
     "readinessConfig": {
       "timezone": "UTC",
-      "policy": "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range\u003c=10;estimated-no-score-cap;session-fatigue/v4.2",
+      "policy": "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range<=10;estimated-no-score-cap;session-fatigue/v4.2",
       "tauLoadUs": 129600000000,
       "lookbackUs": 15552000000000,
       "baselineDays": 42,
@@ -270,7 +270,7 @@
         "inputSchema": "rai.workout_features.input/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "workout_features",
-        "configHash": "6c8024ec157d4e61ba566a10c58f2ea92a2782a96728e1338d0299a9c7a8ea9a",
+        "configHash": "a510c5679f96a194fb7abeb6d6e43350da6cab21bcf89f888f6713127a7d5311",
         "sourcePolicy": "recorded-running;source-policy/v1",
         "consumerSchema": "rai.workout_features/1"
       },
@@ -280,7 +280,7 @@
         "version": "v2",
         "schema": "rai.training_load/2",
         "inputSchema": "rai.training_load.input/2",
-        "configHash": "790159a9b59dc2a6d043611c389776639a9cc34132c8d30977bc12926093c97d",
+        "configHash": "cae7a95450dbc483c918e53899274e255d96ad041115ebc158b5e1ec28569af5",
         "sourcePolicy": "recorded-running;reference-v2;stable-source-key/v2.1",
         "consumerSchema": "rai.training_load/2"
       },
@@ -292,7 +292,7 @@
         "inputSchema": "rai.load_state.input/2",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "load_state",
-        "configHash": "86a524b407956099b916d22a93a9761b74c644b413e724099fa50be1402ae8a3",
+        "configHash": "3f933f08998a64f9e3e1738aedb1065448e6fad02329cf874898922ddcd8d195",
         "sourcePolicy": "recorded-running;reference-v2;stable-source-key/v2.1",
         "consumerSchema": "rai.load_state/2"
       },
@@ -330,7 +330,7 @@
         "inputSchema": "rai.recovery.input/4",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "physiological_recovery",
-        "configHash": "c0ecc7cab18254eec90de2b78f63dfd8aeea3c2d3fec6e0ed4a206bcd1395c08",
+        "configHash": "5b729e2967312b8ffa76fd42a0d0b53030b0eee2c01389d2f2eded4a43c981de",
         "sourcePolicy": "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;fact-refs-count-hash/v4.1",
         "consumerSchema": "rai.recovery.physiological/4"
       },
@@ -342,7 +342,7 @@
         "inputSchema": "rai.readiness.input/4",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "training_readiness",
-        "configHash": "8b02070539d462f9c76e2cc6bf315516121295ca7b1c5beb3b87bef3c5137783",
+        "configHash": "dbb89e3ea673f46da1e4a9e120fc797cc5189b83159052f40982301a3a92766d",
         "sourcePolicy": "recorded-running;load-v2;recovery-v4-complete-or-estimated;decayed-unknown/v4.2",
         "consumerSchema": "rai.readiness.training/4"
       },
@@ -392,7 +392,7 @@
         "inputSchema": "rai.vo2max.external_input/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "vo2max_external_projection",
-        "configHash": "d53c26a73828f5d9530f4c9d272d218519d50f1076d82bb54e22b1045df6a09d",
+        "configHash": "3643d0de9fb3a39966b152089662f76c7a2e4c92141d88997f87dbbce51b267b",
         "sourcePolicy": "healthkit-readonly;external/v1",
         "consumerSchema": "rai.vo2max.external_projection/1"
       },
@@ -415,7 +415,7 @@
         "schema": "rai.session_recovery/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "session_recovery",
-        "configHash": "c6ecb0c784cec6ac12c0ac1a6ece002c1d3e08a2dd77a80916503003f6af374e",
+        "configHash": "0752b14b8e0f66ead591ce6f208a63e3bc96ec967321f68e33f26607bf1a4ce6",
         "sourcePolicy": "recorded-running;pre-workout-baseline",
         "consumerSchema": "rai.session_recovery/1"
       },
@@ -435,7 +435,7 @@
         "modelId": "rai.training_effect",
         "version": "v1",
         "schema": "rai.training_effect/1",
-        "configHash": "5b9dcd233bf49d9853ee035adb56a89d78df893218d928f0e429142240f57ede",
+        "configHash": "f4fd818e5865d8bec1214223cb4d21ad44f5759a2703e396f8e9d8f5cc6aa7ff",
         "sourcePolicy": "recorded-running;hr-reference-at-event;pre-workout-running-fitness-previous-day-evidence-cutoff;pre-workout-training-level;workout-detail-only/v2",
         "consumerSchema": "rai.training_effect/1"
       },
@@ -503,7 +503,7 @@
     },
     "readinessConfig": {
       "timezone": "UTC",
-      "policy": "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range\u003c=10;estimated-no-score-cap;session-fatigue/v4.2",
+      "policy": "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range<=10;estimated-no-score-cap;session-fatigue/v4.2",
       "tauLoadUs": 129600000000,
       "lookbackUs": 15552000000000,
       "baselineDays": 42,

@@ -77,7 +77,29 @@ const Policy = "epoc:R40;onset.30;cubic;Einf900;half20m;decay<.50;abs-1s-substep
 	"guard:12mps;1.5v90s|1.6v6;contiguous1s;bout20s;hr+5|.80hrr;window30s;power1.25;cadence1.05;gap-preferred;downhill-.03;unsupported.30;exceeded1.5x30s|" +
 	"round1/v1"
 
-func ConfigHash() string { return digest(Policy) }
+// ConfigHash identifies Policy together with the constants the formulas
+// actually read, so a changed constant changes the stack even if Policy is
+// not edited. Policy still names the formula shape, which code cannot derive.
+func ConfigHash() string { return digest(policyParameters()) }
+
+func policyParameters() any {
+	return struct {
+		Policy                    string
+		EPOC                      [5]float64
+		Level                     [4]float64
+		Anaerobic                 [10]float64
+		Guard                     [14]float64
+		AerobicBase, AerobicGamma [5]float64
+		LevelKnots                [][2]float64
+	}{
+		Policy,
+		[5]float64{epocRate, epocOnset, epocCeiling, epocHalfLifeM, epocDecayAt},
+		[4]float64{levelMin, levelMax, levelDefault, levelMinDays},
+		[10]float64{boundaryRatio, reserveSeconds, recoveryTauS, durationFullS, durationFloorS, durationFloorW, peakWeight, peakCap, x0Base, x0PerLevel},
+		[14]float64{shortBoutS, hrRiseBPM, hrHighFraction, hrWindowS, powerRatio, cadenceRatio, maxSpeedMPS, v90sGuard, v6Guard, downhillGrade, contiguousUs, unsupportedMax, exceededRatio, exceededSeconds},
+		aerobicBase, aerobicGamma, levelKnots,
+	}
+}
 
 func digest(v any) string {
 	var b []byte

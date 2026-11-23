@@ -129,3 +129,20 @@ func TestForecastDistinguishesOverrunningBounds(t *testing.T) {
 		}
 	}
 }
+
+// Results from the rollback release carry the policy-only identity; they stay
+// readable, while any other identity is refused.
+func TestFreshenAcceptsPolicyOnlyIdentity(t *testing.T) {
+	r, e := Calculate(synthetic())
+	if e != nil || r.ConfigHash != ConfigHash() || ConfigHash() == policyOnlyHash() {
+		t.Fatal(e, r.ConfigHash)
+	}
+	r.ConfigHash = policyOnlyHash()
+	if _, e := Freshen(r, r.AsOf); e != nil {
+		t.Fatal("rollback identity refused")
+	}
+	r.ConfigHash = Hash("other")
+	if _, e := Freshen(r, r.AsOf); e == nil {
+		t.Fatal("unknown identity accepted")
+	}
+}

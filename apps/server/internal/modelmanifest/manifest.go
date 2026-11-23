@@ -13,7 +13,10 @@ import (
 	rd "rai/server/internal/readiness"
 	rc "rai/server/internal/recovery"
 	rf "rai/server/internal/runfitness"
+	sr "rai/server/internal/sessionrecovery"
 	te "rai/server/internal/trainingeffect"
+	tl "rai/server/internal/trainingload"
+	vx "rai/server/internal/vo2maxexternal"
 	wf "rai/server/internal/workoutfeatures"
 )
 
@@ -78,6 +81,17 @@ func digest(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// derived joins a design identity (the formula shape, which code cannot
+// derive) with the parameter hashes the model packages compute from the
+// values their code actually reads. Editing a parameter then changes the
+// stack even when the design string is forgotten.
+func derived(design string, params ...string) string {
+	for _, p := range params {
+		design += ";" + p
+	}
+	return digest(design)
+}
+
 // Current describes the managed synthetic release and its component contracts.
 func baselineManifest() Manifest {
 	return Manifest{
@@ -132,20 +146,26 @@ func schema3Manifest() Manifest {
 // Current is the running-fitness v1 / recovery v4 release (schema4). The retired v60
 // running ability and its VO2-derived estimate are gone from the stack: the
 // RunningAbility slot now names the running-fitness component, and the
-// load, focus and features configurations changed with it. The config hash
-// strings are fixed design identities, except running fitness and the
-// feature policy, which come from their pure modules.
+// load, focus and features configurations changed with it. Each config hash
+// is a design string plus, where the model package keeps its parameters in a
+// struct or named constants, the hash that package derives from them (see
+// derived). Running fitness, training effect and lactate threshold hash their
+// whole policy. VO2 submax and the diagnostics still write their numbers
+// inline, so their strings remain the only identity and must be edited by
+// hand with any formula change.
 func Current() Manifest {
 	m := schema3Manifest()
 	m.ProductSchema = ProductSchema4
 	m.MappingVersion = MappingVersion4
 	m.ConsumerVersions = []string{"ios/4", "training-adapter/4", "http/v2"}
 	m.AbilityEstimate = nil
-	m.Features.ConfigHash = digest("features:normalized-workout/v1;structure-ten-second-native5s-grade03/v1;" + wf.RunFitnessPolicy() + ";" + wf.EffortPolicy)
-	m.Load.ConfigHash = digest("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order/v4.4")
+	m.Features.ConfigHash = derived("features:normalized-workout/v1;structure-ten-second-native5s-grade03/v1;"+wf.RunFitnessPolicy()+";"+wf.EffortPolicy, wf.DefaultPolicy().Hash())
+	m.Load.ConfigHash = derived("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order/v4.4", tl.ConfigHashV2())
+	m.LoadState.ConfigHash = derived("load-state:tau7;tau42;horizon180;finite-tail-certified;unknown-mass.15/.10;ring-mean-imputation/v2.1", tl.ConfigHashV2())
+	m.SessionRecovery.ConfigHash = sr.ConfigHash()
 	m.RunningAbility = Component{Name: "running_fitness", ModelID: "rai.running_fitness", Version: "v1", Schema: "rai.running_fitness/1", InputSchema: "rai.running_fitness.input/1", JobKind: StackJobKind, ArtifactKey: "running_fitness",
 		ConfigHash: rf.ConfigHash(), SourcePolicy: "recorded-running;stable-source-identity;hr-reference-at-event;latest-effort-decision/v2;fit-evidence/v1", AnnotationMode: AnnotationPolicy, ConsumerSchema: "rai.running_fitness/1"}
-	m.LoadFocus.ConfigHash = digest("hrr-proxy.70;short-repeat3x20-120s;pre-workout-v6x1.0;recovery-v6x.78;native5s;measured-grade.03;unclassified-gap;local-days/v2")
+	m.LoadFocus.ConfigHash = tl.FocusConfigHash()
 	// Pre-run speed references: the running-fitness state at the end of the
 	// local day before the run (evidence cutoff, never publication time),
 	// evaluated in the job for runs up to 96 days old.
@@ -153,12 +173,12 @@ func Current() Manifest {
 	m.Recovery.Version = "v4"
 	m.Recovery.Schema, m.Recovery.ConsumerSchema = rc.SchemaV4, rc.SchemaV4
 	m.Recovery.InputSchema = rc.InputSchemaV4
-	m.Recovery.ConfigHash = digest(rc.PolicyV4)
+	m.Recovery.ConfigHash = rc.ManifestHashV4()
 	// The artifact form (fact references as count + hash) changes the
 	// published bytes, so it is part of the release identity.
 	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;" + rc.FactRefsDigestV4 + "/v4.1"
 	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;decayed-unknown/v4.2"
-	m.Readiness.ConfigHash = digest(rd.PolicyV4)
+	m.Readiness.ConfigHash = rd.DefaultV4Config("").Hash()
 	// Per-run training effect: stored with each Workout's load result and
 	// read only by the Workout detail; the athlete product is unchanged.
 	m.TrainingEffect = &Component{Name: "training_effect", ModelID: te.Algorithm, Version: te.Version, Schema: te.Schema, ConfigHash: te.ConfigHash(),
@@ -181,6 +201,7 @@ func Current() Manifest {
 		SourcePolicy:   "recorded-running;running-fitness-replay-at-event;absolute-supported-signal;five-zone-vt-review/v2",
 		ConsumerSchema: "rai.workout_pace_analysis/1",
 	}
+	m.ExternalVO2.ConfigHash = derived("external:apple-healthkit;no-calibration;stable-source-selection;auto-latest-apple-epoch/v1.2", vx.DefaultConfig().Hash())
 	// RAI VO2 revised view: evidence known to the computation snapshot counts
 	// on its event day; critical speed and the durability/efficiency trends
 	// window by event time, not upload time.
