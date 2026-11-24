@@ -51,9 +51,11 @@ enum UserFacingText {
       // Needs an action
       "configure_development_api_first": "请先连接服务器",
       "authentication_required": "访问令牌已失效，请重新连接服务器",
-      "dataset_retired": "此同步空间已停用，请使用新的连接链接",
+      "dataset_retired": "此同步空间已停用，请用服务器地址和固定令牌重新连接",
+      "no_active_dataset": "服务器尚未初始化同步空间",
+      "session_identity_changed": "服务器数据已更换，正在自动重新连接",
       "session_not_active": "当前连接尚未启用或已停用",
-      "session_handshake_mismatch": "凭证与服务器不匹配，连接未保存",
+      "session_handshake_mismatch": "服务器设备标识与连接链接不一致",
       "session_identity_conflict": "凭证与已保存的连接不一致，原连接已保留",
       "session_switch_busy": "请等待当前同步结束后再切换服务器",
       "invalid_api_origin": "服务器地址无效",
@@ -111,6 +113,8 @@ enum UserFacingText {
         return "\(prefix)服务器暂时不可用，请稍后重试。"
       }
       switch upload.code {
+      case "dataset_retired", "no_active_dataset":
+        return "\(prefix)\(UserFacingText.error(upload.code))。"
       case "network_-1009":
         return "\(prefix)当前无网络连接，请检查手机网络或「设置 → RAI 跑步训练 → 无线数据」。"
       case "network_-1003":

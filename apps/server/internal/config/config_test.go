@@ -49,3 +49,32 @@ func TestListenAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestDeviceToken(t *testing.T) {
+	t.Setenv("RAI_DEVICE_TOKEN_FILE", "")
+	t.Setenv("RAI_DEVICE_TOKEN", "")
+	if got, err := DeviceToken(); err != nil || got != "" {
+		t.Fatalf("unset token: %q %v", got, err)
+	}
+	t.Setenv("RAI_DEVICE_TOKEN", "short")
+	if _, err := DeviceToken(); err == nil {
+		t.Fatal("short token accepted")
+	}
+	value := "synthetic-fixed-token-0123456789-abcdefghijklmnop"
+	t.Setenv("RAI_DEVICE_TOKEN", value)
+	if got, err := DeviceToken(); err != nil || got != value {
+		t.Fatalf("valid token rejected: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(value+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RAI_DEVICE_TOKEN_FILE", path)
+	if _, err := DeviceToken(); err == nil {
+		t.Fatal("two token sources accepted")
+	}
+	t.Setenv("RAI_DEVICE_TOKEN", "")
+	if got, err := DeviceToken(); err != nil || got != value {
+		t.Fatalf("secret file rejected: %v", err)
+	}
+}

@@ -54,9 +54,10 @@ services:
       RAI_TLS_KEY_FILE: /run/secrets/tls_key
       RAI_TLS_SERVER_NAME: ${RAI_TLS_SERVER_NAME:?set certificate hostname}
       RAI_TLS_CA_FILE: /run/secrets/tls_ca
+      RAI_DEVICE_TOKEN_FILE: /run/secrets/device_token
       GOMEMLIMIT: 384MiB
       GOMAXPROCS: '1'
-    secrets: [api_dsn, tls_cert, tls_key, tls_ca]
+    secrets: [api_dsn, tls_cert, tls_key, tls_ca, device_token]
     ports: ['${RAI_BIND_ADDRESS:-127.0.0.1}:${RAI_HTTPS_PORT:-8443}:8443']
     networks: [edge, database]
     depends_on:
@@ -147,3 +148,4 @@ secrets:
   tls_cert: {file: '${RAI_SECRETS_DIR}/tls_cert'}
   tls_key: {file: '${RAI_SECRETS_DIR}/tls_key'}
   tls_ca: {file: '${RAI_SECRETS_DIR}/tls_ca'}
+  device_token: {file: '${RAI_SECRETS_DIR}/device_token'}

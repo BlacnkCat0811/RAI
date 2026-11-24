@@ -144,6 +144,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	deviceToken, err := config.DeviceToken()
+	if err != nil {
+		return err
+	}
+	store.SetFixedDeviceToken(deviceToken)
 	server := httpapi.NewHTTPServer(addr, httpapi.New(store, log))
 	server.TLSConfig, err = config.TLS()
 	if err != nil {

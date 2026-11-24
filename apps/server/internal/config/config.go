@@ -48,3 +48,29 @@ func ListenAddr() (string, error) {
 	}
 	return addr, nil
 }
+
+// DeviceToken is the optional fixed collector token. It survives database
+// rebuilds and new datasets: the API maps it to whichever dataset is active.
+// An empty result means only enrolled per-device tokens authenticate.
+func DeviceToken() (string, error) {
+	value, path := os.Getenv("RAI_DEVICE_TOKEN"), os.Getenv("RAI_DEVICE_TOKEN_FILE")
+	if value != "" && path != "" {
+		return "", errors.New("configure one device token source")
+	}
+	if path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", errors.New("device token secret unavailable")
+		}
+		value = string(b)
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "", nil
+	}
+	// The bearer header guard accepts 43..249 token characters.
+	if len(value) < 43 || len(value) > 249 || strings.ContainsAny(value, " \t\r\n") {
+		return "", errors.New("device token must be 43-249 characters without whitespace")
+	}
+	return value, nil
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	neturl "net/url"
@@ -23,6 +24,21 @@ type Store struct {
 
 	// limiter holds the request budgets in memory (see Admit).
 	limiter *syncing.Limiter
+
+	// fixedToken is the digest of the optional fixed collector token
+	// (RAI_DEVICE_TOKEN). It always resolves to the active dataset's collector,
+	// so a rebuilt database or a new dataset needs no new client credential.
+	fixedToken    [32]byte
+	hasFixedToken bool
+}
+
+// SetFixedDeviceToken enables the fixed collector token. Call before serving.
+func (s *Store) SetFixedDeviceToken(token string) {
+	if token == "" {
+		s.hasFixedToken = false
+		return
+	}
+	s.fixedToken, s.hasFixedToken = sha256.Sum256([]byte(token)), true
 }
 
 func Open(ctx context.Context, url string, maxConnections int32) (*Store, error) {
@@ -84,6 +100,9 @@ func (s *Store) Ready(ctx context.Context) error {
 
 func (s *Store) Authenticate(ctx context.Context, token string) (syncing.Principal, error) {
 	h := sha256.Sum256([]byte(token))
+	if s.hasFixedToken && subtle.ConstantTimeCompare(h[:], s.fixedToken[:]) == 1 {
+		return s.authenticateFixed(ctx)
+	}
 	r, err := s.q.Authenticate(ctx, h[:])
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -92,6 +111,23 @@ func (s *Store) Authenticate(ctx context.Context, token string) (syncing.Princip
 		return syncing.Principal{}, err
 	}
 	return syncing.Principal{DatasetID: r.DatasetID, DeviceID: r.ID, CanCollect: r.CanCollect, DatasetRetired: r.DatasetRetired}, nil
+}
+
+// authenticateFixed maps the fixed token to the collector of the newest
+// active dataset, real datasets before synthetic test ones. Read-only: the
+// API role keeps its SELECT-only grant on identity tables.
+func (s *Store) authenticateFixed(ctx context.Context) (syncing.Principal, error) {
+	var p syncing.Principal
+	err := s.Pool.QueryRow(ctx, `SELECT v.dataset_id::text, v.id::text, v.can_collect
+ FROM collector_leases l
+ JOIN devices v ON v.dataset_id=l.dataset_id AND v.id=l.device_id
+ JOIN datasets d ON d.id=l.dataset_id
+ WHERE d.retired_at IS NULL AND v.revoked_at IS NULL
+ ORDER BY d.synthetic_test, d.created_at DESC, d.id LIMIT 1`).Scan(&p.DatasetID, &p.DeviceID, &p.CanCollect)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return syncing.Principal{}, syncing.Fail(409, "no_active_dataset")
+	}
+	return p, err
 }
 func (s *Store) Metadata(ctx context.Context, p syncing.Principal) (syncing.Metadata, error) {
 	var m syncing.Metadata

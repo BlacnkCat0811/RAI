@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.28.0
+  version: 1.29.0
   description: >-
     Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
     explicit sync performs one handshake, then per selected Workout one
@@ -579,7 +579,15 @@ paths:
     post: {"summary": "Append a revocation of a personal model input", "operationId": "revokeModelInput", "responses": {"200": {"description": "Versioned dataset-scoped response", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelInputReceipt"}}}}, "401": {"$ref": "#/components/responses/Error"}, "403": {"$ref": "#/components/responses/Error"}, "404": {"$ref": "#/components/responses/Error"}, "409": {"$ref": "#/components/responses/Error"}, "422": {"$ref": "#/components/responses/Error"}, "429": {"$ref": "#/components/responses/Error"}, "503": {"$ref": "#/components/responses/Error"}, "413": {"$ref": "#/components/responses/Error"}}, "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/ID"}}], "requestBody": {"required": false, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ModelInputRevocation"}}}}}
 components:
   securitySchemes:
-    deviceToken: {type: http, scheme: bearer}
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: >-
+        An enrolled per-device token, or the server's configured fixed token.
+        The fixed token always resolves to the collector of the newest active
+        dataset (real before synthetic); with none it returns 409
+        no_active_dataset. Clients identify a server by address plus token and
+        follow handshake identity changes.
   parameters:
     ID:
       in: path

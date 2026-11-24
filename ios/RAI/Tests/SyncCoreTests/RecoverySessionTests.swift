@@ -23,6 +23,33 @@ private func recoveryHello(_ d: SyncSessionDescriptor) -> JSON {
         try await sessions.activate(b.sessionID, handshake: recoveryHello(b))
         #expect(try await sessions.snapshot().sessions[a.sessionID]?.status == .retired)
     }
+    @Test func ServerIdentityChangeIsFollowedWithTheSameAddressAndToken() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(Wire.id())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = SyntheticSessionCredentials(), a = recoveryDescriptor()
+        let sessions = try SyncSessionStore(root: root, credentials: keys)
+        try await sessions.connect(a, token: "synthetic-fixed", handshake: recoveryHello(a))
+        #expect(try await sessions.followCandidate() == nil)
+
+        // Compatibility problems never park the session.
+        var retired = recoveryHello(a)
+        if case .object(var o) = retired { o["datasetStatus"] = .string("retired"); retired = .object(o) }
+        await #expect(throws: SyncFailure.invalid("dataset_retired")) { try await sessions.validateActiveHandshake(a.sessionID, handshake: retired) }
+        #expect(try await sessions.snapshot().activeSessionID == a.sessionID)
+
+        // The database was replaced: same address and token, new identity.
+        let b = SyncSessionDescriptor(datasetID: Wire.id(), serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: a.baseURL)
+        await #expect(throws: SyncFailure.invalid("session_identity_changed")) { try await sessions.validateActiveHandshake(a.sessionID, handshake: recoveryHello(b)) }
+        let parked = try #require(try await sessions.followCandidate())
+        #expect(parked.sessionID == a.sessionID)
+        let token = try #require(try keys.load(sessionID: parked.sessionID))
+        let followed = try await sessions.connect(b, token: token, handshake: recoveryHello(b))
+        let m = try await sessions.snapshot()
+        #expect(m.activeSessionID == followed.sessionID && followed.datasetID == b.datasetID)
+        #expect(m.sessions[a.sessionID]?.status == .retired)
+        #expect(try keys.load(sessionID: followed.sessionID) == "synthetic-fixed")
+        #expect(try await sessions.followCandidate() == nil)
+    }
     @Test func RecoverySessionDoesNotReuseOldACKOutboxDeletedSetOrKeychainAccountAndCanRepeat() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(Wire.id())
         defer { try? FileManager.default.removeItem(at: root) }

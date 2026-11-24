@@ -20,13 +20,17 @@ public struct SyncSessionDescriptor: Codable, Equatable, Sendable, Identifiable 
         self.deviceID = deviceID; self.collectorEpoch = collectorEpoch; self.baseURL = baseURL; self.createdAt = createdAt
         protocolVersion = 3; status = .prepared
     }
+    /// Compatibility first, then identity. Only an identity change means the
+    /// server now holds a different dataset/device for the same address and
+    /// token; the app then follows it instead of refusing the connection.
     public func validateHandshake(_ hello: JSON) throws {
-        guard hello["protocolVersion"].integer == 3, hello["datasetID"].text == datasetID,
-              hello["datasetEpoch"].text == datasetEpoch, hello["serviceID"].text == serviceID,
-              hello["deviceID"].text == deviceID, hello["collectorEpoch"].text == collectorEpoch,
-              hello["datasetStatus"].text == "active",
+        guard hello["protocolVersion"].integer == 3,
               hello["capabilities"]["workoutPayloadVersion"].integer == 6,
-              hello["capabilities"]["workoutUUIDIngestVersion"].integer == 1 else { throw SyncFailure.invalid("session_handshake_mismatch") }
+              hello["capabilities"]["workoutUUIDIngestVersion"].integer == 1 else { throw SyncFailure.invalid("unsupported_handshake") }
+        guard hello["datasetStatus"].text == "active" else { throw SyncFailure.invalid("dataset_retired") }
+        guard hello["datasetID"].text == datasetID, hello["datasetEpoch"].text == datasetEpoch,
+              hello["serviceID"].text == serviceID, hello["deviceID"].text == deviceID,
+              hello["collectorEpoch"].text == collectorEpoch else { throw SyncFailure.invalid("session_identity_changed") }
     }
 }
 public protocol SessionCredentialStore: Sendable {
@@ -289,10 +293,21 @@ public actor SyncSessionStore {
         if m.activeSessionID == sessionID { m.activeSessionID = nil }
         try persist(m)
     }
+    /// An identity change parks the session as recovery-required so the next
+    /// round reconnects to the server's current identity with the same
+    /// address and token. Compatibility errors leave the session untouched.
     public func validateActiveHandshake(_ sessionID: String, handshake: JSON) throws {
         let d = try requireActive(sessionID)
         do { try d.validateHandshake(handshake) }
-        catch { try declareRecoveryRequired(sessionID); throw error }
+        catch SyncFailure.invalid("session_identity_changed") {
+            try declareRecoveryRequired(sessionID); throw SyncFailure.invalid("session_identity_changed")
+        }
+    }
+    /// The newest parked session whose address and token can follow the server.
+    public func followCandidate() throws -> SyncSessionDescriptor? {
+        let m = try Self.read(root: root)
+        guard m.activeSessionID == nil else { return nil }
+        return m.sessions.values.filter { $0.status == .recoveryRequired }.max { $0.createdAt < $1.createdAt }
     }
     public func requireActive(_ sessionID: String) throws -> SyncSessionDescriptor {
         let m = try Self.read(root: root)

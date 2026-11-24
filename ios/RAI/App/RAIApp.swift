@@ -162,7 +162,7 @@ final class SyncModel {
         let hello = try await api.call("GET", "/v2/handshake")
         guard let dataset = hello["datasetID"].text, let epoch = hello["datasetEpoch"].text,
               let service = hello["serviceID"].text, let device = hello["deviceID"].text,
-              let collectorEpoch = hello["collectorEpoch"].text else { throw SyncFailure.invalid("session_handshake_mismatch") }
+              let collectorEpoch = hello["collectorEpoch"].text else { throw SyncFailure.invalid("unsupported_handshake") }
         if let normalizedExpectedEpoch, collectorEpoch != normalizedExpectedEpoch {
             throw SyncFailure.invalid("session_handshake_mismatch")
         }
@@ -243,6 +243,7 @@ final class SyncModel {
     }
     private func activatePreparedSession() async throws {
         guard let sessions else { return }
+        if try await followServerIdentity() { return }
         let manifest = try await sessions.snapshot()
         let prepared = manifest.sessions.values.filter { $0.status == .prepared }
         guard prepared.count == 1, let descriptor = prepared.first,
@@ -250,6 +251,29 @@ final class SyncModel {
         let hello = try await RAIAPIClient(baseURL: descriptor.baseURL, token: secret.token).call("GET", "/v2/handshake")
         try await sessions.activate(descriptor.sessionID, handshake: hello)
         try install(try await sessions.requireActive(descriptor.sessionID))
+    }
+    /// The server is identified by address + token only. When its dataset,
+    /// epoch or device changed (a rebuilt database or a new dataset), the
+    /// parked session reconnects to the current identity with the same address
+    /// and token; nothing is asked of the user.
+    private func followServerIdentity() async throws -> Bool {
+        guard let sessions, let parked = try await sessions.followCandidate(),
+              let secret = try ClientConfiguration.load(sessionID: parked.sessionID) else { return false }
+        let hello = try await RAIAPIClient(baseURL: parked.baseURL, token: secret.token).call("GET", "/v2/handshake")
+        guard let dataset = hello["datasetID"].text, let epoch = hello["datasetEpoch"].text,
+              let service = hello["serviceID"].text, let device = hello["deviceID"].text,
+              let collectorEpoch = hello["collectorEpoch"].text else { throw SyncFailure.invalid("unsupported_handshake") }
+        let candidate = SyncSessionDescriptor(datasetID: dataset, serviceID: service, datasetEpoch: epoch, deviceID: device,
+            collectorEpoch: collectorEpoch, baseURL: parked.baseURL)
+        let active = try await sessions.connect(candidate, token: secret.token, handshake: hello)
+        try install(active)
+        return true
+    }
+    /// An identity change found mid-round parks the session; one reconnect
+    /// and retry lets the same round finish against the new identity.
+    private static func isIdentityChange(_ error: any Error) -> Bool {
+        guard let failure = error as? SyncFailure else { return false }
+        return failure == .invalid("session_identity_changed") || failure == .localState("session_not_active")
     }
     func backgroundTransfers(identifier: String) async -> BackgroundTransfers? {
         if let transfer = transferRegistry[identifier] { return transfer }
@@ -442,15 +466,26 @@ final class SyncModel {
             }
             let total = ids.count
             status = total > 1 ? "正在上传 0/\(total)" : "正在上传跑步记录"
-            _ = try await coordinator.uploadWorkouts(ids, secret: secret, transfers: transfers,
-                started: { [weak self] id in
-                    guard let self, self.workoutUploadOwner == owner else { return }
-                    self.markUploading(id)
-                },
-                progress: { [weak self] outcome in
-                    guard let self, self.workoutUploadOwner == owner else { return }
-                    self.applyUploadOutcome(outcome)
-                })
+            let upload = { (coordinator: SyncCoordinator, secret: ClientConfiguration.Secret, transfers: BackgroundTransfers) in
+                _ = try await coordinator.uploadWorkouts(ids, secret: secret, transfers: transfers,
+                    started: { [weak self] id in
+                        guard let self, self.workoutUploadOwner == owner else { return }
+                        self.markUploading(id)
+                    },
+                    progress: { [weak self] outcome in
+                        guard let self, self.workoutUploadOwner == owner else { return }
+                        self.applyUploadOutcome(outcome)
+                    })
+            }
+            do { try await upload(coordinator, secret, transfers) }
+            catch where Self.isIdentityChange(error) {
+                try await resumePreparedSession()
+                guard let coordinator = self.coordinator, let transfers = self.transfers,
+                      let secret = try ClientConfiguration.load() else { throw error }
+                if batch == nil { batch = round }
+                for id in ids { workoutResults[id] = WorkoutUploadResult(state: .pending) }
+                try await upload(coordinator, secret, transfers)
+            }
         } catch is CancellationError {
             interrupted = true
         } catch {
@@ -751,6 +786,7 @@ final class SyncModel {
         #endif
         guard canStartDailySync else { return }
         syncScheduler.startManual {
+            try? await self.resumePreparedSession()
             guard let coordinator = self.coordinator, let store = self.store, let transfers = self.transfers else { return }
             do {
                 guard UserDefaults.standard.bool(forKey: "healthAuthorizationRequested"), let secret = try ClientConfiguration.load() else { self.error = "请先配置同步并请求健康数据读取权限。"; return }
@@ -762,6 +798,10 @@ final class SyncModel {
                 self.status = self.pendingChanges > 0 ? "日常健康记录仍待交付；请稍后再次点击同步" : "日常健康同步完成"
                 if self.pendingChanges > 0 { self.error = "日常健康同步尚未完成；可稍后再次点击同步。" }
             } catch is CancellationError { self.status = "已暂停；同步位置已保留" }
+            catch where Self.isIdentityChange(error) {
+                try? await self.resumePreparedSession()
+                self.error = "服务器数据已更换，已自动重新连接；请再次点击同步。"
+            }
             catch { self.error = "日常健康同步尚未完成；请稍后再次点击同步。" }
             self.apply(await store.snapshot())
         }
@@ -822,6 +862,13 @@ final class SyncModel {
                 dailyStatus(pendingChanges > 0 ? "日常健康补传中，稍后自动继续" : "日常健康已同步")
             }
         } catch is CancellationError { dailyStatus("已暂停；同步位置已保留") }
+        catch where Self.isIdentityChange(error) {
+            // The next scan runs against the followed session.
+            if (try? await resumePreparedSession()) != nil, self.store != nil {
+                dailyStatus("服务器数据已更换，已自动重新连接"); return
+            }
+            dailyError("日常健康同步尚未完成；稍后自动重试。")
+        }
         catch { dailyError("日常健康同步尚未完成；稍后自动重试。") }
         if !Task.isCancelled { scheduleDiscoveryScan(await store.snapshot()) }
     }

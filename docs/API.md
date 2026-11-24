@@ -1,7 +1,7 @@
 # API 清单（以 `apps/server/internal/httpapi/server.go` 为准）
 
 机器可读契约：`contracts/openapi-v2.yaml`；同步载荷格式：`contracts/sync-v6.md`。
-已注册的 `/v2/` 接口需要 `Authorization: Bearer <设备令牌>`。未知路径直接返回 404。
+已注册的 `/v2/` 接口需要 `Authorization: Bearer <设备令牌>`。设备令牌可以是登记设备时生成的随机令牌，也可以是服务端配置的固定令牌（`RAI_DEVICE_TOKEN[_FILE]`）：固定令牌每次请求都解析为最新创建、未停用的数据集（真实数据集优先于合成测试数据集）的采集设备，没有这样的数据集时返回 `409 no_active_dataset`。未知路径直接返回 404。
 
 ## 健康检查
 `GET /livez` `/health` `/readyz` `/ready`
