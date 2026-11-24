@@ -317,6 +317,16 @@ public actor SyncSessionStore {
             try declareRecoveryRequired(sessionID); throw SyncFailure.invalid("session_identity_changed")
         }
     }
+    /// Drops a leftover session that can never be used again, for example one
+    /// prepared against a server that no longer speaks this protocol. The
+    /// active session is never retired here.
+    public func retire(_ sessionID: String) throws {
+        var m = try Self.read(root: root)
+        guard let d = m.sessions[sessionID], d.status != .active else { return }
+        m.sessions[sessionID]?.status = .retired
+        if m.activeSessionID == sessionID { m.activeSessionID = nil }
+        try persist(m)
+    }
     /// The newest parked session whose address and token can follow the server.
     public func followCandidate() throws -> SyncSessionDescriptor? {
         let m = try Self.read(root: root)

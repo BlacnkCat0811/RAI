@@ -328,14 +328,52 @@ final class SyncModel {
     }
     private func activatePreparedSession() async throws {
         guard let sessions else { return }
-        if try await followServerIdentity() { return }
+        do {
+            if try await followServerIdentity() { return }
+        } catch {
+            // A parked session for a server that no longer speaks this
+            // protocol cannot be followed; it must not block the session that
+            // already works.
+            SyncDiagnostics.record(stage: "follow", error: error)
+            if Self.isIncompatible(error), let parked = try? await sessions.followCandidate() {
+                try? await sessions.retire(parked.sessionID)
+            }
+        }
         let manifest = try await sessions.snapshot()
         let prepared = manifest.sessions.values.filter { $0.status == .prepared }
         guard prepared.count == 1, let descriptor = prepared.first,
               let secret = try ClientConfiguration.load(sessionID: descriptor.sessionID) else { return }
-        let hello = try await RAIAPIClient(baseURL: descriptor.baseURL, token: secret.token).call("GET", "/v2/handshake")
-        try await sessions.activate(descriptor.sessionID, handshake: hello)
+        let hello: JSON
+        do {
+            hello = try await RAIAPIClient(baseURL: descriptor.baseURL, token: secret.token).call("GET", "/v2/handshake")
+            try await sessions.activate(descriptor.sessionID, handshake: hello)
+        } catch {
+            SyncDiagnostics.record(stage: "prepared", error: error,
+                                   detail: "host=\(descriptor.baseURL.host ?? "-")")
+            if Self.isIncompatible(error) {
+                // Left over from an older server. Retire it and keep the
+                // session the manifest already points at, so the next round
+                // does not fail on it again.
+                try? await sessions.retire(descriptor.sessionID)
+                try await installActiveSession()
+            }
+            return
+        }
         try install(try await sessions.requireActive(descriptor.sessionID))
+    }
+    /// Installs the session the manifest already points at, if it is usable.
+    private func installActiveSession() async throws {
+        guard let sessions, let manifest = try? await sessions.snapshot(),
+              let activeID = manifest.activeSessionID,
+              let descriptor = manifest.sessions[activeID], descriptor.status == .active else { return }
+        try install(descriptor)
+    }
+    /// The server no longer speaks this protocol at all. Network and
+    /// authentication errors are not incompatibility: they may recover.
+    private static func isIncompatible(_ error: any Error) -> Bool {
+        guard let failure = error as? SyncFailure, case .invalid(let code) = failure else { return false }
+        let base = UserFacingText.stableCode(code)
+        return base == "unsupported_handshake" || base == "dataset_retired"
     }
     /// The server is identified by address + token only. When its dataset,
     /// epoch or device changed (a rebuilt database or a new dataset), the
@@ -436,6 +474,8 @@ final class SyncModel {
                 if workouts.isEmpty { status = "健康 App 中还没有可读取的跑步记录" }
                 error = nil
             }
+        } catch is CancellationError {
+            // Leaving the page cancels the read; that is not a failure.
         } catch let failure as SyncFailure {
             error = UserFacingText.syncFailure(failure)
             SyncDiagnostics.record(stage: "workouts", error: failure)
