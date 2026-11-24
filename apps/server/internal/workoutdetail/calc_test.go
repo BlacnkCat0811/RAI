@@ -79,6 +79,97 @@ func TestBuildSplitsUsesOfficialDistanceAndGrade(t *testing.T) {
 	}
 }
 
+func TestBuildSplitsRejectsStartupAltitudeDriftWithoutAffectingNormalHills(t *testing.T) {
+	start := int64(1_700_000_000_000_000)
+
+	// 1. Short ~430 m run whose first 75 s drops 23.5 m from cold-start settling
+	//    (~15% local grade), then stays flat: split grade must be withheld.
+	shortEnd := start + 190*1_000_000
+	shortSpeed := []Observation{{Type: RunningSpeed, StartUs: start, EndUs: shortEnd, Value: 430.0 / 190.0, Unit: "m/s"}}
+	shortRoute := make([]RouteSample, 0, 190)
+	for sec := 0; sec < 190; sec++ {
+		alt := 7.0
+		if sec < 75 {
+			alt = 30.5 - 23.5*(float64(sec)/75.0)
+		}
+		shortRoute = append(shortRoute, RouteSample{
+			AtUs:              start + int64(sec)*1_000_000,
+			Latitude:          23.12 + float64(sec)*0.00002,
+			Longitude:         113.37,
+			AltitudeM:         Ptr(alt),
+			VerticalAccuracyM: Ptr(2.5),
+			SpeedMPS:          Ptr(430.0 / 190.0),
+		})
+	}
+	splits, grade, _ := BuildSplits(start, shortEnd, 430, shortSpeed, nil, nil, shortRoute)
+	if len(splits) != 1 || splits[0].Grade == nil {
+		t.Fatalf("expected 1 split with grade diagnostics, got %+v", splits)
+	}
+	if splits[0].Grade.GradePercent != nil || splits[0].Grade.GradeAdjustedPaceSPerKm != nil {
+		t.Fatalf("startup drift should withhold grade and GAP: %+v", splits[0].Grade)
+	}
+	if !strings.Contains(strings.Join(splits[0].Grade.ReasonCodes, ","), "elevation_startup_drift") {
+		t.Fatalf("missing elevation_startup_drift reason: %+v", splits[0].Grade.ReasonCodes)
+	}
+	if grade == nil || grade.CoveredSplits != 0 || grade.GradeAdjustedPaceSPerKm != nil {
+		t.Fatalf("summary GAP should stay nil when only split drifted: %+v", grade)
+	}
+
+	// 2. Multi-km run with cold-start drift only in the opening 60 s: split 1
+	//    is skipped while splits 2..3 still compute normal GAP.
+	multiEnd := start + 900*1_000_000
+	multiSpeed := []Observation{{Type: RunningSpeed, StartUs: start, EndUs: multiEnd, Value: 3000.0 / 900.0, Unit: "m/s"}}
+	multiRoute := make([]RouteSample, 0, 901)
+	for sec := 0; sec <= 900; sec++ {
+		alt := 10.0
+		if sec <= 60 {
+			alt = 35.0 - 25.0*(float64(sec)/60.0)
+		}
+		multiRoute = append(multiRoute, RouteSample{
+			AtUs:              start + int64(sec)*1_000_000,
+			Latitude:          23.12 + float64(sec)*0.00003,
+			Longitude:         113.37,
+			AltitudeM:         Ptr(alt),
+			VerticalAccuracyM: Ptr(2.5),
+			SpeedMPS:          Ptr(3000.0 / 900.0),
+		})
+	}
+	splits, grade, _ = BuildSplits(start, multiEnd, 3000, multiSpeed, nil, nil, multiRoute)
+	if len(splits) != 3 {
+		t.Fatalf("expected 3 splits, got %d", len(splits))
+	}
+	if splits[0].Grade.GradePercent != nil || splits[1].Grade.GradePercent == nil || splits[2].Grade.GradePercent == nil {
+		t.Fatalf("only opening split should be withheld: s0=%+v s1=%+v s2=%+v", splits[0].Grade, splits[1].Grade, splits[2].Grade)
+	}
+	if grade == nil || grade.CoveredSplits != 2 || grade.TotalSplits != 3 || grade.GradeAdjustedPaceSPerKm == nil {
+		t.Fatalf("expected 2/3 covered splits with summary GAP, got %+v", grade)
+	}
+
+	// 3. Genuine steady 8% mountain descent (24 m drop over 300 m in 90 s):
+	//    below the 12% startup drift threshold, so normal downhill GAP stays intact.
+	hillEnd := start + 600*1_000_000
+	hillSpeed := []Observation{{Type: RunningSpeed, StartUs: start, EndUs: hillEnd, Value: 2000.0 / 600.0, Unit: "m/s"}}
+	hillRoute := make([]RouteSample, 0, 601)
+	for sec := 0; sec <= 600; sec++ {
+		distSoFar := float64(sec) * (2000.0 / 600.0)
+		hillRoute = append(hillRoute, RouteSample{
+			AtUs:              start + int64(sec)*1_000_000,
+			Latitude:          23.12 + distSoFar/111320.0,
+			Longitude:         113.37,
+			AltitudeM:         Ptr(250.0 - 0.08*distSoFar),
+			VerticalAccuracyM: Ptr(2.5),
+			SpeedMPS:          Ptr(2000.0 / 600.0),
+		})
+	}
+	splits, grade, _ = BuildSplits(start, hillEnd, 2000, hillSpeed, nil, nil, hillRoute)
+	if len(splits) != 2 || splits[0].Grade.GradePercent == nil || splits[1].Grade.GradePercent == nil {
+		t.Fatalf("real 8%% downhill should not be rejected: %+v", splits)
+	}
+	if grade == nil || grade.CoveredSplits != 2 || grade.GradeAdjustedPaceSPerKm == nil || *grade.GradeAdjustedPaceSPerKm <= 300 {
+		t.Fatalf("real downhill GAP should stay slower than flat pace: %+v", grade)
+	}
+}
+
 func TestBuildSegmentsUsesMeasuredActivitiesAndPlanLabels(t *testing.T) {
 	start := int64(1_700_000_000_000_000)
 	end := start + 600*1_000_000

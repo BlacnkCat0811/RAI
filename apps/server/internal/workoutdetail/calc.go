@@ -530,7 +530,7 @@ func BuildSplits(startUs, endUs int64, distanceM float64, speed []Observation, h
 			AverageHeartRateBpm: WeightedAverage(heart, HeartRate, a, b),
 		}
 		split.AverageCadenceSpm = cadenceInWindow(steps, a, b)
-		split.Grade = splitGrade(route, a, b, dist)
+		split.Grade = splitGrade(route, startUs, a, b, dist)
 		splits = append(splits, split)
 		if i < len(boundaries)-2 {
 			if p, ok := routePointAt(route, b); ok {
@@ -647,16 +647,22 @@ func buildSpeedTrack(startUs, endUs int64, distanceM float64, speed []Observatio
 	return &speedTrack{samples: trimmed, officialMeters: distanceM}
 }
 
-func splitGrade(route []RouteSample, startUs, endUs int64, distanceM float64) *SplitGrade {
+const (
+	startupAltitudeDriftWindowUs = 90_000_000
+	startupAltitudeDriftMinDropM = 15.0
+	startupAltitudeDriftMinGrade = 0.12
+	startupAltitudeMinHorizM     = 20.0
+)
+
+func splitGrade(route []RouteSample, workoutStartUs, startUs, endUs int64, distanceM float64) *SplitGrade {
 	out := &SplitGrade{PolicyVersion: GradePolicyVersion, ReasonCodes: []string{}}
 	if distanceM < 50 {
 		out.ReasonCodes = append(out.ReasonCodes, "split_too_short_for_grade")
 		return out
 	}
-	var first, last *float64
+	var pts []RouteSample
 	var gain, loss float64
 	var previous *float64
-	samples := 0
 	for _, p := range route {
 		if p.AtUs < startUs || p.AtUs > endUs || p.AltitudeM == nil || !valid(*p.AltitudeM) {
 			continue
@@ -664,11 +670,8 @@ func splitGrade(route []RouteSample, startUs, endUs int64, distanceM float64) *S
 		if !usableAltitudeAccuracy(p.VerticalAccuracyM) {
 			continue
 		}
-		samples++
+		pts = append(pts, p)
 		v := *p.AltitudeM
-		if first == nil {
-			first = Ptr(v)
-		}
 		if previous != nil {
 			d := v - *previous
 			if d > 0 {
@@ -678,26 +681,73 @@ func splitGrade(route []RouteSample, startUs, endUs int64, distanceM float64) *S
 			}
 		}
 		previous = Ptr(v)
-		last = Ptr(v)
 	}
-	if samples < 2 || first == nil || last == nil {
+	if len(pts) < 2 {
 		out.ReasonCodes = append(out.ReasonCodes, "elevation_samples_insufficient")
 		return out
 	}
-	change := *last - *first
+	change := *pts[len(pts)-1].AltitudeM - *pts[0].AltitudeM
 	out.ElevationChangeMeters = Ptr(round(change, 1))
 	out.GainMeters = Ptr(round(gain, 1))
 	out.LossMeters = Ptr(round(loss, 1))
+	if startUs < workoutStartUs+startupAltitudeDriftWindowUs && hasStartupAltitudeDrift(pts, workoutStartUs, startUs, endUs, distanceM) {
+		out.ReasonCodes = append(out.ReasonCodes, "elevation_startup_drift")
+		return out
+	}
 	grade := change / distanceM * 100
 	if !valid(grade) || math.Abs(grade) > 60 {
 		out.ReasonCodes = append(out.ReasonCodes, "grade_implausible_for_split")
 		return out
 	}
 	out.GradePercent = Ptr(round(grade, 2))
-	if out.GainMeters != nil || out.LossMeters != nil {
-		// Split duration is not stored here; pace is supplied by the caller's split.
-	}
 	return out
+}
+
+// hasStartupAltitudeDrift detects GPS/barometer cold-start altitude settling
+// during the first 90 s of a workout: a sustained >=15 m vertical shift at
+// >=12% local grade (or while covering <20 m horizontally) distorts short and
+// opening-split GAP even when reported vertical accuracy is within 10 m.
+func hasStartupAltitudeDrift(pts []RouteSample, workoutStartUs, splitStartUs, splitEndUs int64, distanceM float64) bool {
+	if len(pts) < 2 {
+		return false
+	}
+	cutoff := workoutStartUs + startupAltitudeDriftWindowUs
+	if pts[0].AtUs > cutoff {
+		return false
+	}
+	splitDurationS := float64(splitEndUs-splitStartUs) / 1e6
+	fallbackSpeed := 0.0
+	if splitDurationS > 0 && distanceM > 0 {
+		fallbackSpeed = distanceM / splitDurationS
+	}
+	baseAlt := *pts[0].AltitudeM
+	var cumDist float64
+	for i := 1; i < len(pts); i++ {
+		prev, cur := pts[i-1], pts[i]
+		if cur.AtUs > cutoff {
+			break
+		}
+		dt := float64(cur.AtUs-prev.AtUs) / 1e6
+		if dt < 0 {
+			continue
+		}
+		var step float64
+		if (prev.Latitude != 0 || prev.Longitude != 0) && (cur.Latitude != 0 || cur.Longitude != 0) {
+			step = workoutdomain.Haversine(prev.Latitude, prev.Longitude, cur.Latitude, cur.Longitude)
+		} else if prev.SpeedMPS != nil && valid(*prev.SpeedMPS) && *prev.SpeedMPS > 0 {
+			step = *prev.SpeedMPS * dt
+		} else {
+			step = fallbackSpeed * dt
+		}
+		if valid(step) && step > 0 {
+			cumDist += step
+		}
+		dz := math.Abs(*cur.AltitudeM - baseAlt)
+		if dz >= startupAltitudeDriftMinDropM && (cumDist < startupAltitudeMinHorizM || dz/cumDist >= startupAltitudeDriftMinGrade) {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyGradeAdjustedPace fills each split's Minetti equivalent pace and the
