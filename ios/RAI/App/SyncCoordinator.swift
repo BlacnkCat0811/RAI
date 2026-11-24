@@ -327,7 +327,17 @@ actor SyncCoordinator {
                   hello["capabilities"]["workoutUUIDIngestVersion"].integer == 1,
                   !supported.isEmpty,
                   HealthKitClient.quantityTypes.allSatisfy({ supported.contains($0.identifier) }) else {
-                throw SyncFailure.invalid("unsupported_handshake")
+                // Name the check that failed. Capability numbers and sample
+                // type identifiers only; no health values and no identity.
+                let required = HealthKitClient.quantityTypes.map(\.identifier)
+                let missing = required.filter { !supported.contains($0) }
+                let detail = "protocol=\(hello["protocolVersion"].integer.map(String.init) ?? "-")"
+                    + ",payload=\(hello["capabilities"]["workoutPayloadVersion"].integer.map(String.init) ?? "-")"
+                    + ",uuid=\(hello["capabilities"]["workoutUUIDIngestVersion"].integer.map(String.init) ?? "-")"
+                    + ",status=\(hello["datasetStatus"].text ?? "-")"
+                    + ",types=\(supported.count)/\(required.count)"
+                    + (missing.isEmpty ? "" : ",missing=\(missing.joined(separator: "|"))")
+                throw SyncFailure.invalid("unsupported_handshake:\(detail)")
             }
             workoutConcurrency = min(2, max(1, Int(hello["limits"]["workoutUploads"].integer ?? 1)))
             supportsDaily = hello["capabilities"]["dailyFactsVersion"].integer == 1 && Set(hello["capabilities"]["dailyFactTypes"].list.compactMap(\.text)) == Set(DailyHealth.types)

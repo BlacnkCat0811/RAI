@@ -36,7 +36,8 @@ enum UserFacingText {
     {
       return "记录包含暂不支持的健康元数据，本条记录未上传，原始数据仍在健康 App 中"
     }
-    return [
+    let base = stableCode(code)
+    let text = [
       // Retry later
       "connection_unavailable": "无法连接服务器，稍后重试",
       "device_rate_exceeded": "同步请求过多，稍后自动继续",
@@ -88,7 +89,13 @@ enum UserFacingText {
       "training_quality_on_goal_day": "目标比赛当天不能安排手动强度课",
       "resolve_pending_command_first": "请先重新提交上一次修改",
       "training_not_found": "未找到训练计划",
-    ][code] ?? "操作未完成，请稍后重试"
+    ][base] ?? "操作未完成，请稍后重试"
+    // A code can carry the values that failed (`unsupported_handshake:protocol=…`).
+    // Keep the sentence short and put the detail in parentheses: it is what
+    // tells an old server from a broken response.
+    guard base != code, base == "unsupported_handshake" || base == "session_identity_changed",
+          let separator = code.firstIndex(of: ":") else { return text }
+    return "\(text)（\(code[code.index(after: separator)...])）"
   }
 
   static func syncFailure(_ failure: SyncFailure) -> String {

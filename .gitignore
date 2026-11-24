@@ -12,3 +12,4 @@ apps/server/rai
 *.test
 __pycache__/
 *.pyc
+ios/RAI/build/

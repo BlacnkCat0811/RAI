@@ -6,6 +6,88 @@ import UniformTypeIdentifiers
 import HealthKit
 #endif
 
+/// The last few sync failures, kept on the device so a report can name the
+/// stage that failed without a debugger. Only failure codes, capability
+/// numbers and session states are recorded: no health values, no tokens, no
+/// server responses.
+enum SyncDiagnostics {
+  struct Entry: Codable, Sendable {
+    var at: Date
+    var stage: String
+    var code: String
+    var detail: String
+  }
+
+  private static let key = "syncDiagnostics.entries"
+  private static let limit = 6
+
+  static func code(_ error: any Error) -> String {
+    guard let failure = error as? SyncFailure else { return String(describing: type(of: error)) }
+    switch failure {
+    case .invalid(let code), .localState(let code): return code
+    case .receiptMismatch: return "receipt_mismatch"
+    }
+  }
+
+  static func record(stage: String, code: String, detail: String = "") {
+    var entries = load()
+    entries.append(Entry(at: Date(), stage: stage, code: code, detail: detail))
+    if entries.count > limit { entries.removeFirst(entries.count - limit) }
+    guard let data = try? JSONEncoder().encode(entries) else { return }
+    UserDefaults.standard.set(data, forKey: key)
+  }
+
+  static func record(stage: String, error: any Error, detail: String = "") {
+    record(stage: stage, code: code(error), detail: detail)
+  }
+
+  static func load() -> [Entry] {
+    guard let data = UserDefaults.standard.data(forKey: key),
+          let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return [] }
+    return entries
+  }
+
+  static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+
+  static func text() -> String {
+    load().map { entry in
+      let time = entry.at.formatted(date: .omitted, time: .standard)
+      return entry.detail.isEmpty
+        ? "\(time) \(entry.stage) \(entry.code)"
+        : "\(time) \(entry.stage) \(entry.code) [\(entry.detail)]"
+    }.joined(separator: "\n")
+  }
+}
+
+/// Shown at the bottom of the connection and workout-sync screens. A sync that
+/// never leaves the phone leaves no server log line, so the last local failure
+/// has to be readable here.
+struct SyncDiagnosticsCard: View {
+  @State private var text = SyncDiagnostics.text()
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("同步诊断").font(.footnote.weight(.semibold)).foregroundStyle(RAIColors.primary)
+        Spacer()
+        Button("清除") {
+          SyncDiagnostics.clear()
+          text = ""
+        }.font(.caption)
+      }
+      Text(text.isEmpty ? "暂无记录" : text)
+        .font(.caption2.monospaced())
+        .foregroundStyle(RAIColors.secondary)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .raiGlass()
+    .onAppear { text = SyncDiagnostics.text() }
+  }
+}
+
 /// One Workout's result in the current manual upload round. Only `succeeded`
 /// and `failed` are final; intermediate states exist while the batch runs.
 struct WorkoutUploadResult: Sendable, Equatable {
@@ -162,7 +244,9 @@ final class SyncModel {
         let hello = try await api.call("GET", "/v2/handshake")
         guard let dataset = hello["datasetID"].text, let epoch = hello["datasetEpoch"].text,
               let service = hello["serviceID"].text, let device = hello["deviceID"].text,
-              let collectorEpoch = hello["collectorEpoch"].text else { throw SyncFailure.invalid("unsupported_handshake") }
+              let collectorEpoch = hello["collectorEpoch"].text else {
+            throw SyncFailure.invalid("unsupported_handshake:\(Self.handshakeIdentityDetail(hello))")
+        }
         if let normalizedExpectedEpoch, collectorEpoch != normalizedExpectedEpoch {
             throw SyncFailure.invalid("session_handshake_mismatch")
         }
@@ -214,6 +298,7 @@ final class SyncModel {
                 ? "已连接到 \(pending.host)。"
                 : "已连接到 \(pending.host)。下一步：在「我的 → 服务器与健康授权」中授权读取健康数据。"
         } catch {
+            SyncDiagnostics.record(stage: "connect_link", error: error)
             connectionNotice = UserFacingText.connectionFailure(error, prefix: "连接未保存：")
         }
     }
@@ -262,7 +347,9 @@ final class SyncModel {
         let hello = try await RAIAPIClient(baseURL: parked.baseURL, token: secret.token).call("GET", "/v2/handshake")
         guard let dataset = hello["datasetID"].text, let epoch = hello["datasetEpoch"].text,
               let service = hello["serviceID"].text, let device = hello["deviceID"].text,
-              let collectorEpoch = hello["collectorEpoch"].text else { throw SyncFailure.invalid("unsupported_handshake") }
+              let collectorEpoch = hello["collectorEpoch"].text else {
+            throw SyncFailure.invalid("unsupported_handshake:\(Self.handshakeIdentityDetail(hello))")
+        }
         let candidate = SyncSessionDescriptor(datasetID: dataset, serviceID: service, datasetEpoch: epoch, deviceID: device,
             collectorEpoch: collectorEpoch, baseURL: parked.baseURL)
         let active = try await sessions.connect(candidate, token: secret.token, handshake: hello)
@@ -324,7 +411,14 @@ final class SyncModel {
         #if DEBUG
         if DailyDeviceDiagnostics.enabled { return }
         #endif
-        guard !loadingWorkouts, !workoutBusy, let coordinator else { return }
+        guard !loadingWorkouts, !workoutBusy else { return }
+        guard let coordinator else {
+            // Nothing is connected, so no request can be made; say so instead
+            // of leaving an older message on screen.
+            error = "尚未连接服务器：请在「服务器与健康授权」查看连接状态。"
+            SyncDiagnostics.record(stage: "workouts", code: "no_coordinator", detail: await Self.sessionDetail(sessions))
+            return
+        }
         loadingWorkouts = true; defer { loadingWorkouts = false }
         do {
             if let store { apply(await store.snapshot()) }
@@ -344,9 +438,27 @@ final class SyncModel {
             }
         } catch let failure as SyncFailure {
             error = UserFacingText.syncFailure(failure)
+            SyncDiagnostics.record(stage: "workouts", error: failure)
         } catch {
             self.error = "健康记录列表读取失败，请检查授权。"
+            SyncDiagnostics.record(stage: "workouts", error: error)
         }
+    }
+    /// Session states as one short string, for the diagnostics card.
+    static func sessionDetail(_ sessions: SyncSessionStore?) async -> String {
+        guard let sessions, let manifest = try? await sessions.snapshot() else { return "session=none" }
+        let states = manifest.sessions.values.map(\.status.rawValue).sorted()
+        return states.isEmpty ? "sessions=empty" : "sessions=\(states.joined(separator: "|"))"
+    }
+    /// Which identity fields the handshake left out. Field names only.
+    static func handshakeIdentityDetail(_ hello: JSON) -> String {
+        var missing: [String] = []
+        if hello["datasetID"].text == nil { missing.append("dataset") }
+        if hello["datasetEpoch"].text == nil { missing.append("epoch") }
+        if hello["serviceID"].text == nil { missing.append("service") }
+        if hello["deviceID"].text == nil { missing.append("device") }
+        if hello["collectorEpoch"].text == nil { missing.append("collector") }
+        return "identity-missing=\(missing.joined(separator: "|"))"
     }
     /// Appends one older page without touching the current selection. The
     /// cursor is the last loaded start date, so pages never overlap.
@@ -786,8 +898,13 @@ final class SyncModel {
         #endif
         guard canStartDailySync else { return }
         syncScheduler.startManual {
-            try? await self.resumePreparedSession()
-            guard let coordinator = self.coordinator, let store = self.store, let transfers = self.transfers else { return }
+            do { try await self.resumePreparedSession() }
+            catch { SyncDiagnostics.record(stage: "daily_resume", error: error, detail: await Self.sessionDetail(self.sessions)) }
+            guard let coordinator = self.coordinator, let store = self.store, let transfers = self.transfers else {
+                self.error = "尚未连接服务器：请在「服务器与健康授权」查看连接状态。"
+                SyncDiagnostics.record(stage: "daily", code: "no_coordinator", detail: await Self.sessionDetail(self.sessions))
+                return
+            }
             do {
                 guard UserDefaults.standard.bool(forKey: "healthAuthorizationRequested"), let secret = try ClientConfiguration.load() else { self.error = "请先配置同步并请求健康数据读取权限。"; return }
                 self.error = nil
@@ -799,10 +916,14 @@ final class SyncModel {
                 if self.pendingChanges > 0 { self.error = "日常健康同步尚未完成；可稍后再次点击同步。" }
             } catch is CancellationError { self.status = "已暂停；同步位置已保留" }
             catch where Self.isIdentityChange(error) {
+                SyncDiagnostics.record(stage: "daily", error: error)
                 try? await self.resumePreparedSession()
                 self.error = "服务器数据已更换，已自动重新连接；请再次点击同步。"
             }
-            catch { self.error = "日常健康同步尚未完成；请稍后再次点击同步。" }
+            catch {
+                SyncDiagnostics.record(stage: "daily", error: error)
+                self.error = "日常健康同步尚未完成；请稍后再次点击同步。"
+            }
             self.apply(await store.snapshot())
         }
     }
@@ -837,8 +958,16 @@ final class SyncModel {
     }
     private func performForegroundScan() async {
         guard !Task.isCancelled else { return }
-        do { try await resumePreparedSession() } catch { dailyError("准备中的会话尚未通过握手；现有会话已保留。"); return }
-        guard let coordinator, let store else { return }
+        do { try await resumePreparedSession() }
+        catch {
+            SyncDiagnostics.record(stage: "resume", error: error, detail: await Self.sessionDetail(sessions))
+            dailyError("准备中的会话尚未通过握手；现有会话已保留。")
+            return
+        }
+        guard let coordinator, let store else {
+            SyncDiagnostics.record(stage: "scan", code: "no_coordinator", detail: await Self.sessionDetail(sessions))
+            return
+        }
         await reconcileWorkoutTransfers()
         dailyError(nil)
         apply(await store.snapshot())
@@ -996,6 +1125,7 @@ struct SyncView: View {
                 if let error = model.error {
                     RAINotice(text: error)
                 }
+                SyncDiagnosticsCard()
                 #if DEBUG
                 developerCard
                 #endif
@@ -1186,6 +1316,7 @@ struct SyncView: View {
                 token = ""; model.error = nil
                 configurationStatus = "已连接。接下来请授权读取健康数据。"
             } catch {
+                SyncDiagnostics.record(stage: "connect", error: error)
                 model.error = UserFacingText.connectionFailure(error, prefix: "连接未保存：")
             }
         }

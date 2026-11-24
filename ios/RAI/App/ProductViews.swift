@@ -1221,6 +1221,7 @@ struct WorkoutSyncView: View {
         if let error = model.error {
           RAINotice(text: error)
         }
+        SyncDiagnosticsCard()
       }.raiPagePadding()
     }
     .raiScreen(.forest)

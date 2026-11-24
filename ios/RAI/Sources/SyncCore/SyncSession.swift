@@ -26,11 +26,25 @@ public struct SyncSessionDescriptor: Codable, Equatable, Sendable, Identifiable 
     public func validateHandshake(_ hello: JSON) throws {
         guard hello["protocolVersion"].integer == 3,
               hello["capabilities"]["workoutPayloadVersion"].integer == 6,
-              hello["capabilities"]["workoutUUIDIngestVersion"].integer == 1 else { throw SyncFailure.invalid("unsupported_handshake") }
+              hello["capabilities"]["workoutUUIDIngestVersion"].integer == 1 else {
+            // The suffix names the values the server actually advertised so a
+            // report can tell an old server from a broken response. Numbers
+            // only: no identity and no health data.
+            let detail = "protocol=\(hello["protocolVersion"].integer.map(String.init) ?? "-")"
+                + ",payload=\(hello["capabilities"]["workoutPayloadVersion"].integer.map(String.init) ?? "-")"
+                + ",uuid=\(hello["capabilities"]["workoutUUIDIngestVersion"].integer.map(String.init) ?? "-")"
+            throw SyncFailure.invalid("unsupported_handshake:\(detail)")
+        }
         guard hello["datasetStatus"].text == "active" else { throw SyncFailure.invalid("dataset_retired") }
-        guard hello["datasetID"].text == datasetID, hello["datasetEpoch"].text == datasetEpoch,
-              hello["serviceID"].text == serviceID, hello["deviceID"].text == deviceID,
-              hello["collectorEpoch"].text == collectorEpoch else { throw SyncFailure.invalid("session_identity_changed") }
+        var mismatched: [String] = []
+        if hello["datasetID"].text != datasetID { mismatched.append("dataset") }
+        if hello["datasetEpoch"].text != datasetEpoch { mismatched.append("epoch") }
+        if hello["serviceID"].text != serviceID { mismatched.append("service") }
+        if hello["deviceID"].text != deviceID { mismatched.append("device") }
+        if hello["collectorEpoch"].text != collectorEpoch { mismatched.append("collector") }
+        guard mismatched.isEmpty else {
+            throw SyncFailure.invalid("session_identity_changed:\(mismatched.joined(separator: ","))")
+        }
     }
 }
 public protocol SessionCredentialStore: Sendable {
