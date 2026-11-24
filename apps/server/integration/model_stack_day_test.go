@@ -17,6 +17,7 @@ import (
 	"rai/server/internal/modelmanifest"
 	rd "rai/server/internal/readiness"
 	rc "rai/server/internal/recovery"
+	sr "rai/server/internal/sessionrecovery"
 	"rai/server/internal/syncing"
 	tl "rai/server/internal/trainingload"
 	wf "rai/server/internal/workoutfeatures"
@@ -298,13 +299,13 @@ func TestModelStackDayIsolatesCorruptWorkout(t *testing.T) {
 	var state tl.StateResult
 	artifact("load_state", &state)
 	d := state.Days[0]
-	if d.Acute.Value == nil || d.Chronic.Value == nil || !d.Imputed || d.Acute.UnknownWeightMass <= 0 {
-		t.Fatalf("corrupt workout blanked or vanished from the load state: %+v", d)
+	if d.Acute.Value == nil || d.Chronic.Value == nil || d.Imputed || d.Acute.UnknownWeightMass != 0 || d.UnknownWorkouts != 0 || d.RecordedLoad == nil {
+		t.Fatalf("corrupt workout polluted load state: %+v", d)
 	}
 	var ready rd.Result
 	artifact("training_readiness", &ready)
-	if ready.KnownLoads != 2 || ready.UnknownLoads != 1 {
-		t.Fatalf("readiness loads known=%d unknown=%d", ready.KnownLoads, ready.UnknownLoads)
+	if ready.KnownLoads != 2 || ready.UnknownLoads != 1 || slices.Contains(ready.Reasons, "recent_load_unknown") {
+		t.Fatalf("readiness loads known=%d unknown=%d reasons=%v", ready.KnownLoads, ready.UnknownLoads, ready.Reasons)
 	}
 	// The Phase 0 health report sees the same release and the isolated input.
 	h, err := f.s.ModelStackHealth(context.Background(), f.p.DatasetID, "candidate", 30, time.Now())
@@ -341,6 +342,98 @@ func TestModelStackDayRestingBaselineCoversHistory(t *testing.T) {
 	artifact("training_readiness", &ready)
 	if ready.KnownLoads != 3 || ready.UnknownLoads != 0 {
 		t.Fatalf("historical Workouts lost their resting baseline: known=%d unknown=%d", ready.KnownLoads, ready.UnknownLoads)
+	}
+}
+
+// A short recent run whose HR drops out (<80% coverage, qualityTier=unknown)
+// still surfaces as unknown in per-Workout load and load_focus diagnostics.
+// Too little of its own HR is left, so load_state and session_recovery take
+// an imputed load from the median load per minute of the runs before it; it
+// never withholds today's readiness score.
+func TestModelStackDayImputesRecentLowHRCoverageWorkout(t *testing.T) {
+	f := setup(t)
+	lowHRID := syncing.NewID()
+	runs := []stackDayRun{
+		{syncing.NewID(), -40, "11.0", steadyHR},
+		{syncing.NewID(), -35, "11.0", steadyHR},
+		{syncing.NewID(), -30, "11.0", steadyHR},
+		{syncing.NewID(), -25, "11.0", steadyHR},
+		{syncing.NewID(), -20, "11.0", steadyHR},
+		{syncing.NewID(), -18, "11.0", steadyHR},
+		{syncing.NewID(), -14, "11.0", steadyHR},
+		{syncing.NewID(), -10, "11.0", steadyHR},
+		{syncing.NewID(), -2, "11.0", steadyHR},
+		{lowHRID, -1, "11.0", steadyHR},
+	}
+	payloads := map[string]func(f *fixture, id string, start time.Time) []byte{
+		lowHRID: func(f *fixture, id string, start time.Time) []byte {
+			const seconds = 189
+			samples := []string{}
+			for at := 3; at+5 <= 75; at += 5 {
+				samples = append(samples, fmt.Sprintf("[%d,%d,150]", int64(at)*1_000_000, int64(at+5)*1_000_000))
+			}
+			source := `{"bundleID":"com.apple.health","version":"11.0","productType":"Watch7,1","operatingSystemVersion":"11.0"}`
+			return []byte(fmt.Sprintf(`{
+				"protocolVersion":6,
+				"datasetID":%q,"datasetEpoch":%q,"collectorEpoch":%q,"workoutID":%q,
+				"startUs":%d,"endUs":%d,
+				"source":%s,
+				"metadata":{"HKTimeZone":"Asia/Shanghai","HKIndoorWorkout":false},
+				"workout":{"activityType":37,"durationUs":%d},
+				"streams":[{"type":%q,"unit":"count/min","status":"complete","samples":[%s]}],
+				"routes":[]
+			}`, f.p.DatasetID, f.enrollment.DatasetEpoch, f.enrollment.CollectorEpoch, id,
+				start.UnixMicro(), start.Add(seconds*time.Second).UnixMicro(), source, int64(seconds)*1_000_000,
+				v6HRType, strings.Join(samples, ",")))
+		},
+	}
+	_, artifact := runStackDay(t, f, runs, stackDayOptions{payloads: payloads})
+
+	var state tl.StateResult
+	artifact("load_state", &state)
+	d := state.Days[0]
+	if d.Acute.Value == nil || d.Chronic.Value == nil || !d.Imputed || d.Acute.ImputedContribution <= 0 ||
+		d.Acute.UnknownWeightMass != 0 || d.RecordedLoad == nil {
+		t.Fatalf("low-HR workout was not imputed into the load state: %+v", d)
+	}
+
+	var session sr.Result
+	artifact("session_recovery", &session)
+	if session.Status != "available" || session.UnknownBurden != 0 || session.RemainingHours == nil {
+		t.Fatalf("low-HR workout affected session recovery: %+v", session)
+	}
+	found := false
+	for _, term := range session.Terms {
+		if term.ID == lowHRID {
+			found = !term.Unknown && term.Pulse.Low > 0 && term.Pulse.High == term.Pulse.Low
+		}
+	}
+	if !found {
+		t.Fatalf("imputed workout %s missing from session recovery terms: %+v", lowHRID, session.Terms)
+	}
+
+	var ready rd.V4Result
+	artifact("training_readiness", &ready)
+	if ready.Status != "available" || ready.Score == nil || ready.UnknownBurden != nil ||
+		ready.KnownLoads != 9 || ready.UnknownLoads != 1 ||
+		slices.Contains(ready.Reasons, "recent_load_unknown") || slices.Contains(ready.Reasons, "load_sensitivity_wide") {
+		t.Fatalf("low-HR workout blocked readiness: status=%s score=%v burden=%+v known=%d unknown=%d reasons=%v",
+			ready.Status, ready.Score, ready.UnknownBurden, ready.KnownLoads, ready.UnknownLoads, ready.Reasons)
+	}
+
+	var focus tl.FocusResult
+	artifact("load_focus", &focus)
+	if len(focus.Windows) == 0 || focus.Windows[0].UnknownWorkouts != 1 {
+		t.Fatalf("load_focus should still count unknown workout: %+v", focus.Windows)
+	}
+
+	h, err := f.s.ModelStackHealth(context.Background(), f.p.DatasetID, "candidate", 30, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Workouts.LoadTier["unknown"] != 1 || h.Workouts.LoadReasons["hr_coverage_low"] != 1 {
+		b, _ := json.Marshal(h.Workouts)
+		t.Fatalf("workout diagnostics lost low-HR coverage: %s", b)
 	}
 }
 

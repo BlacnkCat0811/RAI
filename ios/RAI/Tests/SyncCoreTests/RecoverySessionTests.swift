@@ -39,7 +39,7 @@ private func recoveryHello(_ d: SyncSessionDescriptor) -> JSON {
 
         // The database was replaced: same address and token, new identity.
         let b = SyncSessionDescriptor(datasetID: Wire.id(), serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: a.baseURL)
-        await #expect(throws: SyncFailure.invalid("session_identity_changed")) { try await sessions.validateActiveHandshake(a.sessionID, handshake: recoveryHello(b)) }
+        await #expect(throws: SyncFailure.invalid("session_identity_changed:dataset,epoch,service,device,collector")) { try await sessions.validateActiveHandshake(a.sessionID, handshake: recoveryHello(b)) }
         let parked = try #require(try await sessions.followCandidate())
         #expect(parked.sessionID == a.sessionID)
         let token = try #require(try keys.load(sessionID: parked.sessionID))
@@ -49,6 +49,48 @@ private func recoveryHello(_ d: SyncSessionDescriptor) -> JSON {
         #expect(m.sessions[a.sessionID]?.status == .retired)
         #expect(try keys.load(sessionID: followed.sessionID) == "synthetic-fixed")
         #expect(try await sessions.followCandidate() == nil)
+    }
+    @Test func PendingRecoveryImportIsNotRetiredByFollowingTheSessionItParked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(Wire.id())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = SyntheticSessionCredentials(), a = recoveryDescriptor()
+        let sessions = try SyncSessionStore(root: root, credentials: keys)
+        try await sessions.connect(a, token: "synthetic-fixed", handshake: recoveryHello(a))
+        // Import parks the active session; its first handshake then fails (offline).
+        let imported = SyncSessionDescriptor(datasetID: Wire.id(), serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: URL(string: "https://new.synthetic.invalid")!)
+        _ = try await sessions.prepare(imported, token: "synthetic-import", recovery: true)
+        var m = try await sessions.snapshot()
+        #expect(m.activeSessionID == nil && m.sessions[a.sessionID]?.status == .recoveryRequired)
+        // The parked session is not followed while the import waits.
+        #expect(try await sessions.followCandidate() == nil)
+        #expect(try await sessions.retireLeftoverPrepared().isEmpty)
+        try await sessions.activate(imported.sessionID, handshake: recoveryHello(imported))
+        m = try await sessions.snapshot()
+        #expect(m.activeSessionID == imported.sessionID && m.sessions[a.sessionID]?.status == .retired)
+    }
+    @Test func LeftoverPreparedSessionForAnOldServerIsRetiredAndNeverBlocksTheActiveOne() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(Wire.id())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = SyntheticSessionCredentials()
+        let sessions = try SyncSessionStore(root: root, credentials: keys)
+        // Old address, prepared and never activated.
+        let old = SyncSessionDescriptor(datasetID: Wire.id(), serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: URL(string: "https://old.synthetic.invalid")!)
+        _ = try await sessions.prepare(old, token: "synthetic-old", recovery: true)
+        #expect(try await sessions.retireLeftoverPrepared().isEmpty) // nothing active: it may still activate
+        // The user connects to the new address.
+        let current = SyncSessionDescriptor(datasetID: Wire.id(), serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: URL(string: "https://www.synthetic.invalid")!)
+        let active = try await sessions.connect(current, token: "synthetic-fixed", handshake: recoveryHello(current))
+        var m = try await sessions.snapshot()
+        #expect(m.activeSessionID == active.sessionID && m.sessions[old.sessionID]?.status == .retired)
+
+        // A manifest from an older build can still hold active + prepared.
+        let stale = SyncSessionDescriptor(datasetID: Wire.id(), serviceID: Wire.id(), datasetEpoch: Wire.id(), deviceID: Wire.id(), collectorEpoch: Wire.id(), baseURL: URL(string: "https://old.synthetic.invalid")!)
+        _ = try await sessions.prepare(stale, token: "synthetic-stale")
+        let retired = try await sessions.retireLeftoverPrepared()
+        #expect(retired.map(\.sessionID) == [stale.sessionID])
+        m = try await sessions.snapshot()
+        #expect(m.activeSessionID == active.sessionID && m.sessions[stale.sessionID]?.status == .retired)
+        #expect(try await sessions.retireLeftoverPrepared().isEmpty)
     }
     @Test func RecoverySessionDoesNotReuseOldACKOutboxDeletedSetOrKeychainAccountAndCanRepeat() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(Wire.id())

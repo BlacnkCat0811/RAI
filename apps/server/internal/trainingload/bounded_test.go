@@ -180,9 +180,19 @@ func ledger(days int, unknown ...int) StateInput {
 	return in
 }
 
-// E6: one unknown Workout 100 days ago must not blank the load state.
-func TestBoundedStateImputesSmallUnknownMass(t *testing.T) {
-	all, err := CalculateLoadStateV2(ledger(120))
+// E6: in the v2 load state an unknown-load entry without an imputed load is
+// skipped (never blanks acute/chronic, never imputes phantom load), and one
+// with an imputed load counts in full while being reported as imputed.
+func TestBoundedStateSkipsOrImputesUnknownLoad(t *testing.T) {
+	withoutUnknown := ledger(120)
+	filtered := withoutUnknown.Loads[:0]
+	for _, x := range withoutUnknown.Loads {
+		if x.WorkoutID != "w100" {
+			filtered = append(filtered, x)
+		}
+	}
+	withoutUnknown.Loads = filtered
+	all, err := CalculateLoadStateV2(withoutUnknown)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,8 +201,9 @@ func TestBoundedStateImputesSmallUnknownMass(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, ref := r.Days[0], all.Days[0]
-	if d.Acute.Value == nil || d.Chronic.Value == nil || d.Balance == nil || !d.Imputed || d.Quality != "partial" {
-		t.Fatalf("old unknown blanked state: %+v", d)
+	if d.Acute.Value == nil || d.Chronic.Value == nil || d.Balance == nil || d.RecordedLoad == nil ||
+		d.Imputed || d.Acute.UnknownWeightMass != 0 || d.Chronic.UnknownWeightMass != 0 {
+		t.Fatalf("unknown workout polluted v2 load state: %+v", d)
 	}
 	close(t, *d.Acute.Value, *ref.Acute.Value, 1e-9)
 	close(t, *d.Chronic.Value, *ref.Chronic.Value, 1e-9)
@@ -200,38 +211,76 @@ func TestBoundedStateImputesSmallUnknownMass(t *testing.T) {
 	if err != nil || v1.Days[0].Acute.Value != nil || v1.Days[0].Imputed {
 		t.Fatal("v1 state semantics changed")
 	}
-	// Two unknown days at the top of the acute kernel exceed its limit, but the
-	// chronic kernel can still value them.
+	// Consecutive recent skipped runs do not blank acute or chronic load; the
+	// day itself has no recorded load and counts the run as unknown.
 	r, err = CalculateLoadStateV2(ledger(120, 0, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Days[0].Acute.Value != nil || r.Days[0].Chronic.Value == nil || r.Days[0].Quality != "insufficient" {
-		t.Fatalf("recent unknown mass: %+v", r.Days[0])
+	if r.Days[0].Acute.Value == nil || r.Days[0].Chronic.Value == nil || r.Days[0].RecordedLoad != nil ||
+		r.Days[0].Imputed || r.Days[0].UnknownWorkouts != 1 {
+		t.Fatalf("recent unknown workouts blanked v2 load state: %+v", r.Days[0])
 	}
-	// Nothing known in the ring: nothing to impute from.
+	// Only a skipped workout yields zero state instead of unavailable.
 	r, err = CalculateLoadStateV2(ledger(1, 0))
-	if err != nil || r.Days[0].Chronic.Value != nil {
-		t.Fatalf("imputed from nothing: %+v %v", r.Days[0], err)
+	if err != nil || r.Days[0].Acute.Value == nil || *r.Days[0].Acute.Value != 0 ||
+		r.Days[0].Chronic.Value == nil || *r.Days[0].Chronic.Value != 0 || r.Days[0].RecordedLoad != nil || r.Days[0].Imputed {
+		t.Fatalf("unknown-only ledger unexpected: %+v %v", r.Days[0], err)
+	}
+
+	// An imputed load counts exactly like a measured one of the same size, and
+	// its share is reported separately.
+	imputed := ledger(120)
+	for i := range imputed.Loads {
+		if imputed.Loads[i].WorkoutID == "w0" {
+			imputed.Loads[i].Load, imputed.Loads[i].Imputed, imputed.Loads[i].Quality = nil, ptr(60), "approximate"
+		}
+	}
+	r, err = CalculateLoadStateV2(imputed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := CalculateLoadStateV2(ledger(120))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, ref = r.Days[0], full.Days[0]
+	if d.Acute.Value == nil || d.Chronic.Value == nil || !d.Imputed || d.ImputedWorkouts != 1 || d.ImputedLoad == nil || *d.ImputedLoad != 60 ||
+		d.RecordedLoad != nil || d.KnownRecordedLoad != 0 || d.UnknownWorkouts != 0 {
+		t.Fatalf("imputed day: %+v", d)
+	}
+	close(t, *d.Acute.Value, *ref.Acute.Value, 1e-9)
+	close(t, *d.Chronic.Value, *ref.Chronic.Value, 1e-9)
+	close(t, d.Acute.ImputedContribution, (1-math.Exp(-1./7))*60, 1e-9)
+	close(t, d.Acute.KnownContribution+d.Acute.ImputedContribution, *d.Acute.Value, 1e-9)
+	if v1, err := CalculateLoadState(imputed); err != nil || v1.Days[0].Acute.Value != nil {
+		t.Fatalf("v1 must ignore imputed loads: %+v %v", v1.Days[0], err)
+	}
+	// A measured and an imputed value on one entry is invalid.
+	bad := ledger(3)
+	bad.Loads[0].Imputed = ptr(1)
+	if _, err := CalculateLoadStateV2(bad); err == nil {
+		t.Fatal("measured and imputed load accepted together")
 	}
 }
 
-// Imputation reads only the 180-day ring, so the bounded replacement range
+// Imputed loads come only from the ledger, so the bounded replacement range
 // used by incremental rebuilds still reproduces a fresh full rebuild exactly.
 func TestBoundedStateRebuildEqualsFresh(t *testing.T) {
 	rng := rand.New(rand.NewSource(7))
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	loads := map[int]*float64{}
+	type entry struct{ load, imputed *float64 }
+	loads := map[int]entry{}
 	for d := 0; d < 450; d++ {
 		if rng.Intn(3) > 0 {
-			loads[d] = ptr(20 + rng.Float64()*100)
+			loads[d] = entry{load: ptr(20 + rng.Float64()*100)}
 		}
 	}
 	build := func(from, through int) []DailyState {
 		in := StateInput{DatasetID: "synthetic", Generation: 1, Timezone: "UTC", From: start.AddDate(0, 0, from).Format(time.DateOnly), Through: start.AddDate(0, 0, through).Format(time.DateOnly), HistoryFrom: "2025-01-01"}
 		for date, v := range loads {
 			if date >= from-186 && date <= through {
-				in.Loads = append(in.Loads, LedgerLoad{WorkoutID: fmt.Sprint(date), Day: start.AddDate(0, 0, date).Format(time.DateOnly), Load: v, Quality: "complete"})
+				in.Loads = append(in.Loads, LedgerLoad{WorkoutID: fmt.Sprint(date), Day: start.AddDate(0, 0, date).Format(time.DateOnly), Load: v.load, Imputed: v.imputed, Quality: "complete"})
 			}
 		}
 		r, e := CalculateLoadStateV2(in)
@@ -244,32 +293,35 @@ func TestBoundedStateRebuildEqualsFresh(t *testing.T) {
 	imputed := 0
 	for event := 0; event < 60; event++ {
 		d := rng.Intn(450)
-		if event%2 == 0 {
-			loads[d] = nil
-		} else {
-			loads[d] = ptr(rng.Float64() * 120)
+		switch event % 3 {
+		case 0:
+			loads[d] = entry{}
+		case 1:
+			loads[d] = entry{imputed: ptr(rng.Float64() * 120)}
+		default:
+			loads[d] = entry{load: ptr(rng.Float64() * 120)}
 		}
 		tail := min(449, d+186)
 		copy(cache[d:tail+1], build(d, tail))
 		fresh := build(0, 449)
 		for i := range fresh {
 			a, b := cache[i], fresh[i]
-			if (a.Acute.Value == nil) != (b.Acute.Value == nil) || (a.Chronic.Value == nil) != (b.Chronic.Value == nil) {
+			if (a.Acute.Value == nil) != (b.Acute.Value == nil) || (a.Chronic.Value == nil) != (b.Chronic.Value == nil) || a.Imputed != b.Imputed {
 				t.Fatalf("availability differs at day %d", i)
 			}
-			if a.Acute.Value != nil {
-				close(t, *a.Acute.Value, *b.Acute.Value, 1e-9)
-			}
-			if a.Chronic.Value != nil {
-				close(t, *a.Chronic.Value, *b.Chronic.Value, 1e-9)
+			if b.Acute.Value == nil || b.Chronic.Value == nil {
+				t.Fatalf("unknown workout blanked day %d: %+v", i, b)
 			}
 			if b.Imputed {
 				imputed++
 			}
+			close(t, *a.Acute.Value, *b.Acute.Value, 1e-9)
+			close(t, *a.Chronic.Value, *b.Chronic.Value, 1e-9)
+			close(t, a.Acute.ImputedContribution, b.Acute.ImputedContribution, 1e-9)
 		}
 	}
 	if imputed == 0 {
-		t.Fatal("property never exercised imputation")
+		t.Fatal("property never exercised imputed loads")
 	}
 }
 
@@ -290,11 +342,15 @@ func TestIncrementalLoadStateMatchesRebuild(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
 	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	loads := map[int]*float64{}
+	imputed := map[int]float64{}
 	for d := 0; d < 420; d++ {
 		switch rng.Intn(4) {
 		case 0:
 		case 1:
 			loads[d] = nil
+			if rng.Intn(2) == 0 {
+				imputed[d] = 10 + rng.Float64()*80
+			}
 		default:
 			loads[d] = ptr(20 + rng.Float64()*100)
 		}
@@ -304,7 +360,11 @@ func TestIncrementalLoadStateMatchesRebuild(t *testing.T) {
 		in := StateInput{DatasetID: "synthetic", Generation: 1, Timezone: "UTC", From: date, Through: date, HistoryFrom: "2025-01-01"}
 		for d, v := range loads {
 			if d >= day-186 && d <= day {
-				in.Loads = append(in.Loads, LedgerLoad{WorkoutID: fmt.Sprint(d), Day: start.AddDate(0, 0, d).Format(time.DateOnly), Load: v, Quality: "complete"})
+				x := LedgerLoad{WorkoutID: fmt.Sprint(d), Day: start.AddDate(0, 0, d).Format(time.DateOnly), Load: v, Quality: "complete"}
+				if m, ok := imputed[d]; ok && v == nil {
+					x.Imputed = ptr(m)
+				}
+				in.Loads = append(in.Loads, x)
 			}
 		}
 		return in
@@ -330,15 +390,23 @@ func TestIncrementalLoadStateMatchesRebuild(t *testing.T) {
 			t.Fatal(err)
 		}
 		a, b := r.Days[0], fresh.Days[0]
-		if (a.Acute.Value == nil) != (b.Acute.Value == nil) || (a.Chronic.Value == nil) != (b.Chronic.Value == nil) || (a.Trend7 == nil) != (b.Trend7 == nil) || a.Quality != b.Quality {
+		if (a.Acute.Value == nil) != (b.Acute.Value == nil) || (a.Chronic.Value == nil) != (b.Chronic.Value == nil) || (a.Trend7 == nil) != (b.Trend7 == nil) || a.Quality != b.Quality || a.Imputed != b.Imputed {
 			t.Fatalf("day %d availability differs: %+v vs %+v", day, a, b)
 		}
+		close(t, a.Acute.ImputedContribution, b.Acute.ImputedContribution, 1e-9)
 		for _, x := range [][2]*float64{{a.Acute.Value, b.Acute.Value}, {a.Chronic.Value, b.Chronic.Value}, {a.Trend7, b.Trend7}, {a.Balance, b.Balance}} {
 			if x[0] != nil {
 				close(t, *x[0], *x[1], 1e-9)
 			}
 		}
 		cp = &next
+		if day == 350 {
+			// A changed imputed load also invalidates the checkpoint.
+			loads[320], imputed[320] = nil, 77
+			if _, _, again, err := CalculateLoadStateV2Incremental(ledgerFor(day+1), cp); err != nil || again {
+				t.Fatalf("changed imputed load used the stale checkpoint: %v %v", again, err)
+			}
+		}
 	}
 	if incremental < 200 {
 		t.Fatalf("incremental path used only %d times", incremental)

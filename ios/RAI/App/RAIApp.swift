@@ -51,7 +51,8 @@ enum SyncDiagnostics {
 
   static func text() -> String {
     load().map { entry in
-      let time = entry.at.formatted(date: .omitted, time: .standard)
+      // Entries survive app updates; the date shows whether one is stale.
+      let time = entry.at.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
       return entry.detail.isEmpty
         ? "\(time) \(entry.stage) \(entry.code)"
         : "\(time) \(entry.stage) \(entry.code) [\(entry.detail)]"
@@ -254,6 +255,9 @@ final class SyncModel {
             collectorEpoch: collectorEpoch, baseURL: connection.baseURL)
         let active = try await sessions.connect(candidate, token: connection.token, handshake: hello)
         try install(active)
+        // A confirmed connection starts clean: earlier failures belong to
+        // sessions that were just retired.
+        SyncDiagnostics.clear()
         apply(await store!.snapshot()); status = "已连接，等待同步"
     }
     func bindNewSession(baseURL: String, collectorEpoch: String, token: String) async throws {
@@ -339,7 +343,14 @@ final class SyncModel {
                 try? await sessions.retire(parked.sessionID)
             }
         }
+        // With an active session, a prepared one is never handshaken: it is a
+        // leftover (for example one pointing at an old server address).
+        for leftover in try await sessions.retireLeftoverPrepared() {
+            SyncDiagnostics.record(stage: "cleanup", code: "retired_prepared_session",
+                                   detail: "host=\(leftover.baseURL.host ?? "-")")
+        }
         let manifest = try await sessions.snapshot()
+        guard manifest.activeSessionID == nil else { return }
         let prepared = manifest.sessions.values.filter { $0.status == .prepared }
         guard prepared.count == 1, let descriptor = prepared.first,
               let secret = try ClientConfiguration.load(sessionID: descriptor.sessionID) else { return }
@@ -398,7 +409,11 @@ final class SyncModel {
     /// and retry lets the same round finish against the new identity.
     private static func isIdentityChange(_ error: any Error) -> Bool {
         guard let failure = error as? SyncFailure else { return false }
-        return failure == .invalid("session_identity_changed") || failure == .localState("session_not_active")
+        switch failure {
+        case .invalid(let code): return UserFacingText.stableCode(code) == "session_identity_changed"
+        case .localState(let code): return code == "session_not_active"
+        case .receiptMismatch: return false
+        }
     }
     func backgroundTransfers(identifier: String) async -> BackgroundTransfers? {
         if let transfer = transferRegistry[identifier] { return transfer }
@@ -487,7 +502,8 @@ final class SyncModel {
     /// Session states as one short string, for the diagnostics card.
     static func sessionDetail(_ sessions: SyncSessionStore?) async -> String {
         guard let sessions, let manifest = try? await sessions.snapshot() else { return "session=none" }
-        let states = manifest.sessions.values.map(\.status.rawValue).sorted()
+        let states = manifest.sessions.values.filter { $0.status != .retired }
+            .map { "\($0.status.rawValue)@\($0.baseURL.host ?? "-")" }.sorted()
         return states.isEmpty ? "sessions=empty" : "sessions=\(states.joined(separator: "|"))"
     }
     /// Which identity fields the handshake left out. Field names only.

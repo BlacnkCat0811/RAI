@@ -694,14 +694,33 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 				v = nil
 			}
 			row.Days = append(row.Days, rd.DailyLoad{Day: d.Day, AU: v, Quality: d.Quality})
-			if d.Day >= fromDay {
-				ledger = append(ledger, tl.LedgerLoad{WorkoutID: id, Day: d.Day, Load: v, Quality: d.Quality})
-			}
 		}
 		if r.doseRef != nil {
 			row.ParameterID = r.doseRef.ID
 		}
 		loads = append(loads, row)
+	}
+	// Runs without a measured load get an accumulation-only imputed load: it
+	// enters the load state and session fatigue, never rd.WorkoutLoad.AU and
+	// so never a baseline, training level or the run's own result.
+	imputed := stackImputedLoads(pending, loads, ambiguous, from, loc)
+	for _, p := range pending {
+		id := p.w.id
+		for _, d := range p.r.load.Days {
+			if d.Day < fromDay {
+				continue
+			}
+			x := tl.LedgerLoad{WorkoutID: id, Day: d.Day, Load: d.Load, Quality: d.Quality}
+			if ambiguous[id] {
+				x.Load = nil
+			}
+			if m, ok := imputed[id]; ok && x.Load == nil {
+				if v, ok := m.Days[d.Day]; ok {
+					x.Imputed, x.Quality = &v, "approximate"
+				}
+			}
+			ledger = append(ledger, x)
+		}
 	}
 	day := date.Format(time.DateOnly)
 	stateInput := tl.StateInput{Calendar: date.Location(), Timezone: date.Location().String(), DatasetID: l.DatasetID,
@@ -756,7 +775,7 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	if err != nil {
 		return nil, err
 	}
-	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, prior, loads, state, recovery, func(w stackWorkout) bool {
+	optimized, effects, effectRows, ready, err := optimizedStackOutputs(ctx, tx, l, stack, date, at, captured, workouts, pending, prior, loads, imputed, state, recovery, func(w stackWorkout) bool {
 		return ownsWorkoutLoad(date, captured, w.end)
 	})
 	if err != nil {
@@ -824,6 +843,38 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 
 // workoutLoadJobDays is how far back a day release reads Workouts.
 const workoutLoadJobDays = 186
+
+// stackImputedLoads imputes a load for each evaluated, non-ambiguous run
+// without a measured one, from its own HR or from measured runs of the same
+// source (rd.WorkoutLoad.AU, never another imputed load). Only runs whose
+// whole lookback lies inside the loaded window qualify, so a run's imputed
+// value does not change as the window slides; older ones stay skipped, where
+// their weight in the chronic load is below about a tenth.
+func stackImputedLoads(pending []stackPendingLoad, loads []rd.WorkoutLoad, ambiguous map[string]bool, from time.Time, loc *time.Location) map[string]tl.Imputation {
+	byID := make(map[string]stackWorkout, len(pending))
+	for _, p := range pending {
+		byID[p.w.id] = p.w
+	}
+	history := map[string][]tl.ImputeHistory{}
+	for _, x := range loads {
+		w, ok := byID[x.ID]
+		if !ok || x.AU == nil || !x.Compatible || x.Conflict || w.feature.Timing.Active == nil {
+			continue
+		}
+		history[w.sourceEpoch] = append(history[w.sourceEpoch], tl.ImputeHistory{End: x.End, AU: *x.AU, ActiveSeconds: *w.feature.Timing.Active})
+	}
+	earliest := from.AddDate(0, 0, tl.ImputeHistoryDays).UnixMicro()
+	out := map[string]tl.Imputation{}
+	for _, p := range pending {
+		if p.r.failure != "" || ambiguous[p.w.id] || p.r.load.Load != nil || p.w.start < earliest {
+			continue
+		}
+		if m, ok := tl.ImputeLoad(p.r.load, p.w.start, history[p.w.sourceEpoch], loc); ok {
+			out[p.w.id] = m
+		}
+	}
+	return out
+}
 
 // ownsWorkoutLoad decides which release records a Workout's own v2 load.
 // Day jobs select Workouts by end time, so ownership uses the end too. Today's

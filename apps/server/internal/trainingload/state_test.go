@@ -25,7 +25,7 @@ func TestFiniteKernelProperty400PlusDays(t *testing.T) {
 	for trial := 0; trial < 25; trial++ {
 		xs := make([]DailyInput, 480)
 		for i := range xs {
-			xs[i] = DailyInput{rng.Float64() * 180, rng.Intn(11) == 0, rng.Intn(7) == 0}
+			xs[i] = DailyInput{Known: rng.Float64() * 180, Unknown: rng.Intn(11) == 0, Partial: rng.Intn(7) == 0}
 		}
 		for _, tau := range []float64{7, 42} {
 			k := Kernel{Tau: tau}

@@ -25,6 +25,12 @@ var paceStateBuilds atomic.Int64
 // evaluations performed during pace analysis, for single-cutoff-fit assertions.
 func PaceStateBuildCount() int64 { return paceStateBuilds.Load() }
 
+var paceSharedLoads atomic.Int64
+
+// PaceSharedLoadCount returns the process-wide count of shared history loads
+// made for several read-time replays at once, for path assertions.
+func PaceSharedLoadCount() int64 { return paceSharedLoads.Load() }
+
 // paceRelease is the model stack a pace review replays.
 type paceRelease struct {
 	stack, tz, manifest string
@@ -37,6 +43,37 @@ type paceInputs struct {
 	inputs   []stackInput
 	workouts []stackWorkout
 	resting  *rc.Input
+	// readTime marks inputs a read loaded for several replays at once; the
+	// Workout snapshots then come from the read-time cache as for one replay.
+	readTime bool
+}
+
+// readPaceInputs loads, once, what the read-time replays of several Workouts
+// need: the Workouts ending in [earliest start - 90 local days, latest end],
+// their inputs, and resting HR facts from 120 days before the earliest start.
+// Each replay filters them to its own window exactly as its own query does,
+// like the day release that publishes the same reviews from shared inputs.
+func readPaceInputs(ctx context.Context, tx pgx.Tx, dataset string, rel *paceRelease, generation int64, earliest, latest, captured time.Time) (*paceInputs, error) {
+	loc, err := time.LoadLocation(rel.tz)
+	if err != nil {
+		return nil, err
+	}
+	from := earliest.In(loc).AddDate(0, 0, -90)
+	l := Lease{DatasetID: dataset, TargetGeneration: generation}
+	workouts, err := stackWorkouts(ctx, tx, l, rel.stack, from, latest, captured, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	inputs, err := inputsForWorkouts(ctx, tx, dataset, captured, from, latest, workouts)
+	if err != nil {
+		return nil, err
+	}
+	resting, err := stackRestingHRFacts(ctx, tx, dataset, earliest.In(loc).AddDate(0, 0, -120), latest, captured)
+	if err != nil {
+		return nil, err
+	}
+	paceSharedLoads.Add(1)
+	return &paceInputs{inputs: inputs, workouts: workouts, resting: resting, readTime: true}, nil
 }
 
 // loadPaceAnalysis is the live (read-time) review against the active stack.
@@ -130,7 +167,7 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	}
 	var raw *wf.RawWorkoutSnapshot
 	var err error
-	if pre == nil {
+	if pre == nil || pre.readTime {
 		// Read-time review: share the snapshot across reopenings.
 		raw, err = cachedStackRaw(ctx, tx, dataset, "", id, generation)
 	} else {

@@ -43,8 +43,8 @@ type V2Input struct {
 }
 
 // ConfigHashV2 identifies the bounded product policy: quality tiers, HRR
-// clamped to [0,1] instead of zero tolerance, and imputation of a bounded
-// unknown-day weight in the load state.
+// clamped to [0,1] instead of zero tolerance, and the accumulation-only
+// imputation of unknown-load runs in the load state.
 func ConfigHashV2() string {
 	return Hash(struct {
 		Load, State, Exposure                                   string
@@ -54,7 +54,7 @@ func ConfigHashV2() string {
 		AcuteUnknownMass, ChronicUnknownMass                    float64
 		Horizon                                                 int
 		ReferencePolicy, Overlap, BoundPolicy, ImputationPolicy string
-	}{AlgorithmV2 + "/" + VersionV2, StateAlgorithmV2 + "/" + VersionV2, wf.ExposureSchema, CompleteCoverage, CompleteMaxGap, EstimatedCoverage, EstimatedMaxGap, .35, 1, AcuteUnknownMassMax, ChronicUnknownMassMax, Horizon, "hr_reference/2;latest-effective;hrmax-no-expiry-review365d;rhr90d;baseline28d;rhr-pre-start-incl-run-day;revised-known-at;first-hrmax-backfill-estimated/v2.4", "positive-intersection-knownness/v1", "hrr-clamp-0-1;tiers;no-pace-approximation/v4", "ring-mean-known-training-day/v1"})
+	}{AlgorithmV2 + "/" + VersionV2, StateAlgorithmV2 + "/" + VersionV2, wf.ExposureSchema, CompleteCoverage, CompleteMaxGap, EstimatedCoverage, EstimatedMaxGap, .35, 1, AcuteUnknownMassMax, ChronicUnknownMassMax, Horizon, "hr_reference/2;latest-effective;hrmax-no-expiry-review365d;rhr90d;baseline28d;rhr-pre-start-incl-run-day;revised-known-at;first-hrmax-backfill-estimated/v2.4", "positive-intersection-knownness/v1", "hrr-clamp-0-1;tiers;no-pace-approximation/v4", "impute-unknown-load-accumulation-only/v2;" + ImputationPolicy})
 }
 
 func ScopeV2(workout string) string { return ScopeV2For(workout, wf.StackID()) }

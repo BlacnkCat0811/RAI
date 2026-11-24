@@ -2,6 +2,7 @@ package readiness
 
 import (
 	"math"
+	"slices"
 	"testing"
 )
 
@@ -48,6 +49,7 @@ func TestV4EstimatedScoreIsNotCappedByAnyEstimateReason(t *testing.T) {
 			case "session":
 				in.SessionMode = "estimated"
 			case "unknown":
+				in.Snapshot.Config.Policy = PolicyV4Decay
 				in.SessionUnknown = .01
 			case "baseline":
 				in.Chronic = nil
@@ -143,6 +145,7 @@ func TestV4ProjectionReopensAfterAWideRange(t *testing.T) {
 
 func TestV4ReadTimeUnknownBurdenCrossesGate(t *testing.T) {
 	in := v4Fixture()
+	in.Snapshot.Config.Policy = PolicyV4Decay
 	in.SessionUnknown = .151
 	in.SessionUnknownDecayHours = 36
 	in.SessionValidBefore = in.Snapshot.AsOf + 2*Hour
@@ -162,5 +165,45 @@ func TestV4ReadTimeUnknownBurdenCrossesGate(t *testing.T) {
 	expired, err := FreshenV4(published, in.SessionValidBefore)
 	if err != nil || expired.Status != "expired" || expired.Score != nil {
 		t.Fatalf("projection crossed the session boundary: %v %v", expired.Status, err)
+	}
+}
+
+func TestV4SkipsUnknownLoadBurden(t *testing.T) {
+	in := v4Fixture()
+	in.SessionUnknown = 1.0
+	in.SessionUnknownDecayHours = 36
+	in.SessionValidBefore = in.Snapshot.AsOf + 2*Hour
+	r, err := CalculateV4(in)
+	if err != nil || r.Score == nil || r.Status != "available" || r.Mode != "complete" ||
+		r.UnknownBurden != nil || slices.Contains(r.Reasons, "recent_load_unknown") {
+		t.Fatalf("current policy did not skip unknown load burden: err=%v res=%+v", err, r)
+	}
+	expired, err := FreshenV4(r, in.SessionValidBefore)
+	if err != nil || expired.Status != "expired" || expired.Score != nil {
+		t.Fatalf("projection crossed session boundary: %v %v", expired.Status, err)
+	}
+}
+
+// Imputed loads count in full; only a material imputed share of the acute
+// load makes the score an estimate.
+func TestV4ImputedAcuteShareDowngradesOnlyWhenMaterial(t *testing.T) {
+	in := v4Fixture()
+	in.ImputedAcuteShare = ImputedAcuteShareMax
+	r, err := CalculateV4(in)
+	if err != nil || r.Mode != "complete" || slices.Contains(r.Reasons, "recent_load_imputed") {
+		t.Fatalf("small imputed share downgraded: err=%v res=%+v", err, r)
+	}
+	in.ImputedAcuteShare = .4
+	r, err = CalculateV4(in)
+	if err != nil || r.Score == nil || r.Mode != "estimated" || r.Confidence > .4 || !slices.Contains(r.Reasons, "recent_load_imputed") {
+		t.Fatalf("material imputed share: err=%v res=%+v", err, r)
+	}
+	in.Snapshot.Config.Policy = PolicyV4Decay
+	if r, err := CalculateV4(in); err != nil || slices.Contains(r.Reasons, "recent_load_imputed") {
+		t.Fatalf("retained policy reads the imputed share: err=%v res=%+v", err, r)
+	}
+	in.ImputedAcuteShare = 1.5
+	if _, err := CalculateV4(in); err == nil {
+		t.Fatal("share above one accepted")
 	}
 }

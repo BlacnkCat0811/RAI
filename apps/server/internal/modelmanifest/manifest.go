@@ -161,8 +161,9 @@ func Current() Manifest {
 	m.AbilityEstimate = nil
 	m.Features.ConfigHash = derived("features:normalized-workout/v1;structure-ten-second-native5s-grade03/v1;"+wf.RunFitnessPolicy()+";"+wf.EffortPolicy, wf.DefaultPolicy().Hash())
 	m.Load.ConfigHash = derived("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order/v4.4", tl.ConfigHashV2())
-	m.LoadState.ConfigHash = derived("load-state:tau7;tau42;horizon180;finite-tail-certified;unknown-mass.15/.10;ring-mean-imputation/v2.1", tl.ConfigHashV2())
+	m.LoadState.ConfigHash = derived("load-state:tau7;tau42;horizon180;finite-tail-certified;imputed-load-accumulation-only/v2.2", tl.ConfigHashV2())
 	m.SessionRecovery.ConfigHash = sr.ConfigHash()
+	m.SessionRecovery.SourcePolicy = "recorded-running;pre-workout-baseline;imputed-load-accumulation-only/v2"
 	m.RunningAbility = Component{Name: "running_fitness", ModelID: "rai.running_fitness", Version: "v1", Schema: "rai.running_fitness/1", InputSchema: "rai.running_fitness.input/1", JobKind: StackJobKind, ArtifactKey: "running_fitness",
 		ConfigHash: rf.ConfigHash(), SourcePolicy: "recorded-running;stable-source-identity;hr-reference-at-event;latest-effort-decision/v2;fit-evidence/v1", AnnotationMode: AnnotationPolicy, ConsumerSchema: "rai.running_fitness/1"}
 	m.LoadFocus.ConfigHash = tl.FocusConfigHash()
@@ -177,12 +178,12 @@ func Current() Manifest {
 	// The artifact form (fact references as count + hash) changes the
 	// published bytes, so it is part of the release identity.
 	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;" + rc.FactRefsDigestV4 + "/v4.1"
-	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;decayed-unknown/v4.2"
+	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;imputed-load-accumulation-only/v4.3"
 	m.Readiness.ConfigHash = rd.DefaultV4Config("").Hash()
 	// Per-run training effect: stored with each Workout's load result and
 	// read only by the Workout detail; the athlete product is unchanged.
 	m.TrainingEffect = &Component{Name: "training_effect", ModelID: te.Algorithm, Version: te.Version, Schema: te.Schema, ConfigHash: te.ConfigHash(),
-		SourcePolicy: "recorded-running;hr-reference-at-event;pre-workout-running-fitness-previous-day-evidence-cutoff;pre-workout-training-level;workout-detail-only/v2", ConsumerSchema: te.Schema}
+		SourcePolicy: "recorded-running;hr-reference-at-event;pre-workout-running-fitness-previous-day-evidence-cutoff;pre-workout-known-load-training-level;workout-detail-only/v3", ConsumerSchema: te.Schema}
 	// Lactate threshold v1: published with the day release in its own
 	// family; the pace is the running-fitness vT, never a second curve.
 	m.LactateThreshold = &Component{Name: "lactate_threshold", ModelID: lt.Algorithm, Version: lt.Version, Schema: lt.Schema, JobKind: StackJobKind, ArtifactKey: lt.ArtifactKey,

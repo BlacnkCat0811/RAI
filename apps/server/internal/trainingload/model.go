@@ -118,6 +118,9 @@ type LedgerLoad struct {
 	Day       string   `json:"day"`
 	Load      *float64 `json:"load"`
 	Quality   string   `json:"quality"`
+	// Imputed is the bounded (v2) state's load for an entry without a
+	// measured Load; it never feeds load baselines. Frozen v1 ignores it.
+	Imputed *float64 `json:"imputed,omitempty"`
 }
 type StateInput struct {
 	Calendar         *time.Location `json:"-"`
@@ -134,8 +137,9 @@ type KernelValue struct {
 	Value             *float64 `json:"value"`
 	KnownContribution float64  `json:"knownContribution"`
 	UnknownWeightMass float64  `json:"unknownWeightMass"`
-	// Bounded (v2) state only: unknown days valued at the ring's mean known
-	// training day. Omitted when nothing was imputed, so v1 stays byte-identical.
+	// Bounded (v2) state only: the contribution of imputed loads (runs without
+	// a usable HR measurement). Omitted when nothing was imputed, so v1 stays
+	// byte-identical.
 	ImputedContribution float64 `json:"imputedContribution,omitempty"`
 }
 type DailyState struct {
@@ -152,8 +156,11 @@ type DailyState struct {
 	Trend7              *float64    `json:"trend7"`
 	HistoryDaysObserved int         `json:"historyDaysObserved"`
 	InitialState        string      `json:"initialState"`
-	// Bounded (v2) state only: acute or chronic includes imputed unknown days.
-	Imputed bool `json:"imputed,omitempty"`
+	// Bounded (v2) state only: acute or chronic includes imputed loads;
+	// ImputedLoad and ImputedWorkouts describe this day's own imputed runs.
+	Imputed         bool     `json:"imputed,omitempty"`
+	ImputedLoad     *float64 `json:"imputedLoad,omitempty"`
+	ImputedWorkouts int      `json:"imputedWorkouts,omitempty"`
 }
 type StateResult struct {
 	Schema     string       `json:"schemaVersion"`

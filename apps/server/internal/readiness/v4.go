@@ -10,20 +10,30 @@ const (
 	SchemaV4       = "rai.readiness.training/4"
 	PolicyV4Capped = "min-phys-session-weekly;continuous82;unknown.15-days;range<=10;estimated<=75;session-fatigue/v4"
 	PolicyV4Legacy = "min-phys-session-weekly;continuous82;unknown.15-days;range<=10;estimated-no-score-cap;session-fatigue/v4.1"
-	PolicyV4       = "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range<=10;estimated-no-score-cap;session-fatigue/v4.2"
+	PolicyV4Decay  = "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range<=10;estimated-no-score-cap;session-fatigue/v4.2"
+	PolicyV4       = "min-phys-session-weekly;continuous82;impute-unknown-load;imputed-acute>.15-estimated;range<=10;estimated-no-score-cap;session-fatigue/v4.3"
 )
+
+// ImputedAcuteShareMax is the largest part of the acute load that imputed
+// (not HR-measured) runs may carry before readiness is reported as estimated.
+const ImputedAcuteShareMax = .15
 
 func DefaultV4Config(tz string) Config { c := DefaultV3Config(tz); c.Policy = PolicyV4; return c }
 
 // Retained publications keep their original score policy during projection.
 func supportedV4Config(c Config) bool {
-	legacy := DefaultV4Config(c.Timezone)
-	legacy.Policy = PolicyV4Capped
-	if c == legacy {
+	base := DefaultV4Config(c.Timezone)
+	if c == base {
 		return true
 	}
-	legacy.Policy = PolicyV4Legacy
-	return c == DefaultV4Config(c.Timezone) || c == legacy
+	for _, policy := range []string{PolicyV4Decay, PolicyV4Legacy, PolicyV4Capped} {
+		legacy := base
+		legacy.Policy = policy
+		if c == legacy {
+			return true
+		}
+	}
+	return false
 }
 
 type ScoreRange struct {
@@ -57,6 +67,9 @@ type V4Input struct {
 	Fatigue                  []FatigueTerm     `json:"fatigue"`
 	Acute                    *float64          `json:"acute"`
 	Chronic                  *float64          `json:"chronic"`
+	// ImputedAcuteShare is the part of Acute that comes from imputed loads
+	// of runs without a usable HR measurement (current policy only).
+	ImputedAcuteShare float64 `json:"imputedAcuteShare,omitempty"`
 }
 type UnknownBurden struct {
 	AtAsOf   float64 `json:"atAsOf"`
@@ -150,7 +163,7 @@ func CalculateV4(in V4Input) (V4Result, error) {
 	sort.Slice(in.Fatigue, func(i, j int) bool { return Hash(in.Fatigue[i]) < Hash(in.Fatigue[j]) })
 	p := in.Physiology
 	if !finite(p.Confidence) || p.Confidence < 0 || p.Confidence > 1 || p.Score != nil && (!finite(*p.Score) || *p.Score < 0 || *p.Score > 100) || !finite(in.SessionUnknown) || in.SessionUnknown < 0 ||
-		!finite(in.SessionUnknownDecayHours) || in.SessionUnknownDecayHours < 0 {
+		!finite(in.SessionUnknownDecayHours) || in.SessionUnknownDecayHours < 0 || !finite(in.ImputedAcuteShare) || in.ImputedAcuteShare < 0 || in.ImputedAcuteShare > 1+1e-9 {
 		return V4Result{}, ErrInvalid
 	}
 	r := V4Result{Result: Result{Schema: SchemaV4, ModelVersion: ModelV4, Config: s.Config, ConfigHash: s.Config.Hash(), Dataset: s.Dataset, Generation: s.Generation, Date: s.Days[len(s.Days)-1].Date, AsOf: s.AsOf, EvaluationAt: s.AsOf, CapturedAt: s.CapturedAt, ValidBefore: s.Days[len(s.Days)-1].End, Status: "insufficient_data", Quality: "insufficient", InputHash: Hash(in), ConfidenceMeaning: "evidence_support_not_probability", Reasons: []string{}, Scope: "recorded_running_training_readiness", Baseline: LoadBaselineV3(s)}, Mode: "workout_only", EvidenceAt: p.EvidenceAt, Fatigue: append([]FatigueTerm{}, in.Fatigue...)}
@@ -194,23 +207,38 @@ func CalculateV4(in V4Input) (V4Result, error) {
 		r.Reasons = append(r.Reasons, "session_recovery_missing")
 		return r, nil
 	}
-	if s.Config.Policy == PolicyV4 {
+	switch s.Config.Policy {
+	case PolicyV4:
+		if in.SessionValidBefore > s.AsOf {
+			r.ValidBefore = min(r.ValidBefore, in.SessionValidBefore)
+		}
+	case PolicyV4Decay:
 		r.UnknownBurden = &UnknownBurden{AtAsOf: in.SessionUnknown, TauHours: in.SessionUnknownDecayHours}
 		if in.SessionValidBefore > s.AsOf {
 			r.ValidBefore = min(r.ValidBefore, in.SessionValidBefore)
 		}
-	} else if in.SessionUnknown > UnknownBurdenMaxV3 {
-		r.Reasons = append(r.Reasons, "recent_load_unknown")
-		return r, nil
+	default:
+		if in.SessionUnknown > UnknownBurdenMaxV3 {
+			r.Reasons = append(r.Reasons, "recent_load_unknown")
+			return r, nil
+		}
 	}
 	r.Status = "available"
 	r.Mode = "complete"
 	r.Quality = "complete"
 	r.Confidence = math.Min(.6, p.Confidence)
-	if p.Mode != "complete" || in.SessionMode != "complete" || in.SessionUnknown > 0 {
+	if p.Mode != "complete" || in.SessionMode != "complete" || (s.Config.Policy != PolicyV4 && in.SessionUnknown > 0) {
 		r.Mode = "estimated"
 		r.Quality = "estimated"
 		r.Confidence = math.Min(r.Confidence, .4)
+	}
+	// Imputed loads count in full, but once they carry a material part of the
+	// acute load the score is only an estimate.
+	if s.Config.Policy == PolicyV4 && in.ImputedAcuteShare > ImputedAcuteShareMax {
+		r.Mode = "estimated"
+		r.Quality = "estimated"
+		r.Confidence = math.Min(r.Confidence, .4)
+		r.Reasons = append(r.Reasons, "recent_load_imputed")
 	}
 	if in.Acute != nil && in.Chronic != nil && *in.Chronic > 1e-6 {
 		r.WeeklyCap = ptr(math.Max(40, math.Min(100, 100-25*math.Max(0, (*in.Acute / *in.Chronic - 1.1)/.8))))

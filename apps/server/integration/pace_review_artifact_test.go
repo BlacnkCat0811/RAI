@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/product"
+	"rai/server/internal/storage/postgres"
 	"rai/server/internal/workoutdetail"
 )
 
@@ -119,4 +121,57 @@ func TestPaceReviewPrecomputedByDayReleaseMatchesReplay(t *testing.T) {
 		t.Fatalf("precomputed review differs from the live replay:\n%s\n%s", a, c)
 	}
 	assertZones(readStatistics(), replayed.PaceAnalysis)
+}
+
+// Statistics replays every run of its window that has no published review
+// from one shared history load. Each run's zones must equal its own live
+// replay (which loads its own 90-day window), and some must be available so
+// the comparison is not vacuous.
+func TestRunningStatisticsSharedReplayMatchesPerRunReplay(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	payload := stackPacePayload(t)
+	var runs []stackDayRun
+	payloads := map[string]func(*fixture, string, time.Time) []byte{}
+	for i, day := range []int{-13, -10, -7, -4, -2, -1} {
+		id := fmt.Sprintf("f62f735b-fb16-43f9-b415-7a7041bca1%02d", i)
+		runs = append(runs, stackDayRun{id: id, day: day, version: "11.0", hr: steadyHR})
+		payloads[id] = payload
+	}
+	today, _ := runStackDay(t, f, runs, stackDayOptions{payloads: payloads})
+	hash, _ := modelmanifest.CurrentHash()
+	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
+	// Only today is released: every past run is replayed by the read, from
+	// one shared history load.
+	loads := postgres.PaceSharedLoadCount()
+	items, err := f.s.RunningStatisticsWorkouts(ctx, f.p, today.AddDate(0, 0, -14), today)
+	if err != nil || len(items) != len(runs) {
+		t.Fatalf("statistics: %d items, err=%v", len(items), err)
+	}
+	if n := postgres.PaceSharedLoadCount() - loads; n != 1 {
+		t.Fatalf("statistics made %d shared history loads, want 1", n)
+	}
+	available := 0
+	for _, item := range items {
+		live, err := f.s.WorkoutPaceAnalysis(ctx, f.p, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []workoutdetail.ZoneExposure
+		if z := live.PaceAnalysis.FiveZoneReview; z != nil && z.Summary != nil && z.Summary.PaceZoneStatus == "available" {
+			want = z.Summary.PaceExposure
+			available++
+		}
+		if len(item.PaceZones) != len(want) {
+			t.Fatalf("%s: statistics has %d zones, live replay %d", item.ID, len(item.PaceZones), len(want))
+		}
+		for i, zone := range item.PaceZones {
+			if zone.Zone != want[i].Zone || zone.DistanceMeters != want[i].DistanceMeters {
+				t.Fatalf("%s: zone %d differs from the live replay: %+v vs %+v", item.ID, i, zone, want[i])
+			}
+		}
+	}
+	if available < 2 {
+		t.Fatalf("only %d runs have available five-zone reviews; the comparison is vacuous", available)
+	}
 }

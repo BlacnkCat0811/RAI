@@ -9,6 +9,10 @@ type DailyInput struct {
 	Known   float64 `json:"known"`
 	Unknown bool    `json:"unknown"`
 	Partial bool    `json:"partial"`
+	// Imputed is the day's load from runs without a usable HR measurement
+	// (bounded v2 state only); it is kept apart from Known so the state can
+	// report how much of a value is imputed.
+	Imputed float64 `json:"imputed,omitempty"`
 }
 
 // Kernel is an O(1) finite daily advance with an explicit 180-day ring.
@@ -26,6 +30,10 @@ type Kernel struct {
 	UnknownDays    int                 `json:"unknownDays"`
 	PartialDays    int                 `json:"partialDays"`
 	NonzeroDays    int                 `json:"nonzeroDays"`
+	// Imputed is the kernel contribution of imputed loads; ImputedDays counts
+	// ring days that carry one so floating point dust resets exactly.
+	Imputed     float64 `json:"imputed,omitempty"`
+	ImputedDays int     `json:"imputedDays,omitempty"`
 }
 
 func (k *Kernel) Advance(x DailyInput) KernelValue {
@@ -63,12 +71,22 @@ func (k *Kernel) Advance(x DailyInput) KernelValue {
 	if k.NonzeroDays == 0 {
 		k.Known = 0
 	}
-	v := KernelValue{KnownContribution: k.Known, UnknownWeightMass: k.UnknownMass}
+	k.Imputed = a*k.Imputed + w*x.Imputed - tail*old.Imputed
+	if old.Imputed != 0 {
+		k.ImputedDays--
+	}
+	if x.Imputed != 0 {
+		k.ImputedDays++
+	}
+	if k.ImputedDays == 0 {
+		k.Imputed = 0
+	}
+	v := KernelValue{KnownContribution: k.Known, UnknownWeightMass: k.UnknownMass, ImputedContribution: k.Imputed}
 	if k.UnknownDays == 0 {
-		v.Value = ptr(k.Known)
+		v.Value = ptr(k.Known + k.Imputed)
 	} else if k.UnknownMass <= k.MaxUnknownMass {
 		if mean, ok := k.knownTrainingDayMean(); ok {
-			v.ImputedContribution = k.UnknownMass * mean
+			v.ImputedContribution += k.UnknownMass * mean
 			v.Value = ptr(k.Known + v.ImputedContribution)
 		}
 	}
@@ -92,8 +110,8 @@ func (k *Kernel) knownTrainingDayMean() (float64, bool) {
 	return sum / float64(n), true
 }
 
-// Unknown-day weight the bounded (v2) state may impute. One unknown training
-// day in the last week stays below the acute limit; several do not.
+// Unknown-day weight limit kept for checkpoint compatibility; the v2 state
+// takes imputed loads from the ledger instead of valuing unknown days here.
 const (
 	AcuteUnknownMassMax   = .15
 	ChronicUnknownMassMax = .10
@@ -111,9 +129,13 @@ func calculateLoadState(in StateInput, bounded bool) (StateResult, error) {
 }
 
 type dayAggregate struct {
-	known      float64
-	unknown, n int
-	partial    bool
+	known, imputed float64
+	unknown, n     int
+	// Bounded (v2) state only: imputedN counts runs valued by an imputed
+	// load, skipped those with neither a measured nor an imputed load. Both
+	// leave the day without a recorded (measured) load.
+	imputedN, skipped int
+	partial           bool
 }
 
 // stateRun is the carried state of a load-state computation: both kernels and
@@ -136,16 +158,22 @@ func newStateRun(bounded bool) stateRun {
 
 func (r *stateRun) advance(d, history time.Time, v dayAggregate) DailyState {
 	date := d.Format("2006-01-02")
-	input := DailyInput{v.known, v.unknown > 0, v.partial}
+	input := DailyInput{Known: v.known, Unknown: v.unknown > 0, Partial: v.partial, Imputed: v.imputed}
 	av, cv := r.Acute.Advance(input), r.Chronic.Advance(input)
-	ds := DailyState{Day: date, KnownRecordedLoad: v.known, UnknownWorkouts: v.unknown, RecordedWorkouts: v.n, Acute: av, Chronic: cv, Quality: "complete", InitialState: "zero_before_recorded_history"}
+	ds := DailyState{Day: date, KnownRecordedLoad: v.known, UnknownWorkouts: v.unknown + v.skipped, RecordedWorkouts: v.n, Acute: av, Chronic: cv, Quality: "complete", InitialState: "zero_before_recorded_history",
+		ImputedWorkouts: v.imputedN}
+	if v.imputedN > 0 {
+		ds.ImputedLoad = ptr(v.imputed)
+	}
 	if !d.Before(history) {
 		// Counting calendar dates also handles 23/25-hour days exactly.
 		a := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
 		b := time.Date(history.Year(), history.Month(), history.Day(), 0, 0, 0, 0, time.UTC)
 		ds.HistoryDaysObserved = int(a.Sub(b).Hours()/24) + 1
 	}
-	if v.unknown == 0 {
+	// The recorded load is measured load only: a day with any run whose load
+	// was imputed or unknown has none (null), never a zero-load rest day.
+	if v.unknown == 0 && v.skipped == 0 && v.imputedN == 0 {
 		ds.RecordedLoad = ptr(v.known)
 	}
 	if av.Value == nil || cv.Value == nil {
@@ -179,7 +207,7 @@ type parsedState struct {
 	loads                  map[string]dayAggregate
 }
 
-func parseState(in StateInput) (parsedState, error) {
+func parseState(in StateInput, skipUnknown bool) (parsedState, error) {
 	var p parsedState
 	loc, err := resolvedCalendar(in.Timezone, in.Calendar)
 	if err != nil {
@@ -209,6 +237,24 @@ func parseState(in StateInput) (parsedState, error) {
 		}
 		seen[key] = true
 		v := p.loads[x.Day]
+		if x.Load == nil && skipUnknown {
+			v.n++
+			if x.Imputed == nil {
+				v.skipped++
+			} else {
+				if !finite(*x.Imputed) || *x.Imputed < 0 {
+					return p, invalid()
+				}
+				v.imputedN++
+				v.imputed += *x.Imputed
+				v.partial = true
+			}
+			p.loads[x.Day] = v
+			continue
+		}
+		if x.Imputed != nil && x.Load != nil {
+			return p, invalid()
+		}
 		v.n++
 		if x.Load == nil {
 			v.unknown++
@@ -230,7 +276,7 @@ func parseState(in StateInput) (parsedState, error) {
 // after seedDay, otherwise from 186 days before From.
 func runLoadState(in StateInput, bounded bool, seed *StateCheckpoint) (StateResult, stateRun, error) {
 	out := StateResult{Schema: StateSchema, DatasetID: in.DatasetID, Generation: in.Generation, Model: StateAlgorithm, Version: Version, ConfigHash: ConfigHash(), Scope: ScopeName, Unit: Unit + "/day", TrendUnit: Unit + "/day²", Days: []DailyState{}}
-	p, err := parseState(in)
+	p, err := parseState(in, bounded)
 	if err != nil {
 		return out, stateRun{}, err
 	}

@@ -108,7 +108,7 @@ func MapReasons(status string, reasons []string) []ProductReasonCode {
 			out = append(out, "source_selection_required")
 		case "stale", "expired", "sample_expired", "evidence_expired", "input_stale", "recovery_stale":
 			out = append(out, "data_stale")
-		case "missing_heart_rate", "hr_missing", "missing_hr", "hr_coverage_low":
+		case "missing_heart_rate", "hr_missing", "missing_hr", "hr_coverage_low", "load_imputed", "recent_load_imputed":
 			out = append(out, "missing_heart_rate")
 		case "night_data_missing", "night_sparse", "recent_trend_used", "recent_observation_mean_used", "health_default_baseline_used", "typed_resting_hr_used", "health_baseline_bootstrap", "regularity_collecting", "estimate_expired", "recovery_missing", "recovery_partial", "hrv_missing", "rhr_missing", "sleep_missing", "autonomic_only_full_score_unavailable":
 			out = append(out, "recovery_data_incomplete")

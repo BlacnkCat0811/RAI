@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"rai/server/internal/analysis"
 	am "rai/server/internal/athletemodel"
 	"rai/server/internal/product"
 	"rai/server/internal/syncing"
@@ -57,7 +58,59 @@ func (s *Store) RunningStatisticsWorkouts(ctx context.Context, p syncing.Princip
 		return nil, err
 	}
 	fiveZone := err == nil && act.release.SupportsFiveZonePace()
-	for _, t := range targets {
+	// Published reviews first. Every run without one is replayed; a month
+	// holds about twenty, whose 90-day histories overlap almost entirely, so
+	// the history is loaded once for all of them instead of once per run.
+	reviews := make([]*workoutdetail.PaceAnalysis, len(targets))
+	var replay []int
+	if fiveZone {
+		for i, t := range targets {
+			review, published, err := publishedPaceReviewForRelease(ctx, tx, p.DatasetID, t.workout.ID, t.start, t.end, act)
+			if err != nil {
+				return nil, err
+			}
+			if published {
+				reviews[i] = review
+			} else {
+				replay = append(replay, i)
+			}
+		}
+	}
+	if len(replay) > 0 {
+		rel := &paceRelease{stack: act.stack, tz: act.tz, manifest: act.manifest, fiveZone: true}
+		generations := make([]int64, len(replay))
+		var newest int64
+		for k, i := range replay {
+			if err := tx.QueryRow(ctx, `SELECT generation FROM dirty_scopes WHERE dataset_id=$1 AND scope_key='workout:HKWorkoutTypeIdentifier:'||$2`, p.DatasetID, targets[i].workout.ID).Scan(&generations[k]); err != nil {
+				return nil, err
+			}
+			newest = max(newest, generations[k])
+		}
+		captured := time.Now().UTC()
+		var shared *paceInputs
+		if len(replay) > 1 {
+			// Targets are ordered by start; the shared window ends at the
+			// latest end. A window too large for one load replays per run.
+			latest := targets[replay[0]].end
+			for _, i := range replay {
+				latest = maxTime(latest, targets[i].end)
+			}
+			shared, err = readPaceInputs(ctx, tx, p.DatasetID, rel, newest, targets[replay[0]].start, latest, captured)
+			var f *analysis.Failure
+			if err != nil && !errors.As(err, &f) {
+				return nil, err
+			}
+		}
+		for k, i := range replay {
+			t := targets[i]
+			review, err := computePaceAnalysis(ctx, tx, p.DatasetID, t.workout.ID, t.start, t.end, generations[k], captured, rel, nil, shared)
+			if err != nil {
+				return nil, err
+			}
+			reviews[i] = review
+		}
+	}
+	for i, t := range targets {
 		w := t.workout
 		w.StartUs = t.start.UnixMicro()
 		w.PaceZones = []product.RunningPaceZone{}
@@ -73,24 +126,11 @@ func (s *Store) RunningStatisticsWorkouts(ctx context.Context, p syncing.Princip
 				return nil, err
 			}
 		}
-		if fiveZone {
-			review, published, err := publishedPaceReviewForRelease(ctx, tx, p.DatasetID, w.ID, t.start, t.end, act)
-			if err != nil {
-				return nil, err
-			}
-			if !published {
-				d := &workoutDetailData{ID: w.ID, Start: t.start, End: t.end}
-				if err := loadPaceAnalysis(ctx, tx, p, w.ID, d); err != nil {
-					return nil, err
-				}
-				review = d.PaceAnalysis
-			}
-			if review != nil && review.FiveZoneReview != nil {
-				z := review.FiveZoneReview.Summary
-				if z != nil && z.PaceZonePolicyVersion == workoutdetail.PaceZonePolicyV4 && z.PaceZoneStatus == "available" {
-					for _, exposure := range z.PaceExposure {
-						w.PaceZones = append(w.PaceZones, product.RunningPaceZone{Zone: exposure.Zone, DistanceMeters: exposure.DistanceMeters})
-					}
+		if review := reviews[i]; review != nil && review.FiveZoneReview != nil {
+			z := review.FiveZoneReview.Summary
+			if z != nil && z.PaceZonePolicyVersion == workoutdetail.PaceZonePolicyV4 && z.PaceZoneStatus == "available" {
+				for _, exposure := range z.PaceExposure {
+					w.PaceZones = append(w.PaceZones, product.RunningPaceZone{Zone: exposure.Zone, DistanceMeters: exposure.DistanceMeters})
 				}
 			}
 		}

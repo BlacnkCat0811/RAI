@@ -43,13 +43,16 @@ func validKernel(k Kernel, tau, maxUnknown float64, pos int) bool {
 	if k.Tau != tau || k.MaxUnknownMass != maxUnknown || k.Position != pos {
 		return false
 	}
-	if !finite(k.Known) || k.Known < 0 || !finite(k.UnknownMass) || k.UnknownMass < 0 {
+	if !finite(k.Known) || k.Known < 0 || !finite(k.UnknownMass) || k.UnknownMass < 0 || !finite(k.Imputed) || k.Imputed < 0 {
 		return false
 	}
-	var unknownDays, partialDays, nonzeroDays int
+	var unknownDays, partialDays, nonzeroDays, imputedDays int
 	for _, d := range k.Ring {
-		if !finite(d.Known) || d.Known < 0 {
+		if !finite(d.Known) || d.Known < 0 || !finite(d.Imputed) || d.Imputed < 0 {
 			return false
+		}
+		if d.Imputed != 0 {
+			imputedDays++
 		}
 		if d.Unknown {
 			unknownDays++
@@ -61,7 +64,7 @@ func validKernel(k Kernel, tau, maxUnknown float64, pos int) bool {
 			nonzeroDays++
 		}
 	}
-	return unknownDays == k.UnknownDays && partialDays == k.PartialDays && nonzeroDays == k.NonzeroDays
+	return unknownDays == k.UnknownDays && partialDays == k.PartialDays && nonzeroDays == k.NonzeroDays && imputedDays == k.ImputedDays
 }
 
 // ledgerHash covers the ledger entries on or before through within the

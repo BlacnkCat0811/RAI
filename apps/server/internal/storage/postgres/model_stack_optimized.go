@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -284,9 +285,8 @@ func (r *preRunReferences) dayState(dayStart time.Time) *priorFitness {
 	return p
 }
 
-// trainingLevelInput sums completed, non-conflicting runs of the same source
-// before this run's start (28 and 90 days). Running time needs no HR, so a
-// run without a load still counts towards the level.
+// trainingLevelInput sums completed, known-load, non-conflicting runs of the
+// same source before this run's start (28 and 90 days).
 func trainingLevelInput(w stackWorkout, loads []rd.WorkoutLoad, byID map[string]stackWorkout, loc *time.Location) te.LevelInput {
 	var in te.LevelInput
 	days28, days90 := map[string]bool{}, map[string]bool{}
@@ -294,7 +294,8 @@ func trainingLevelInput(w stackWorkout, loads []rd.WorkoutLoad, byID map[string]
 	from90 := time.UnixMicro(w.start).AddDate(0, 0, -90).UnixMicro()
 	for _, old := range loads {
 		ow, ok := byID[old.ID]
-		if !ok || old.End >= w.start || old.End < from90 || ow.sourceEpoch != w.sourceEpoch || old.Conflict || ow.feature.Timing.Active == nil {
+		if !ok || old.End >= w.start || old.End < from90 || ow.sourceEpoch != w.sourceEpoch ||
+			old.AU == nil || !old.Compatible || old.Conflict || ow.feature.Timing.Active == nil {
 			continue
 		}
 		sec := *ow.feature.Timing.Active
@@ -326,7 +327,7 @@ func floatMedian(xs []float64) *float64 {
 // Training effects are only needed on Workouts whose load this release records
 // (needEffects, see ownsWorkoutLoad); a cached effect with the same input key is reused and
 // only the remaining Workouts load their effort points.
-func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, workouts []stackWorkout, pending []stackPendingLoad, prior *preRunReferences, loads []rd.WorkoutLoad, state tl.StateResult, recovery rc.V3Result, needEffects func(stackWorkout) bool) ([]stackArtifact, map[string]te.Result, []workoutCacheRow, rd.V4Result, error) {
+func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string, date, at, captured time.Time, workouts []stackWorkout, pending []stackPendingLoad, prior *preRunReferences, loads []rd.WorkoutLoad, imputed map[string]tl.Imputation, state tl.StateResult, recovery rc.V3Result, needEffects func(stackWorkout) bool) ([]stackArtifact, map[string]te.Result, []workoutCacheRow, rd.V4Result, error) {
 	var artifacts []stackArtifact
 	loc := date.Location()
 	type effectJob struct {
@@ -379,18 +380,16 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 			daily := map[string]float64{}
 			var minutes []float64
 			from := time.UnixMicro(w.start).AddDate(0, 0, -days).UnixMicro()
-			unknownDays := map[string]bool{}
 			earliest, latest := "", ""
 			for _, old := range loads {
 				ow := byID[old.ID]
 				if old.End >= w.start || old.End < from || ow.sourceEpoch != w.sourceEpoch {
 					continue
 				}
-				d := time.UnixMicro(old.End).In(loc).Format(time.DateOnly)
 				if old.AU == nil || !old.Compatible || old.Conflict {
-					unknownDays[d] = true
 					continue
 				}
+				d := time.UnixMicro(old.End).In(loc).Format(time.DateOnly)
 				daily[d] += *old.AU
 				if earliest == "" || d < earliest {
 					earliest = d
@@ -403,8 +402,8 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 				}
 			}
 			var values []float64
-			for d, v := range daily {
-				if v > 0 && !unknownDays[d] {
+			for _, v := range daily {
+				if v > 0 {
 					values = append(values, v)
 				}
 			}
@@ -431,6 +430,10 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 			s.HighShare = f.Buckets.High / *s.AU
 			s.AnaerobicShare = f.Buckets.Anaerobic / *s.AU
 			s.UnclassifiedShare = f.Buckets.Unclassified / *s.AU
+		} else if m, ok := imputed[w.id]; ok && s.AU == nil {
+			// Accumulation only: the imputed load sets the pulse size; its
+			// intensity structure is unknown and stays at zero.
+			s.AU, s.Imputed = &m.Load, true
 		}
 		sessions = append(sessions, s)
 	}
@@ -469,6 +472,9 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 		if d.Day == date.Format(time.DateOnly) {
 			readyInput.Acute = d.Acute.Value
 			readyInput.Chronic = d.Chronic.Value
+			if v := d.Acute.Value; v != nil && *v > 0 {
+				readyInput.ImputedAcuteShare = math.Max(0, math.Min(1, d.Acute.ImputedContribution / *v))
+			}
 		}
 	}
 	for d := date.AddDate(0, 0, -readyInput.Snapshot.Config.BaselineDays); !d.After(date); d = d.AddDate(0, 0, 1) {

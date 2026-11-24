@@ -241,7 +241,7 @@ iOS 优先显示 `primaryReason`，旧服务端没有该字段时取 `productRea
 也取消估计模式 75 分封顶，继续遵守训练负荷与课次疲劳可用性要求。新 configHash/stack 区分策略修订。
 
 `productReasonCodes` 经 `MapReasons` 映射到冻结字典（恢复相关新码 → `recovery_data_incomplete`、
-`ability_source_disagreement` → `source_conflict`、`load_baseline_insufficient` → `not_enough_history` 等），iOS 用既有文案本地化。
+`ability_source_disagreement` → `source_conflict`、`load_baseline_insufficient` → `not_enough_history`、插补负荷的 `load_imputed` / `recent_load_imputed` → `missing_heart_rate` 等），iOS 用既有文案本地化。
 
 历史接口绑定 active assignment：注册表内的栈按该发布配置校验，其他版本返回 `409 model_version_unsupported`；
 `view=as_known` 返回 `409 historical_input_unavailable`，不能由当前发布指针重建过去的已知视图。

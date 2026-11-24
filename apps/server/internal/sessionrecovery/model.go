@@ -15,7 +15,8 @@ const (
 	Schema                  = "rai.session_recovery/1"
 	Algorithm               = "rai.session_recovery"
 	Key                     = "session_recovery"
-	Policy                  = "AU/B^.6;u<=4;tau18-72;short-repeat-proxy;threshold.25;binary.25h;max168h;tail180d-4096;material.02;unknown.5-2B-tau48;baseline28-fallback90/v1"
+	PolicyV1                = "AU/B^.6;u<=4;tau18-72;short-repeat-proxy;threshold.25;binary.25h;max168h;tail180d-4096;material.02;unknown.5-2B-tau48;baseline28-fallback90/v1"
+	Policy                  = "AU/B^.6;u<=4;tau18-72;short-repeat-proxy;threshold.25;binary.25h;max168h;tail180d-4096;material.02;imputed-load-no-structure-material-estimated;no-load-skipped;baseline28-fallback90/v2"
 	Hour                    = int64(3600e6)
 	MaxWorkouts             = 4096
 	MaxRecoveryHours        = 168
@@ -36,21 +37,24 @@ func Hash(v any) string {
 	return hex.EncodeToString(h[:])
 }
 
-// ConfigHash identifies Policy together with the named constants the model
-// reads, so a changed constant changes the stack even if Policy is not
-// edited. Results carry it and the manifest pins it.
-func ConfigHash() string {
+func configHashFor(policy string) string {
 	return Hash(struct {
 		Policy                                                 string
 		MaxWorkouts, MaxRecoveryHours, UnknownBurdenDecayHours int
 		HorizonHours                                           int
 		MaterialResidual                                       float64
-	}{Policy, MaxWorkouts, MaxRecoveryHours, UnknownBurdenDecayHours, HorizonHours, MaterialResidual})
+	}{policy, MaxWorkouts, MaxRecoveryHours, UnknownBurdenDecayHours, HorizonHours, MaterialResidual})
 }
 
-// policyOnlyHash is the identity results carried before ConfigHash covered
-// the constants (same formula); the rollback release still publishes it.
-func policyOnlyHash() string { h := sha256.Sum256([]byte(Policy)); return hex.EncodeToString(h[:]) }
+// ConfigHash identifies Policy together with the named constants the model
+// reads, so a changed constant changes the stack even if Policy is not
+// edited. Results carry it and the manifest pins it.
+func ConfigHash() string { return configHashFor(Policy) }
+
+// previousConfigHash and policyOnlyHash are the identities carried by retained
+// v1 publications in the rollback release so Freshen keeps reading them.
+func previousConfigHash() string { return configHashFor(PolicyV1) }
+func policyOnlyHash() string     { h := sha256.Sum256([]byte(PolicyV1)); return hex.EncodeToString(h[:]) }
 
 func finite(x float64) bool         { return !math.IsNaN(x) && !math.IsInf(x, 0) }
 func clamp(x, a, b float64) float64 { return math.Max(a, math.Min(b, x)) }
@@ -75,6 +79,11 @@ type Workout struct {
 	HighShare         float64 `json:"highShare"`
 	AnaerobicShare    float64 `json:"anaerobicShare"`
 	UnclassifiedShare float64 `json:"unclassifiedShare"`
+	// Imputed marks an AU imputed for a run without a usable HR measurement
+	// (accumulation only, never a baseline). Its intensity structure is not
+	// known, so the caller leaves the shares at zero; a run that can still
+	// move the residual reports load_imputed and downgrades the mode.
+	Imputed bool `json:"imputed,omitempty"`
 }
 type Term struct {
 	ID      string `json:"id"`
@@ -208,7 +217,7 @@ func Calculate(in Input) (Result, error) {
 		if w.AU != nil && (!finite(*w.AU) || *w.AU < 0) {
 			return Result{}, ErrInvalid
 		}
-		if w.AU != nil && *w.AU == 0 {
+		if w.AU == nil || *w.AU == 0 {
 			continue
 		}
 		age := float64(in.AsOf-w.End) / float64(Hour)
@@ -227,44 +236,32 @@ func Calculate(in Input) (Result, error) {
 			return Result{}, ErrInvalid
 		}
 		var reasons []string
-		long, longKnown := 0., false
+		long := 0.
 		if w.LongRef != nil && finite(*w.LongRef) && *w.LongRef > 0 {
-			long, longKnown = clamp(w.Minutes / *w.LongRef - 1.5, 0, 1), true
+			long = clamp(w.Minutes / *w.LongRef - 1.5, 0, 1)
 		} else {
 			reasons = append(reasons, "duration_baseline_insufficient")
 		}
 		if w.BaselineExtended {
 			reasons = append(reasons, "load_baseline_extended")
 		}
-		unknown := w.AU == nil
-		var pulse, tau Range
-		if unknown {
-			// The load is unknown but the run is not unbounded: it is valued
-			// between half and twice a typical training day, with every
-			// intensity structure from all-easy to all-unclassified. An unknown
-			// duration reference takes the full long-run term in the upper bound.
-			upper := 1.
-			if longKnown {
-				upper = long
-			}
-			pulse = Range{math.Pow(.5, .6) * (1 + .4*long), clamp(math.Pow(2, .6)*(1.8+.4*upper), 0, 4)}
-			tau = Range{clamp(18+12*long, 18, 72), clamp(48+12*upper, 18, 72)}
-		} else {
-			base := math.Pow(*w.AU / *w.Baseline, .6)
-			pulse.Low = clamp(base*(1+.6*w.HighShare+.8*w.AnaerobicShare+.4*long), 0, 4)
-			tau.Low = clamp(18+18*w.HighShare+30*w.AnaerobicShare+12*long, 18, 72)
-			pulse.High = clamp(pulse.Low+base*.8*w.UnclassifiedShare, 0, 4)
-			tau.High = clamp(tau.Low+30*w.UnclassifiedShare, 18, 72)
-		}
-		if unknown || w.UnclassifiedShare > 1e-8 {
+		base := math.Pow(*w.AU / *w.Baseline, .6)
+		pulse := Range{Low: clamp(base*(1+.6*w.HighShare+.8*w.AnaerobicShare+.4*long), 0, 4)}
+		tau := Range{Low: clamp(18+18*w.HighShare+30*w.AnaerobicShare+12*long, 18, 72)}
+		pulse.High = clamp(pulse.Low+base*.8*w.UnclassifiedShare, 0, 4)
+		tau.High = clamp(tau.Low+30*w.UnclassifiedShare, 18, 72)
+		if w.UnclassifiedShare > 1e-8 {
 			reasons = append(reasons, "session_intensity_unknown")
+		}
+		if w.Imputed {
+			reasons = append(reasons, "load_imputed")
 		}
 		// Only a run that can still move the residual downgrades the result.
 		if len(reasons) > 0 && pulse.High*math.Exp(-age/tau.High) > MaterialResidual {
 			r.Mode = "estimated"
 			r.Reasons = append(r.Reasons, reasons...)
 		}
-		r.Terms = append(r.Terms, Term{w.ID, w.Hash, w.End, pulse, tau, unknown})
+		r.Terms = append(r.Terms, Term{w.ID, w.Hash, w.End, pulse, tau, false})
 	}
 	sort.Strings(r.Reasons)
 	r.Reasons = unique(r.Reasons)
@@ -289,7 +286,7 @@ func unique(xs []string) []string {
 	return out
 }
 func Freshen(r Result, at int64) (Result, error) {
-	if r.Schema != Schema || r.ConfigHash != ConfigHash() && r.ConfigHash != policyOnlyHash() || at < r.AsOf {
+	if r.Schema != Schema || (r.ConfigHash != ConfigHash() && r.ConfigHash != previousConfigHash() && r.ConfigHash != policyOnlyHash()) || at < r.AsOf {
 		return Result{}, ErrInvalid
 	}
 	if at >= r.ValidBefore {

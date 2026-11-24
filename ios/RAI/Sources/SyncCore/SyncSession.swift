@@ -289,7 +289,9 @@ public actor SyncSessionStore {
         try credentials.replace(token: token, sessionID: target.sessionID)
         // No await between the current manifest read and its atomic replacement.
         m = try Self.read(root: root)
-        for (id, old) in m.sessions where id != target.sessionID && (old.status == .active || old.status == .recoveryRequired) {
+        // A connection the user confirmed replaces every other session,
+        // including a prepared one left over from an older server.
+        for (id, old) in m.sessions where id != target.sessionID && old.status != .retired {
             m.sessions[id]?.status = .retired
         }
         target.status = .active
@@ -313,8 +315,9 @@ public actor SyncSessionStore {
     public func validateActiveHandshake(_ sessionID: String, handshake: JSON) throws {
         let d = try requireActive(sessionID)
         do { try d.validateHandshake(handshake) }
-        catch SyncFailure.invalid("session_identity_changed") {
-            try declareRecoveryRequired(sessionID); throw SyncFailure.invalid("session_identity_changed")
+        catch let SyncFailure.invalid(code) where code == "session_identity_changed" || code.hasPrefix("session_identity_changed:") {
+            // The code carries the changed field names for diagnostics.
+            try declareRecoveryRequired(sessionID); throw SyncFailure.invalid(code)
         }
     }
     /// Drops a leftover session that can never be used again, for example one
@@ -327,10 +330,26 @@ public actor SyncSessionStore {
         if m.activeSessionID == sessionID { m.activeSessionID = nil }
         try persist(m)
     }
+    /// A prepared session only waits for activation while nothing is active
+    /// (recovery import clears the active pointer first). Next to an active
+    /// session it is a leftover, e.g. from an older server, and is retired.
+    @discardableResult
+    public func retireLeftoverPrepared() throws -> [SyncSessionDescriptor] {
+        var m = try Self.read(root: root)
+        guard m.activeSessionID != nil else { return [] }
+        let leftovers = m.sessions.values.filter { $0.status == .prepared }
+        guard !leftovers.isEmpty else { return [] }
+        for d in leftovers { m.sessions[d.sessionID]?.status = .retired }
+        try persist(m)
+        return leftovers
+    }
     /// The newest parked session whose address and token can follow the server.
+    /// A prepared session waiting for activation (a recovery import that parked
+    /// the old one) outranks following: following would connect the parked
+    /// session and retire the import before it ever handshakes.
     public func followCandidate() throws -> SyncSessionDescriptor? {
         let m = try Self.read(root: root)
-        guard m.activeSessionID == nil else { return nil }
+        guard m.activeSessionID == nil, !m.sessions.values.contains(where: { $0.status == .prepared }) else { return nil }
         return m.sessions.values.filter { $0.status == .recoveryRequired }.max { $0.createdAt < $1.createdAt }
     }
     public func requireActive(_ sessionID: String) throws -> SyncSessionDescriptor {

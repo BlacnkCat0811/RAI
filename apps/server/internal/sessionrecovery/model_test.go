@@ -98,22 +98,60 @@ func TestOnlyMaterialRunsDowngradeMode(t *testing.T) {
 	}
 }
 
-// An unknown load is bounded by half to twice a typical day, so it stops
-// widening the range within days instead of holding it open for a week.
-func TestUnknownLoadIsBounded(t *testing.T) {
+// Unknown-load workouts are skipped completely: they neither generate residual
+// fatigue terms nor add unknown burden nor withhold results without a baseline.
+func TestUnknownLoadIsSkipped(t *testing.T) {
 	in := synthetic()
 	in.Workouts[0].AU = nil
 	r, e := Calculate(in)
-	if e != nil || r.Mode != "estimated" || !r.Terms[0].Unknown || r.UnknownBurden <= 0 {
-		t.Fatal(e, r)
+	if e != nil || r.Status != "available" || r.Mode != "complete" || len(r.Terms) != 0 ||
+		r.UnknownBurden != 0 || r.RemainingHours == nil || *r.RemainingHours != 0 || len(r.Reasons) != 0 {
+		t.Fatalf("unknown-only workout was not skipped: err=%v res=%+v", e, r)
 	}
-	p, tau := r.Terms[0].Pulse, r.Terms[0].Tau
-	if p.Low <= 0 || p.High >= 3 || p.Low >= p.High || tau.High > 60 {
-		t.Fatal("unknown bounds", p, tau)
+	in.Workouts[0].Baseline = nil
+	rNoBase, e := Calculate(in)
+	if e != nil || rNoBase.Status != "available" || rNoBase.Mode != "complete" || len(rNoBase.Terms) != 0 ||
+		rNoBase.UnknownBurden != 0 || rNoBase.RemainingHours == nil || *rNoBase.RemainingHours != 0 {
+		t.Fatalf("baselineless unknown workout blocked session recovery: err=%v res=%+v", e, rNoBase)
 	}
-	later, e := Freshen(Result{Schema: r.Schema, ConfigHash: r.ConfigHash, AsOf: r.AsOf, ValidBefore: r.AsOf + 200*Hour, Terms: r.Terms, Residual: r.Residual}, r.AsOf+96*Hour)
-	if e != nil || later.Residual.High > .5 {
-		t.Fatal("an unknown run still dominates after four days", later.Residual, e)
+
+	known := synthetic()
+	base, e := Calculate(known)
+	if e != nil {
+		t.Fatal(e)
+	}
+	withUnknown := synthetic()
+	withUnknown.Workouts = append(withUnknown.Workouts, Workout{
+		ID: "short-low-hr", Hash: "u", Start: 199*24*Hour + 4*Hour, End: 199*24*Hour + 4*Hour + 189e6, Minutes: 3.15,
+	})
+	got, e := Calculate(withUnknown)
+	if e != nil || got.Mode != base.Mode || len(got.Terms) != 1 || got.UnknownBurden != 0 ||
+		got.RemainingHours == nil || base.RemainingHours == nil || *got.RemainingHours != *base.RemainingHours ||
+		*got.Range != *base.Range || *got.Residual != *base.Residual {
+		t.Fatalf("unknown workout affected known session recovery: got=%+v base=%+v err=%v", got, base, e)
+	}
+}
+
+// An imputed AU builds a pulse like a measured one, without intensity
+// structure; a run that still matters reports load_imputed and is estimated,
+// an old one does not downgrade today's result.
+func TestImputedLoadCountsAndDowngradesOnlyWhileMaterial(t *testing.T) {
+	measured, e := Calculate(synthetic())
+	if e != nil {
+		t.Fatal(e)
+	}
+	in := synthetic()
+	in.Workouts[0].Imputed = true
+	r, e := Calculate(in)
+	if e != nil || r.Status != "available" || r.Mode != "estimated" || !slices.Contains(r.Reasons, "load_imputed") ||
+		len(r.Terms) != 1 || r.Terms[0].Unknown || r.UnknownBurden != 0 || *r.Residual != *measured.Residual || r.Confidence != .35 {
+		t.Fatalf("recent imputed run: err=%v res=%+v", e, r)
+	}
+	in.AsOf += 20 * 24 * Hour
+	in.ValidBefore += 20 * 24 * Hour
+	old, e := Calculate(in)
+	if e != nil || old.Mode != "complete" || slices.Contains(old.Reasons, "load_imputed") {
+		t.Fatalf("an old imputed run still downgrades: err=%v res=%+v", e, old)
 	}
 }
 
@@ -130,16 +168,21 @@ func TestForecastDistinguishesOverrunningBounds(t *testing.T) {
 	}
 }
 
-// Results from the rollback release carry the policy-only identity; they stay
-// readable, while any other identity is refused.
-func TestFreshenAcceptsPolicyOnlyIdentity(t *testing.T) {
+// Results from the rollback releases carry previousConfigHash or policyOnlyHash;
+// they stay readable and project unknown terms, while any other identity is refused.
+func TestFreshenAcceptsRollbackIdentities(t *testing.T) {
 	r, e := Calculate(synthetic())
-	if e != nil || r.ConfigHash != ConfigHash() || ConfigHash() == policyOnlyHash() {
+	if e != nil || r.ConfigHash != ConfigHash() || ConfigHash() == previousConfigHash() || ConfigHash() == policyOnlyHash() {
 		t.Fatal(e, r.ConfigHash)
 	}
-	r.ConfigHash = policyOnlyHash()
-	if _, e := Freshen(r, r.AsOf); e != nil {
-		t.Fatal("rollback identity refused")
+	for _, id := range []string{previousConfigHash(), policyOnlyHash()} {
+		prev := r
+		prev.ConfigHash = id
+		prev.Terms = []Term{{ID: "old-unknown", Hash: "u", End: r.AsOf - Hour, Pulse: Range{1, 2}, Tau: Range{24, 48}, Unknown: true}}
+		fresh, err := Freshen(prev, r.AsOf)
+		if err != nil || fresh.UnknownBurden <= 0 {
+			t.Fatalf("rollback identity %s failed: err=%v burden=%v", id, err, fresh.UnknownBurden)
+		}
 	}
 	r.ConfigHash = Hash("other")
 	if _, e := Freshen(r, r.AsOf); e == nil {
