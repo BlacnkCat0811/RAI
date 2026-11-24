@@ -199,7 +199,11 @@ private struct FitnessAbilityBar: View {
   var body: some View {
     GeometryReader { geometry in
       ZStack(alignment: .leading) {
-        Capsule().fill(RAIChartStyle.track)
+        Capsule()
+          .fill(RAIChartStyle.track)
+          .overlay {
+            Capsule().strokeBorder(RAIColors.divider, lineWidth: 0.5)
+          }
         if let rating, rating.isFinite {
           Capsule().fill(RAIChartStyle.accentBarGradient)
             .frame(width: geometry.size.width * max(0, min(1, rating / 100)))
@@ -207,10 +211,11 @@ private struct FitnessAbilityBar: View {
         HStack(spacing: 0) {
           ForEach(0..<5) { _ in
             Spacer(minLength: 0)
-            Rectangle().fill(RAIColors.surface).frame(width: 3)
+            Rectangle().fill(Color.white.opacity(0.62)).frame(width: 1.5)
           }
         }.padding(.trailing, geometry.size.width / 6)
       }
+      .clipShape(Capsule())
     }.frame(height: 7)
   }
 }
@@ -220,35 +225,41 @@ struct FitnessBasicMetricsCard: View {
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 20) {
+    VStack(alignment: .leading, spacing: 14) {
       CardHeading(title: "基础指标", icon: "waveform.path.ecg")
       if dynamicTypeSize.isAccessibilitySize {
-        ForEach(metrics) { metric in
-          metricView(metric)
-          if metric.id != metrics.last?.id { Divider().overlay(RAIColors.divider) }
-        }
-      } else {
-        HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
           ForEach(metrics) { metric in
-            metricView(metric).frame(maxWidth: .infinity, alignment: .leading)
+            metricView(metric)
           }
         }
+      } else {
+        HStack(alignment: .top, spacing: 10) {
+          ForEach(metrics) { metric in
+            metricView(metric, fillHeight: true)
+          }
+        }
+        .fixedSize(horizontal: false, vertical: true)
       }
-    }.padding(RAISpacing.cardPaddingLarge).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("runningFitness.basics")
   }
 
-  private func metricView(_ metric: FitnessBasicMetric) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
+  private func metricView(_ metric: FitnessBasicMetric, fillHeight: Bool = false) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
       Text(metric.text).font(.system(.title2, design: .rounded, weight: .bold)).monospacedDigit()
         .foregroundStyle(RAIColors.primary)
         .lineLimit(1).minimumScaleFactor(0.75)
       Text(metric.unit).font(.caption2).foregroundStyle(RAIColors.secondary)
-      Text(metric.title).font(.caption.weight(.medium)).foregroundStyle(RAIColors.primary)
+      Text(metric.title).font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
         .fixedSize(horizontal: false, vertical: true)
       Text(metric.note).font(.caption2).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
-    }.accessibilityElement(children: .combine)
-      .accessibilityIdentifier("runningFitness.basic." + metric.id)
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, maxHeight: fillHeight ? .infinity : nil, alignment: .topLeading)
+    .raiInnerSurface(radius: RAIRadius.control)
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("runningFitness.basic." + metric.id)
   }
 }
 

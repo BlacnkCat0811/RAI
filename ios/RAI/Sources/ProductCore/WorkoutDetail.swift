@@ -652,14 +652,11 @@ public enum WorkoutPaceReviewSelection: Sendable {
   }
   /// Reference note shown above the card.
   public var referenceNote: String? {
-    guard let r = reference else { return nil }
-    if r.source == "post_run_estimate" {
-      if isFiveZone {
-        return r.includesTargetWorkout ? "含本次记录估计，仅供本次复盘" : "按结束时已有记录估计，仅供本次复盘"
-      }
-      return "根据本次及此前记录估计，仅供本次复盘"
+    guard let r = reference, r.source == "post_run_estimate" else { return nil }
+    if isFiveZone {
+      return r.includesTargetWorkout ? "含本次记录估计，仅供本次复盘" : "按结束时已有记录估计，仅供本次复盘"
     }
-    return "按训练前个人跑力划分"
+    return "根据本次及此前记录估计，仅供本次复盘"
   }
 }
 

@@ -352,26 +352,20 @@ struct WorkoutDetail: View {
 
   @ViewBuilder private func routePanel(_ detail: WorkoutDetailResponse) -> some View {
     if detail.route.points.count > 1 {
-      VStack(alignment: .leading, spacing: 10) {
-        CardHeading(title: "路线", icon: "map")
-        WorkoutRouteMap(route: detail.route)
-          .accessibilityIdentifier("workout.route")
-      }
-      .padding(RAISpacing.cardPadding)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .raiGlass()
+      WorkoutRouteMap(route: detail.route)
+        .accessibilityIdentifier("workout.route")
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass()
     } else {
-      VStack(alignment: .leading, spacing: 10) {
-        CardHeading(title: "路线", icon: "map")
-        Label(detail.workout.indoor == true ? "室内跑步，没有路线" : "这次跑步没有路线", systemImage: "map")
-          .font(.footnote).foregroundStyle(RAIColors.secondary)
-          .frame(maxWidth: .infinity, minHeight: 56)
-          .raiInnerSurface(radius: RAIRadius.inner)
-      }
-      .padding(RAISpacing.cardPadding)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .raiGlass()
-      .accessibilityIdentifier("workout.route.empty")
+      Label(detail.workout.indoor == true ? "室内跑步，没有路线" : "这次跑步没有路线", systemImage: "map")
+        .font(.footnote).foregroundStyle(RAIColors.secondary)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .raiInnerSurface(radius: RAIRadius.inner)
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass()
+        .accessibilityIdentifier("workout.route.empty")
     }
   }
 
@@ -915,13 +909,26 @@ enum DetailFreshnessBanner {
 
 struct WorkoutRouteMap: View {
   let route: WorkoutRoute
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @State private var interactive = false
+  @State private var cameraPosition: MapCameraPosition
 
-  private var coordinates: [CLLocationCoordinate2D] {
-    route.points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+  init(route: WorkoutRoute) {
+    self.route = route
+    _cameraPosition = State(initialValue: .region(Self.region(for: Self.displayCoordinates(for: route))))
+  }
+
+  private static func displayCoordinate(latitude: Double, longitude: Double) -> CLLocationCoordinate2D {
+    let projected = MapCoordinate.forMapDisplay(latitude: latitude, longitude: longitude)
+    return CLLocationCoordinate2D(latitude: projected.latitude, longitude: projected.longitude)
+  }
+
+  private static func displayCoordinates(for route: WorkoutRoute) -> [CLLocationCoordinate2D] {
+    route.points.map { displayCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
       .filter { CLLocationCoordinate2DIsValid($0) }
   }
-  private var region: MKCoordinateRegion {
+
+  private static func region(for coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion {
     let lats = coordinates.map(\.latitude), lons = coordinates.map(\.longitude)
     guard let minLat = lats.min(), let maxLat = lats.max(), let minLon = lons.min(), let maxLon = lons.max() else {
       return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 0, longitude: 0), span: MKCoordinateSpan(latitudeDelta: 1, longitudeDelta: 1))
@@ -930,6 +937,16 @@ struct WorkoutRouteMap: View {
     return MKCoordinateRegion(center: center, span: MKCoordinateSpan(
       latitudeDelta: max((maxLat - minLat) * 1.18, 0.0009),
       longitudeDelta: max((maxLon - minLon) * 1.18, 0.0009)))
+  }
+
+  private var coordinates: [CLLocationCoordinate2D] {
+    Self.displayCoordinates(for: route)
+  }
+
+  private var routeSignature: String {
+    let first = route.points.first
+    let last = route.points.last
+    return "\(route.pointCount)|\(route.points.count)|\(first?.timestampUs ?? 0)|\(last?.timestampUs ?? 0)"
   }
 
   /// MapKit spreads a plain `Gradient` along the polyline from start to finish.
@@ -974,7 +991,7 @@ struct WorkoutRouteMap: View {
       }.annotationTitles(.hidden)
     }
     ForEach(route.kilometerMarkers) { marker in
-      Annotation("\(marker.kilometer) 公里", coordinate: CLLocationCoordinate2D(latitude: marker.latitude, longitude: marker.longitude)) {
+      Annotation("\(marker.kilometer) 公里", coordinate: Self.displayCoordinate(latitude: marker.latitude, longitude: marker.longitude)) {
         Text("\(marker.kilometer)").font(.system(size: 9, weight: .bold, design: .rounded)).monospacedDigit()
           .foregroundStyle(RAIColors.graphite)
           .frame(minWidth: 17, minHeight: 17)
@@ -988,13 +1005,19 @@ struct WorkoutRouteMap: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: RAIRadius.inner, style: .continuous)
     ZStack(alignment: .bottomTrailing) {
-      Map(initialPosition: .region(region), interactionModes: interactive ? .all : []) {
+      Map(position: $cameraPosition, interactionModes: interactive ? .all : []) {
         routeLayers
         markerLayers
+      }
+      .onChange(of: routeSignature) {
+        if !interactive {
+          cameraPosition = .region(Self.region(for: coordinates))
+        }
       }
       .mapStyle(.standard(elevation: .flat, pointsOfInterest: .all, showsTraffic: false))
       .mapControlVisibility(.hidden)
       .environment(\.colorScheme, .light)
+      .opacity(reduceTransparency ? 1 : 0.6)
       .allowsHitTesting(interactive)
       if !interactive {
         Color.clear.contentShape(Rectangle()).onTapGesture { interactive = true }
@@ -1172,11 +1195,9 @@ struct WorkoutPaceZoneCard: View {
                             fraction: band?.canClassify == false ? nil : zone.fraction)
           }
         }
-        if let unknown = zones.paceUnknownSeconds, unknown > 0 {
-          Text("另有 \(ProductFormat.duration(unknown)) 未分类")
-            .font(.caption2).foregroundStyle(RAIColors.secondary)
+        if let footnote {
+          Text(footnote).font(.caption2).foregroundStyle(RAIColors.secondary)
         }
-        Text(footnote).font(.caption2).foregroundStyle(RAIColors.secondary)
       } else {
         Text(unavailableText).font(.caption2).foregroundStyle(RAIColors.secondary)
       }
@@ -1201,14 +1222,11 @@ struct WorkoutPaceZoneCard: View {
     return String(format: "%d′%02d″", s / 60, s % 60)
   }
 
-  private var footnote: String {
-    var parts = [fiveZone ? "按个人阈值速度五区划分" : "按 \(zones.paceZoneProfileDate ?? "训练前") 的跑力配速区间划分", "实际速度，未做坡度修正"]
-    if zones.explanationCodes.contains("pace_zones_not_fully_supported") { parts.append("部分区间仍是估计") }
-    parts.append("占比按已分类时长计算")
-    if let seconds = zones.paceReconstructedSeconds, seconds > 0 { parts.append("包含短间隔速度插值") }
+  private var footnote: String? {
+    var parts: [String] = []
     if zones.explanationCodes.contains("pace_zone_evidence_insufficient") { parts.append("部分区间数据不够，未分类") }
     if zones.explanationCodes.contains("stationary_speed_excluded") { parts.append("停步不计入") }
-    return parts.joined(separator: " · ")
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
 
   private var unavailableText: String {

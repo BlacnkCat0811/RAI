@@ -1620,7 +1620,7 @@ struct RunningFitnessDetailView: View {
         }
         MetricsExplainerLink()
       }.raiPagePadding()
-    }.navigationTitle("跑力").raiScreen(.dusk).refreshable { await model.refresh() }
+    }.navigationTitle("跑力").navigationBarTitleDisplayMode(.inline).raiScreen(.dusk).refreshable { await model.refresh() }
       .task { await model.loadAthleteDiagnostics() }
       .accessibilityIdentifier("screen.runningFitness")
   }
@@ -1628,7 +1628,7 @@ struct RunningFitnessDetailView: View {
   private func hero(_ value: RunningFitnessValue) -> some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text("跑步能力").font(.headline).foregroundStyle(RAIColors.primary)
+        CardHeading(title: "跑步能力", icon: "figure.run")
         Spacer(minLength: 8)
         RAITag(text: RunningFitnessText.stage(value.status), tone: .neutral)
       }
@@ -1648,7 +1648,7 @@ struct RunningFitnessDetailView: View {
   }
 
   private func dimensions(_ value: RunningFitnessValue) -> some View {
-    VStack(alignment: .leading, spacing: 18) {
+    VStack(alignment: .leading, spacing: 16) {
       CardHeading(title: "能力分析", icon: "chart.bar.doc.horizontal")
       Text(value.paceProfile != nil ? "当前跑力下，四类能力与个人配速五区的对应。" : "当前跑力下，四类能力对应的训练配速区间。")
         .font(.caption).foregroundStyle(RAIColors.secondary)
@@ -1659,7 +1659,7 @@ struct RunningFitnessDetailView: View {
           } label: {
             VStack(alignment: .leading, spacing: 8) {
               FitnessAbilityRow(key: item.key, dimension: item.value, zone: nil, profile: value.paceProfile)
-              Label("去测试", systemImage: "stopwatch").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+              RAITag(text: "去测试", tone: .emphasis, icon: "stopwatch")
             }
           }.buttonStyle(.plain).accessibilityIdentifier("runningFitness.threshold.test")
         } else {
@@ -1667,19 +1667,21 @@ struct RunningFitnessDetailView: View {
         }
         if item.key != "sprint" { Divider().overlay(RAIColors.divider) }
       }
-    }.padding(RAISpacing.cardPaddingLarge).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+    }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("runningFitness.dimensions")
   }
 
   private func predictions(_ value: RunningFitnessValue) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 12) {
       CardHeading(title: "成绩预测", icon: "flag.checkered")
       ForEach(value.predictions) { p in
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 3) {
           HStack(alignment: .firstTextBaseline) {
-            Text(RunningFitnessText.distanceName(p.distance)).font(.subheadline).foregroundStyle(RAIColors.primary)
+            Text(RunningFitnessText.distanceName(p.distance)).font(.subheadline.weight(.medium)).foregroundStyle(RAIColors.primary)
             Spacer(minLength: 8)
-            Text(RunningFitnessText.raceTime(p.seconds)).font(.headline.monospacedDigit()).foregroundStyle(RAIColors.primary)
+            Text(RunningFitnessText.raceTime(p.seconds))
+              .font(.system(.headline, design: .rounded, weight: .bold)).monospacedDigit()
+              .foregroundStyle(RAIColors.primary)
           }
           HStack {
             if let range = p.range {
@@ -1693,6 +1695,7 @@ struct RunningFitnessDetailView: View {
             Text("最近长跑时长还不足以覆盖这个距离").font(.caption2).foregroundStyle(RAIColors.graphite)
           }
         }
+        if p.id != value.predictions.last?.id { Divider().overlay(RAIColors.divider) }
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("runningFitness.predictions")
@@ -1705,13 +1708,16 @@ struct RunningFitnessDetailView: View {
       ForEach(profile.zones) { zone in
         HStack(spacing: 10) {
           Text(zone.zone).font(.caption.bold()).frame(width: 34, height: 26)
-            .background(RAIColors.statusNormalFill, in: Capsule())
-            .foregroundStyle(RAIColors.primary)
+            .background(RAIChartStyle.zoneFill(zone.zone), in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6) }
+            .foregroundStyle(RAIChartStyle.zoneForeground(zone.zone))
           Text(FiveZoneText.name(zone: zone.zone, label: zone.label)).font(.subheadline.weight(.semibold))
             .foregroundStyle(RAIColors.primary)
           Spacer(minLength: 4)
-          Text(FitnessPaceProfileText.range(zone)).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
+          Text(FitnessPaceProfileText.range(zone)).font(.subheadline.weight(.medium)).monospacedDigit()
+            .foregroundStyle(RAIColors.primary)
         }
+        if zone.id != profile.zones.last?.id { Divider().overlay(RAIColors.divider) }
       }
       Text("用于跑后复盘；课表按课型另给目标" + (profile.validUntil.map { "，有效至 \($0)" } ?? ""))
         .font(.caption2).foregroundStyle(RAIColors.secondary)
@@ -1719,14 +1725,16 @@ struct RunningFitnessDetailView: View {
   }
 
   private func zones(_ value: RunningFitnessValue) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: 12) {
       CardHeading(title: value.paceProfile != nil ? "个人配速区间" : "训练配速", icon: "speedometer")
       if let profile = value.paceProfile { fiveZoneRows(profile) }
-      ForEach(value.paceProfile == nil ? value.zones.zones : []) { zone in
+      let legacyZones = value.paceProfile == nil ? value.zones.zones : []
+      ForEach(legacyZones) { zone in
         let available = zone.slowPaceSecondsPerKm != nil
         HStack(spacing: 10) {
           Text(zone.name).font(.caption.bold()).frame(width: 34, height: 26)
             .background(available ? RAIChartStyle.zoneFill(zone.name) : RAIColors.statusNormalFill, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6) }
             .foregroundStyle(available ? RAIChartStyle.zoneForeground(zone.name) : RAIColors.tertiary)
           VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
@@ -1740,11 +1748,12 @@ struct RunningFitnessDetailView: View {
           }
           Spacer(minLength: 4)
           if let pace = RunningFitnessText.zonePace(zone) {
-            Text(pace).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
+            Text(pace).font(.subheadline.weight(.medium)).monospacedDigit().foregroundStyle(RAIColors.primary)
           } else {
             Text("--").font(.subheadline).foregroundStyle(RAIColors.secondary)
           }
         }
+        if zone.id != legacyZones.last?.id { Divider().overlay(RAIColors.divider) }
       }
       let paces = value.racePaces.filter { $0.paceSecondsPerKm != nil && $0.schedulable }
       if !paces.isEmpty {
@@ -1765,7 +1774,7 @@ struct RunningFitnessDetailView: View {
   }
 
   private func singleRuns(_ value: RunningFitnessValue) -> some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 10) {
       CardHeading(title: "近期单次跑力", icon: "chart.xyaxis.line")
       if let reference = value.referenceDailyScore {
         Text("同口径日常基准 \(ProductFormat.decimal(reference, digits: 1)) 分").font(.caption).foregroundStyle(RAIColors.secondary)
@@ -1776,19 +1785,21 @@ struct RunningFitnessDetailView: View {
       } else {
         FitnessSinglesChart(runs: scored, reference: value.referenceDailyScore)
       }
-      let runs = scored.suffix(3).reversed()
-      ForEach(Array(runs)) { run in
-        HStack {
+      let runs = Array(scored.suffix(3).reversed())
+      ForEach(runs) { run in
+        HStack(spacing: 8) {
           Text(String(run.day.dropFirst(5)).replacingOccurrences(of: "-", with: "/")).font(.caption.monospacedDigit())
             .foregroundStyle(RAIColors.secondary)
           Spacer()
-          Text(ProductFormat.decimal(run.score, digits: 1)).font(.subheadline.monospacedDigit())
+          Text(ProductFormat.decimal(run.score, digits: 1))
+            .font(.system(.subheadline, design: .rounded, weight: .semibold)).monospacedDigit()
             .foregroundStyle(RAIColors.primary)
           if let range = run.range {
             Text("(\(ProductFormat.decimal(range.low, digits: 0))–\(ProductFormat.decimal(range.high, digits: 0)))").font(.caption2).foregroundStyle(RAIColors.secondary)
           }
-          Text(RunningFitnessText.singleStatus(run.status)).font(.caption2).foregroundStyle(RAIColors.secondary)
+          RAITag(text: RunningFitnessText.singleStatus(run.status), tone: .neutral)
         }
+        if run.id != runs.last?.id { Divider().overlay(RAIColors.divider) }
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
       .accessibilityIdentifier("runningFitness.singles")
@@ -2153,7 +2164,8 @@ struct FitnessRangeBar: View {
         let x = { (v: Double) in CGFloat(max(0, min(100, v)) / 100) * w }
         ZStack(alignment: .leading) {
           Capsule().fill(RAIChartStyle.track).frame(height: 8)
-          Capsule().fill(RAIColors.graphite.opacity(0.26))
+            .overlay { Capsule().strokeBorder(RAIColors.divider, lineWidth: 0.5) }
+          Capsule().fill(RAIChartStyle.accentBlue.opacity(0.35))
             .frame(width: max(6, x(range.high) - x(range.low)), height: 8).offset(x: x(range.low))
           RAIGaugeMarker(size: 16, strokeWidth: 2.5)
             .offset(x: x(score) - 8)
@@ -2202,16 +2214,16 @@ struct FitnessSinglesChart: View {
     Chart {
       if let reference {
         RuleMark(y: .value("日常基准", reference))
-          .foregroundStyle(RAIColors.secondary.opacity(0.6))
-          .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+          .foregroundStyle(RAIChartStyle.accentLavender.opacity(0.75))
+          .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
       }
       ForEach(points, id: \.3) { point in
         if let range = point.2 {
           RuleMark(x: .value("日期", point.0), yStart: .value("低", range.low), yEnd: .value("高", range.high))
-            .foregroundStyle(RAIColors.graphite.opacity(0.28)).lineStyle(StrokeStyle(lineWidth: 4, lineCap: .round))
+            .foregroundStyle(RAIChartStyle.accentBlue.opacity(0.32)).lineStyle(StrokeStyle(lineWidth: 4, lineCap: .round))
         }
         PointMark(x: .value("日期", point.0), y: .value("单次跑力", point.1))
-          .foregroundStyle(RAIColors.primary).symbolSize(40)
+          .foregroundStyle(RAIChartStyle.accentDeep).symbolSize(42)
       }
     }
     .chartYScale(domain: yDomain(points.map { ($0.1, $0.2) }))

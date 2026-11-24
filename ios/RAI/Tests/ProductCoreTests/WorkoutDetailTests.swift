@@ -209,3 +209,59 @@ struct WorkoutPaceAnalysisContractTests {
     #expect(review.defaultView == "summary")
   }
 }
+
+struct MapCoordinateTests {
+  @Test func shiftsMainlandChinaToGCJ02() {
+    // Representative mainland cities (synthetic reference points).
+    let guangzhou = MapCoordinate.forMapDisplay(latitude: 23.1291, longitude: 113.2644)
+    #expect(abs((guangzhou.latitude - 23.1291) - (-0.00265)) < 0.0005)
+    #expect(abs((guangzhou.longitude - 113.2644) - 0.00535) < 0.0005)
+
+    for (lat, lon) in [
+      (39.9042, 116.4074), // Beijing
+      (31.2304, 121.4737), // Shanghai
+      (22.5431, 114.0579), // Shenzhen Futian
+      (22.5480, 114.1150), // Shenzhen Luohu
+      (22.2710, 113.5767), // Zhuhai
+      (24.4798, 118.0894), // Xiamen
+      (18.2528, 109.5120), // Sanya
+      (45.8038, 126.5350), // Harbin
+      (43.8256, 87.6168),  // Urumqi
+      (29.6500, 91.1000),  // Lhasa
+      (22.0000, 100.8000), // Xishuangbanna
+    ] {
+      let shifted = MapCoordinate.forMapDisplay(latitude: lat, longitude: lon)
+      #expect(MapCoordinate.isInMainlandChina(latitude: lat, longitude: lon))
+      #expect(shifted.latitude != lat || shifted.longitude != lon)
+    }
+  }
+
+  @Test func leavesHongKongMacauTaiwanAndAbroadUnchanged() {
+    for (lat, lon) in [
+      (22.2819, 114.1583),  // Hong Kong Central
+      (22.3814, 114.1877),  // Hong Kong Sha Tin
+      (22.3080, 113.9185),  // Hong Kong Airport
+      (22.1976, 113.5408),  // Macau
+      (25.0330, 121.5654),  // Taipei
+      (22.6273, 120.3014),  // Kaohsiung
+      (37.5665, 126.9780),  // Seoul
+      (35.6762, 139.6503),  // Tokyo
+      (21.0285, 105.8542),  // Hanoi
+      (20.8449, 106.6881),  // Haiphong
+      (1.3521, 103.8198),   // Singapore
+      (37.7749, -122.4194), // San Francisco
+      (51.5074, -0.1278),   // London
+    ] {
+      let unchanged = MapCoordinate.forMapDisplay(latitude: lat, longitude: lon)
+      #expect(!MapCoordinate.isInMainlandChina(latitude: lat, longitude: lon))
+      #expect(unchanged.latitude == lat && unchanged.longitude == lon)
+    }
+  }
+
+  @Test func handlesInvalidCoordinatesSafely() {
+    #expect(!MapCoordinate.isInMainlandChina(latitude: .nan, longitude: 113.0))
+    #expect(!MapCoordinate.isInMainlandChina(latitude: 95.0, longitude: 113.0))
+    let p = MapCoordinate.forMapDisplay(latitude: 95.0, longitude: 113.0)
+    #expect(p.latitude == 95.0 && p.longitude == 113.0)
+  }
+}

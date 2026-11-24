@@ -33,6 +33,13 @@ private func review(five: String?) -> String {
   #expect(unavailable.selection.summary?.paceZoneStatus == "personal_evidence_insufficient")
   #expect(unavailable.selection.coverage == nil)
 
+  // Pre-run reference needs no extra header note above the card.
+  let preRun = try JSONDecoder().decode(WorkoutPaceAnalysis.self, from: Data(review(five: """
+    {"policyVersion":"pace-zones/4","summary":\(summary("available", coverage: 0.99)),
+     "reference":{"source":"pre_run","evidenceCutoffAtUs":1,"latestEvidenceAtUs":1,"includesTargetWorkout":false,"purpose":"workout_review"}}
+    """).utf8))
+  #expect(preRun.selection.referenceNote == nil)
+
   // Post-run estimate wording depends on whether this run contributed.
   for (includes, note) in [(true, "含本次记录估计，仅供本次复盘"), (false, "按结束时已有记录估计，仅供本次复盘")] {
     let a = try JSONDecoder().decode(WorkoutPaceAnalysis.self, from: Data(review(five: """

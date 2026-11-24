@@ -159,22 +159,21 @@ enum RAIChartStyle {
 
   static func zoneFill(_ name: String) -> Color {
     switch name {
-    case "Z1": return RAIColors.primary.opacity(0.055)
-    case "Z2": return RAIColors.primary.opacity(0.09)
-    case "Z3": return RAIColors.primary.opacity(0.13)
-    case "Z4": return RAIColors.primary.opacity(0.19)
-    case "Z5": return RAIColors.statusDarkFill
-    default: return RAIColors.graphiteMid
+    case "Z1": return accentSky.opacity(0.24)
+    case "Z2": return accentSky.opacity(0.38)
+    case "Z3": return accentBlue.opacity(0.24)
+    case "Z4": return accentLavender.opacity(0.28)
+    case "Z5": return accentDeep.opacity(0.85)
+    default: return RAIColors.statusNormalFill
     }
   }
 
   static func zoneForeground(_ name: String) -> Color {
     switch name {
-    case "Z1": return RAIColors.secondary
-    case "Z2", "Z3": return RAIColors.graphite
-    case "Z4": return RAIColors.primary
+    case "Z1": return RAIColors.graphite
+    case "Z2", "Z3", "Z4": return RAIColors.primary
     case "Z5": return RAIColors.onDark
-    default: return RAIColors.onDark
+    default: return RAIColors.graphite
     }
   }
 }
@@ -301,7 +300,6 @@ enum RAIBackdrop {
     case .snowfield: 0.25
     case .forest: 0.35
     case .meadow: 0.45
-    case .dusk: 0.55
     default: 0
     }
   }

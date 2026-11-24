@@ -85,7 +85,7 @@
     `zone_anchor_conflict`、`speed_unavailable`、`zone_evidence_insufficient`（有效速度均落在不可分类区间）、
     `timing_unavailable`（暂停／时长不确定，可分析时长为 0）、`input_unavailable`（分析输入不可读或超限）。
     非 `available` 时 `paceExposure` 为空。配速分区独立于当天分析与心率发布；未发布分析的 `zoneSummary` 心率／刺激字段保持空或未分类。
-    iOS 显示零暴露区间、证据不足的“—”、未分类时长；跑步详情不展示速度积分距离或刺激类型卡片。旧服务缺字段时显示可用信息或刷新提示。
+    iOS 显示零暴露区间、证据不足的“—”；跑步详情不展示未分类时长、速度积分距离或刺激类型卡片。旧服务缺字段时显示可用信息或刷新提示。
   - `GET /v2/workouts/running-statistics?fromUs=&toUs=`（OpenAPI 1.26.0）在同一只读快照里返回开始时间在 `[fromUs,toUs)` 的跑步（从旧到新）。
     窗口 ≤45 天且 ≤200 次跑步。每条包含距离、时长、active 模型栈已发布的负荷和运动平均心率。五区里程取当次跑步的 `fiveZoneReview`，
     优先用可用发布，缺发布时使用同版回放。`paceZones` 列出 Z1–Z5 的积分距离，缺可用五区时为空。缺距离、负荷或心率时相应字段为 null。
