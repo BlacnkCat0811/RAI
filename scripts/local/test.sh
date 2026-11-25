@@ -6,7 +6,7 @@ umask 077
 
 usage() {
   cat <<'USAGE'
-usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|simulator|training-ui|simupload|e2e|perf|modelperf] [test arguments]
+usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|simulator|training-ui|simupload|perf|modelperf] [test arguments]
   quick        cached Go unit tests, vet and dependency boundaries (default)
   gate         cached Go race, vet and boundaries plus isolated PG admin migration tests
   unit         Go unit tests; accepts -run and package arguments
@@ -18,7 +18,6 @@ usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|si
   simupload    Simulator App upload of protocol-6 Workouts over real TCP to a
                local Go API + isolated PG18. Starts and stops that stack itself;
                add --drop to remove the database and credential afterwards.
-  e2e          Simulator -> local Go HTTP -> disposable local PG18 (R3 v2)
   modelperf    realistic model-stack/read timings (TestModelPerfRealistic), no -race
   perf         synthetic 1/10/100/500-Workout local HTTP/PG throughput
   syncperf     R0 optimized (no -race) build, real loopback TCP HTTP -> production
@@ -85,19 +84,11 @@ case "$rai_profile" in
     prepare_simulator
     pg_tests -tags=integration,traininguisim -run '^TestTrainingPlanV4SimulatorHTTPPostgres$' -v ./integration
     ;;
-  simulator|e2e)
+  simulator)
     [[ $# == 0 ]] || { usage >&2; exit 2; }
     prepare_simulator
     export RAI_UA1_R_BUILD_ONLY=0
-    if [[ "$rai_profile" == e2e ]]; then export RAI_UA1_R_BUILD_ONLY=1; fi
     bash "$rai_root/scripts/test-ua1-r-simulator.sh"
-    if [[ "$rai_profile" == e2e ]]; then
-      rai_require_toolchain
-      export RAI_UA1_R_XCTESTRUN="$RAI_UA1_R_DERIVED/Build/Products/ua1-r.xctestrun"
-      export RAI_UA1_R_DIAGNOSTICS_DIR="$(mktemp -d "$rai_local/testing/e2e.XXXXXX")"
-      "$rai_root/scripts/test-postgres.sh" go test -race -count=1 -tags=integration,ua1rsim -timeout=20m \
-        -run '^(TestWorkoutCompletenessSimulatorHTTPPostgres|TestModelStackSimulatorHTTPPostgres)$' -v ./integration
-    fi
     ;;
   simupload)
     bash "$rai_root/scripts/local/sim-upload.sh" all "$@"

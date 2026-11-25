@@ -56,7 +56,9 @@ scripts/local/test.sh quick # cached Go unit tests, vet, dependency boundaries
 scripts/local/test.sh gate  # cached Go race, vet, boundaries; transaction changes also need PG
 scripts/local/test.sh full  # uncached race, vet, sqlc, full disposable PG regression
 scripts/local/test.sh swift # native Swift package regression
-scripts/local/test.sh e2e   # Simulator -> local Go HTTP -> disposable local PG18
+scripts/local/test.sh simulator   # synthetic App XCTest on a dedicated local Simulator
+scripts/local/test.sh simupload   # Simulator App upload -> local Go API + isolated PG18
+scripts/local/test.sh training-ui # adaptive-plan UI -> local Go API/Worker -> disposable PG18
 scripts/local/test.sh perf  # synthetic 1/10/100/500-Workout throughput
 scripts/local/contracts.sh  # OpenAPI contract lint with pinned redocly + Node
 ```
