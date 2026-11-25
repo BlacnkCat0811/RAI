@@ -121,6 +121,26 @@ struct WorkoutUploadJournalTests {
         try Data("corrupt".utf8).write(to: dir.appendingPathComponent(prepared.file))
         await #expect(throws: (any Error).self) { _ = try await journal.pending(id, scope: scope) }
     }
+    @Test func refusedContentIsForgottenSoTheNextAttemptRebuilds() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rai-upload-refused-" + Wire.id())
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try OutboxStore(directory: dir)
+        let journal = WorkoutUploadJournal(directory: dir), scope = scope(), id = Wire.id()
+        let refused = try await journal.prepare(Data("synthetic old bytes".utf8), workoutID: id, scope: scope)
+        for status in [400, 409, 413, 422] { #expect(WorkoutUploadJournal.refusesContent(UploadError(code: "synthetic", status: status))) }
+        for status in [0, 401, 403, 408, 429, 500, 503] { #expect(!WorkoutUploadJournal.refusesContent(UploadError(code: "synthetic", status: status))) }
+        try await journal.discard(refused)
+        #expect(try await journal.pending(id, scope: scope) == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(refused.file).path))
+        // The reopened journal agrees, and a new build is prepared from scratch.
+        let reopened = WorkoutUploadJournal(directory: dir)
+        #expect(try await reopened.pending(id, scope: scope) == nil)
+        let rebuilt = try await reopened.prepare(Data("synthetic new bytes".utf8), workoutID: id, scope: scope)
+        #expect(rebuilt.hash != refused.hash)
+        // A stale handle cannot drop the newer build.
+        try await reopened.discard(refused)
+        #expect(try await reopened.pending(id, scope: scope) == rebuilt)
+    }
 }
 
 private actor BlockedNegotiation {

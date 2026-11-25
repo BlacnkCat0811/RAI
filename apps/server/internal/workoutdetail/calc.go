@@ -660,9 +660,7 @@ func splitGrade(route []RouteSample, workoutStartUs, startUs, endUs int64, dista
 		out.ReasonCodes = append(out.ReasonCodes, "split_too_short_for_grade")
 		return out
 	}
-	var pts []RouteSample
-	var gain, loss float64
-	var previous *float64
+	var pts, inverted []RouteSample
 	for _, p := range route {
 		if p.AtUs < startUs || p.AtUs > endUs || p.AltitudeM == nil || !valid(*p.AltitudeM) {
 			continue
@@ -671,29 +669,26 @@ func splitGrade(route []RouteSample, workoutStartUs, startUs, endUs int64, dista
 			continue
 		}
 		pts = append(pts, p)
-		v := *p.AltitudeM
-		if previous != nil {
-			d := v - *previous
-			if d > 0 {
-				gain += d
-			} else {
-				loss -= d
-			}
-		}
-		previous = Ptr(v)
+		q := p
+		q.AltitudeM = Ptr(-*p.AltitudeM)
+		inverted = append(inverted, q)
 	}
 	if len(pts) < 2 {
 		out.ReasonCodes = append(out.ReasonCodes, "elevation_samples_insufficient")
 		return out
 	}
-	change := *pts[len(pts)-1].AltitudeM - *pts[0].AltitudeM
-	out.ElevationChangeMeters = Ptr(round(change, 1))
-	out.GainMeters = Ptr(round(gain, 1))
-	out.LossMeters = Ptr(round(loss, 1))
+	// Cold-start settling is not terrain: such a split reports no elevation
+	// at all rather than a climb or descent that never happened.
 	if startUs < workoutStartUs+startupAltitudeDriftWindowUs && hasStartupAltitudeDrift(pts, workoutStartUs, startUs, endUs, distanceM) {
 		out.ReasonCodes = append(out.ReasonCodes, "elevation_startup_drift")
 		return out
 	}
+	change := *pts[len(pts)-1].AltitudeM - *pts[0].AltitudeM
+	out.ElevationChangeMeters = Ptr(round(change, 1))
+	// Same smoothing and hysteresis as the workout's route climb, so split
+	// climbs add up to roughly the summary instead of accumulating jitter.
+	out.GainMeters = ElevationGain(pts)
+	out.LossMeters = ElevationGain(inverted)
 	grade := change / distanceM * 100
 	if !valid(grade) || math.Abs(grade) > 60 {
 		out.ReasonCodes = append(out.ReasonCodes, "grade_implausible_for_split")

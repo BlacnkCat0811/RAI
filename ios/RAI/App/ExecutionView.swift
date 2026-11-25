@@ -45,14 +45,15 @@ struct ExecutionView: View {
           }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
         }
         if !steps.isEmpty {
+          let indexedSteps = steps.enumerated().map { (id: "\($0.offset)-\($0.element.string("kind"))", index: $0.offset, step: $0.element) }
           VStack(alignment: .leading, spacing: 12) {
             CardHeading(title: "训练步骤", icon: "list.number")
-            ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+            ForEach(indexedSteps, id: \.id) { item in
               Text(
-                "\(index+1). \(stepTitle(step.string("kind"))) · \(ProductFormat.duration(step.number("durationS"))) · 自感用力 \(Int(step.number("effort") ?? 0))"
+                "\(item.index+1). \(stepTitle(item.step.string("kind"))) · \(ProductFormat.duration(item.step.number("durationS"))) · 自感用力 \(Int(item.step.number("effort") ?? 0))"
               ).foregroundStyle(RAIColors.primary)
-              if let count = step.number("repeats"), count > 0 {
-                Text("\(Int(count)) 次，每次恢复 \(ProductFormat.duration(step.number("recoveryS")))")
+              if let count = item.step.number("repeats"), count > 0 {
+                Text("\(Int(count)) 次，每次恢复 \(ProductFormat.duration(item.step.number("recoveryS")))")
                   .font(.caption).foregroundStyle(RAIColors.secondary)
               }
             }
@@ -83,7 +84,7 @@ struct ExecutionView: View {
     }.sheet(isPresented: $candidates) {
       NavigationStack {
         ScrollView {
-          VStack(spacing: 12) {
+          LazyVStack(spacing: 12) {
             Text("选择这次训练对应的跑步").font(.footnote).foregroundStyle(RAIColors.secondary)
             ForEach(model.data.workouts) { w in
               Button {
@@ -98,19 +99,34 @@ struct ExecutionView: View {
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
               }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("associate.candidate")
             }
-            if !model.data.next.isEmpty { Button("加载更多") { Task { await model.loadMore() } }.buttonStyle(RAISecondaryButtonStyle()) }
+            if !model.data.next.isEmpty {
+              Button {
+                Task { await model.loadMore() }
+              } label: {
+                HStack(spacing: 8) {
+                  if model.loadingMoreWorkouts { ProgressView().controlSize(.small) }
+                  Text(model.loadingMoreWorkouts ? "正在加载…" : "加载更多")
+                }
+              }
+              .buttonStyle(RAISecondaryButtonStyle())
+              .disabled(model.loadingMoreWorkouts)
+            }
             if model.data.workouts.isEmpty { Text("还没有已同步的跑步记录。").foregroundStyle(RAIColors.secondary) }
           }.raiPagePadding()
-        }.raiScreen().navigationTitle("关联跑步").navigationBarTitleDisplayMode(.inline).toolbar { Button("关闭") { candidates = false } }
+        }.raiScreen().navigationTitle("关联跑步").navigationBarTitleDisplayMode(.inline)
+          .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { candidates = false } } }
       }.raiSheet()
     }.accessibilityIdentifier("screen.execution")
   }
-  func elapsed(at date: Date) -> String {
+  private static let fractionalISOFormatter: ISO8601DateFormatter = {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let start =
-      f.date(from: model.execution.string("startedAt"))
-      ?? ISO8601DateFormatter().date(from: model.execution.string("startedAt"))
+    return f
+  }()
+  private static let plainISOFormatter = ISO8601DateFormatter()
+  func elapsed(at date: Date) -> String {
+    let raw = model.execution.string("startedAt")
+    let start = Self.fractionalISOFormatter.date(from: raw) ?? Self.plainISOFormatter.date(from: raw)
     return ProductFormat.duration(start.map { max(0, date.timeIntervalSince($0)) })
   }
 }

@@ -81,7 +81,7 @@ func (c Config) V2() bool { return c.Version == ConfigVersionV2 }
 // this build.
 const (
 	GeneratorRevision   = Generator + ".1"   // schema4 v3 HR reference
-	GeneratorV4Revision = GeneratorV4 + ".3" // training-pace/1 focus pace targets
+	GeneratorV4Revision = GeneratorV4 + ".4" // moved quality sessions keep their outcome after their day
 	PaceTargetPolicyV1  = "training-pace/1"
 )
 

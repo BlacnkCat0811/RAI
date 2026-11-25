@@ -201,7 +201,7 @@ final class ProductUITests: XCTestCase {
     scroll("screen.home")
     try auditVisibleText()
     try screen("HomeAccessibilityScrolled")
-    let weekly = app.staticTexts["本周跑量"].firstMatch
+    let weekly = app.staticTexts["近 7 天负荷"].firstMatch
     for _ in 0..<8 {
       if weekly.isHittable { break }
       scroll("screen.home", up: false)
@@ -488,7 +488,8 @@ final class ModelStackLiveUITests: XCTestCase {
     let app = XCUIApplication()
     app.launchEnvironment["RAI_SYNTHETIC_ACCEPTANCE"] = "1"
     app.launchEnvironment["RAI_ACCEPTANCE_CONFIG"] = config
-    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    // The diagnostics section below only shows with experimental metrics on.
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-showExperimentalMetrics", "YES"]
     app.launch()
     let model = app.descendants(matching: .any).matching(identifier: "model.home.active").firstMatch
     XCTAssertTrue(model.waitForExistence(timeout: 35))

@@ -123,6 +123,7 @@ struct HeartRateSettingsView: View {
       }.raiPagePadding()
     }
     .scrollDismissesKeyboard(.interactively)
+    .raiKeyboardDoneToolbar()
     .tint(RAIColors.graphite)
     .navigationTitle("静息与最大心率")
     .navigationBarTitleDisplayMode(.inline)

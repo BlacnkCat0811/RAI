@@ -95,7 +95,9 @@ struct FieldTestCenterView: View {
         }
         history
       }.raiPagePadding()
-    }.navigationTitle("能力测试").raiScreen(.dusk)
+    }.scrollDismissesKeyboard(.interactively)
+      .raiKeyboardDoneToolbar()
+      .navigationTitle("能力测试").navigationBarTitleDisplayMode(.inline).raiScreen(.dusk)
       .refreshable { await model.loadFieldTests(protocol: protocolID) }
       .task(id: protocolID) { await model.loadFieldTests(protocol: protocolID) }
       .sheet(isPresented: $scheduling) { scheduleSheet.raiSheet() }
@@ -133,12 +135,12 @@ struct FieldTestCenterView: View {
       Text(FieldTestText.pacingBasis(g.pacing.basis)).font(.caption).foregroundStyle(RAIColors.secondary)
       if g.pacing.targetSpeedMPS != nil {
         if protocolID == FieldTestProtocol.speed6 {
-          row("6 分钟目标", FieldTestText.paceRange(g.pacing.targetSpeedRange) + " /km")
+          row("6 分钟目标", FieldTestText.paceRange(g.pacing.targetSpeedRange) + "/km")
           Text("从一开始就按目标配速均匀跑，最后 1 分钟有余力再加速。这是配速带，不是成绩保证。")
             .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
-          row("前 5 分钟", FieldTestText.pace(speed: g.pacing.startSpeedMPS) + " /km")
-          row("30 分钟目标", FieldTestText.paceRange(g.pacing.targetSpeedRange) + " /km")
+          row("前 5 分钟", FieldTestText.pace(speed: g.pacing.startSpeedMPS) + "/km")
+          row("30 分钟目标", FieldTestText.paceRange(g.pacing.targetSpeedRange) + "/km")
           Text("第 5–20 分钟按目标配速，最后 10 分钟有余力再加速。宁可前慢后快，不要前快后崩。这是配速带，不是成绩保证。")
             .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -254,8 +256,9 @@ struct FieldTestCenterView: View {
       .raiScreen()
       .tint(RAIColors.graphite)
       .navigationTitle("安排" + FieldTestProtocol.name(protocolID))
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("取消") { scheduling = false }.disabled(schedulingBusy) }
+        ToolbarItem(placement: .cancellationAction) { Button("关闭") { scheduling = false }.disabled(schedulingBusy) }
         ToolbarItem(placement: .confirmationAction) {
           Button(schedulingBusy ? "正在加入…" : "加入计划") {
             schedulingBusy = true
@@ -295,11 +298,7 @@ struct FieldTestCenterView: View {
   }
 
   private func row(_ title: String, _ value: String) -> some View {
-    HStack(alignment: .firstTextBaseline) {
-      Text(title).font(.subheadline).foregroundStyle(RAIColors.secondary)
-      Spacer(minLength: 12)
-      Text(value).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary).multilineTextAlignment(.trailing)
-    }
+    RAIFactRow(title: title, value: value)
   }
 }
 
@@ -343,7 +342,7 @@ struct FieldTestConfirmView: View {
                : FieldTestText.expected(s.segment.expectedStatus, protocol: protocolID)).font(.subheadline.weight(.semibold))
             .foregroundStyle(s.segment.invalid ? RAIColors.primary : RAIColors.graphite)
           if let v = s.segment.meanSpeedMPS {
-            Text("主段平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption).foregroundStyle(RAIColors.secondary)
+            Text("主段平均配速 " + FieldTestText.pace(speed: v) + "/km").font(.caption).foregroundStyle(RAIColors.secondary)
           }
         }.raiFormRow()
         if !s.segment.checks.isEmpty {
@@ -385,6 +384,7 @@ struct FieldTestConfirmView: View {
     .raiScreen()
     .tint(RAIColors.graphite)
     .navigationTitle("确认" + FieldTestProtocol.name(protocolID))
+    .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
       .task(id: selectedStart) { await load(selectedStart) }
       .onChange(of: startMinute) { old, new in
@@ -435,7 +435,7 @@ struct FieldTestResultView: View {
           if entry.updating { Text("服务器正在按这次测试重算，结果会自动更新，也可以下拉刷新。").font(.caption).foregroundStyle(RAIColors.secondary) }
           let seg = entry.segment
           Text("主段：第 \(Int(seg.startOffsetSeconds / 60))–\(Int((seg.startOffsetSeconds + seg.durationSeconds) / 60)) 分钟").font(.caption).foregroundStyle(RAIColors.primary)
-          if let v = seg.meanSpeedMPS { Text("平均配速 " + FieldTestText.pace(speed: v) + " /km").font(.caption).foregroundStyle(RAIColors.primary) }
+          if let v = seg.meanSpeedMPS { Text("平均配速 " + FieldTestText.pace(speed: v) + "/km").font(.caption).foregroundStyle(RAIColors.primary) }
           if let d = seg.distanceM { Text(String(format: "主段距离 %.2f 公里", d / 1000)).font(.caption).foregroundStyle(RAIColors.primary) }
           if let r = seg.halfSplitRatio { Text(String(format: "后半程 / 前半程速度 %.0f%%", r * 100)).font(.caption).foregroundStyle(RAIColors.primary) }
           Text(FieldTestProtocol.name(entry.protocol)).font(.caption).foregroundStyle(RAIColors.secondary)
@@ -447,7 +447,7 @@ struct FieldTestResultView: View {
         compare
         if let refreshError { Label(refreshError, systemImage: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary) }
       }.raiPagePadding()
-    }.navigationTitle("测试结果").raiScreen(.dusk)
+    }.navigationTitle("测试结果").navigationBarTitleDisplayMode(.inline).raiScreen(.dusk)
       .accessibilityIdentifier("screen.fieldTestResult")
       .refreshable { refreshError = await model.refreshFieldTestHistory() }
       .task(id: entry.effortID) {
@@ -471,9 +471,9 @@ struct FieldTestResultView: View {
       line("5K 预测", entry.before.map { RunningFitnessText.raceTime($0.prediction("5k")?.seconds) }, entry.after.map { RunningFitnessText.raceTime($0.prediction("5k")?.seconds) })
       line("10K 预测", entry.before.map { RunningFitnessText.raceTime($0.prediction("10k")?.seconds) }, entry.after.map { RunningFitnessText.raceTime($0.prediction("10k")?.seconds) })
       if entry.protocol == FieldTestProtocol.speed6 {
-        line("六区 Z5（旧口径）", entry.before.map { RunningFitnessText.zonePace($0.z5) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z5) ?? "--" })
+        line("无氧耐力区间（Z5）", entry.before.map { RunningFitnessText.zonePace($0.z5) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z5) ?? "--" })
       } else {
-        line("六区 Z4（旧口径）", entry.before.map { RunningFitnessText.zonePace($0.z4) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z4) ?? "--" })
+        line("阈值区间（Z4）", entry.before.map { RunningFitnessText.zonePace($0.z4) ?? "--" }, entry.after.map { RunningFitnessText.zonePace($0.z4) ?? "--" })
       }
       Text("测前取开跑前一天结束时的状态，测后取完跑当天的状态。" + (entry.before?.replayed == true ? "开跑前一天没有已发布结果，测前按当时的数据重新计算，不含阈值心率。" : ""))
         .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
@@ -481,10 +481,6 @@ struct FieldTestResultView: View {
   }
 
   private func line(_ title: String, _ before: String?, _ after: String?) -> some View {
-    HStack {
-      Text(title).font(.subheadline).foregroundStyle(RAIColors.secondary)
-      Spacer()
-      Text((before ?? "--") + " → " + (after ?? (entry.updating ? "更新中" : "--"))).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
-    }
+    RAIFactRow(title: title, value: (before ?? "--") + " → " + (after ?? (entry.updating ? "更新中" : "--")))
   }
 }

@@ -27,7 +27,6 @@
 		2FCC9D22C37F1C0D2FE992CE /* SyncCore in Frameworks */ = {isa = PBXBuildFile; productRef = C8231504354E85B393C73480 /* SyncCore */; };
 		33F9B9919F59EC183612D086 /* BackgroundTransfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA980D427771A33B8728C2F4 /* BackgroundTransfers.swift */; };
 		353B12124B591DCDBABED276 /* ProductUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 530A77CFC988CC9AC635D6A8 /* ProductUITests.swift */; };
-		674EB3A46AF0DDB5DC5EF08D /* TrainingHero.jpg in Resources */ = {isa = PBXBuildFile; fileRef = C5C0A45B04413EF2F308B1F3 /* TrainingHero.jpg */; };
 		89C129BE2CDB4A15AB10F72D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B632A3D38A794C21A055001A /* Assets.xcassets */; };
 		69A14B76ECBDB83F1149DA87 /* TrainingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D79734A29F98E7FF31585DA /* TrainingViews.swift */; };
 		74409469EFBA71F64DB591A7 /* RAITheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D573336D2D55F14E12765B60 /* RAITheme.swift */; };
@@ -102,7 +101,6 @@
 		BA980D427771A33B8728C2F4 /* BackgroundTransfers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTransfers.swift; sourceTree = "<group>"; };
 		B632A3D38A794C21A055001A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB111EA31F53F12B70600AFB /* RAIUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = RAIUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		C5C0A45B04413EF2F308B1F3 /* TrainingHero.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = TrainingHero.jpg; sourceTree = "<group>"; };
 		CC0CE59185A6582157B523D9 /* ProductModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductModel.swift; sourceTree = "<group>"; };
 		D573336D2D55F14E12765B60 /* RAITheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RAITheme.swift; sourceTree = "<group>"; };
 		DE18C52EB6E3A1E357E8DCB7 /* ClientConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientConfiguration.swift; sourceTree = "<group>"; };
@@ -205,7 +203,6 @@
 				50C22EC825B004D4C177125E /* SyncCoordinator.swift */,
 				6D79734A29F98E7FF31585DA /* TrainingViews.swift */,
 				D151AA110022334455667701 /* StatisticsView.swift */,
-				7CE264E120F439B2A03391B7 /* Resources */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -216,14 +213,6 @@
 				68F3632FDF17607E40D61DAA /* RAI */,
 			);
 			name = Packages;
-			sourceTree = "<group>";
-		};
-		7CE264E120F439B2A03391B7 /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				C5C0A45B04413EF2F308B1F3 /* TrainingHero.jpg */,
-			);
-			path = Resources;
 			sourceTree = "<group>";
 		};
 		D479B890E937547B7A20CD19 /* UITests */ = {
@@ -348,7 +337,6 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				674EB3A46AF0DDB5DC5EF08D /* TrainingHero.jpg in Resources */,
 				89C129BE2CDB4A15AB10F72D /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

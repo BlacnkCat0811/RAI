@@ -27,26 +27,29 @@ struct ArcGauge<Center: View>: View {
       let start = sweep > 180 ? 90 + (360 - sweep) / 2 : 180
       let mid = CGPoint(x: geo.size.width / 2, y: sweep > 180 ? geo.size.height / 2 : geo.size.height - lineWidth / 2)
       ZStack {
-        ForEach(Array(bands.enumerated()), id: \.offset) { index, band in
-          let low = index == 0 ? 0 : bands[index - 1].0
-          let gap = index == 0 ? 0 : 0.012
-          segment(low + gap, band.0).stroke(RAIChartStyle.track, style: stroke)
-          let filled = min(band.0, shown)
-          if filled > low + gap {
-            segment(low + gap, filled).stroke(band.1, style: stroke)
+        Group {
+          ForEach(Array(bands.indices), id: \.self) { index in
+            let band = bands[index]
+            let low = index == 0 ? 0 : bands[index - 1].0
+            let gap = index == 0 ? 0 : 0.012
+            segment(low + gap, band.0).stroke(RAIChartStyle.track, style: stroke)
+            let filled = min(band.0, shown)
+            if filled > low + gap {
+              segment(low + gap, filled).stroke(band.1, style: stroke)
+            }
+          }
+          if progress != nil {
+            let angle = Angle.degrees(start + shown * sweep).radians
+            RAIGaugeMarker(size: lineWidth + 5, strokeWidth: 2.5)
+              .position(x: mid.x + radius * cos(angle), y: mid.y + radius * sin(angle))
           }
         }
-        if progress != nil {
-          let angle = Angle.degrees(start + shown * sweep).radians
-          RAIGaugeMarker(size: lineWidth + 5, strokeWidth: 2.5)
-            .position(x: mid.x + radius * cos(angle), y: mid.y + radius * sin(angle))
-        }
+        .accessibilityHidden(true)
         center().position(x: mid.x, y: sweep > 180 ? mid.y : mid.y - radius * 0.32)
       }.frame(width: geo.size.width, height: geo.size.height)
     }
     .onAppear { animate() }
     .onChange(of: progress) { _, _ in animate() }
-    .accessibilityHidden(true)
   }
 
   private var stroke: StrokeStyle { StrokeStyle(lineWidth: lineWidth, lineCap: .round) }
@@ -101,8 +104,9 @@ struct DashboardTile<Content: View>: View {
 
 private func scoreCenter(_ score: Double?, caption: String) -> some View {
   VStack(spacing: 0) {
-    Text(ProductFormat.decimal(score)).font(.system(size: 30, weight: .bold, design: .rounded))
-      .monospacedDigit().foregroundStyle(RAIColors.primary).contentTransition(.numericText())
+    Text(ProductFormat.decimal(score)).font(.system(.title, design: .rounded, weight: .bold))
+      .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+      .foregroundStyle(RAIColors.primary).contentTransition(.numericText())
     Text(caption).font(.caption2).foregroundStyle(RAIColors.secondary)
   }
 }
@@ -156,18 +160,18 @@ struct HomeMetricGrid: View {
     let value = metric.presentationValue
     let score = value?.score
     return DashboardTile(title: "生理恢复", icon: "heart.fill") {
-      HStack(alignment: .firstTextBaseline, spacing: 3) {
-        Text(ProductFormat.decimal(score)).font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit()
-          .foregroundStyle(RAIColors.primary)
-        Text("分").font(.caption).foregroundStyle(RAIColors.secondary)
-        Spacer(minLength: 4)
-        if let level = ProductReasonText.recoveryLevel(value?.deviationLevel) {
-          let deviation = value?.deviationLevel != "normal"
-          Text(level).font(.caption2.weight(deviation ? .bold : .semibold))
-            .foregroundStyle(deviation ? RAIColors.primary : RAIColors.graphite)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(deviation ? RAIColors.statusAttentionFill : RAIColors.statusNormalFill, in: Capsule())
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+          Text(ProductFormat.decimal(score)).font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.7)
+            .foregroundStyle(RAIColors.primary)
+          Text("分").font(.caption).foregroundStyle(RAIColors.secondary)
+        }
+        if let level = ProductReasonText.recoveryLevel(value?.deviationLevel) {
+          RAITag(
+            text: level,
+            tone: value?.deviationLevel == "marked_deviation" ? .attention : (value?.deviationLevel == "mild_deviation" ? .emphasis : .neutral)
+          )
         }
       }
       ScoreLevelBar(score: score).frame(height: 14)
@@ -190,8 +194,9 @@ struct HomeMetricGrid: View {
     let score = value?.overall.score
     return DashboardTile(title: "跑力", icon: "figure.run") {
       ArcGauge(progress: score.map { $0 / 100 }, bands: RAIChartStyle.scoreBands, sweep: 180, lineWidth: 10) {
-        Text(ProductFormat.decimal(score, digits: 1)).font(.system(size: 28, weight: .bold, design: .rounded))
-          .monospacedDigit().foregroundStyle(RAIColors.primary)
+        Text(ProductFormat.decimal(score, digits: 1)).font(.system(.title2, design: .rounded, weight: .bold))
+          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
+          .foregroundStyle(RAIColors.primary)
       }.frame(height: 78).frame(maxWidth: .infinity).padding(.top, 14)
       HStack {
         Text("0"); Spacer(); Text("100")
@@ -213,7 +218,7 @@ struct HomeMetricGrid: View {
       if let value {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
           Text(ready ? "已就绪" : value.overflow ? ">168" : hoursText(value))
-            .font(.system(size: ready ? 26 : 30, weight: .bold, design: .rounded)).monospacedDigit()
+            .font(.system(ready ? .title2 : .title, design: .rounded, weight: .bold)).monospacedDigit()
             .foregroundStyle(RAIColors.primary)
             .minimumScaleFactor(0.6).lineLimit(1)
           if !ready { Text("小时").font(.caption).foregroundStyle(RAIColors.secondary) }
@@ -221,11 +226,11 @@ struct HomeMetricGrid: View {
         HoursRangeBar(range: value.range, remaining: value.remainingHours, horizon: horizon, overflow: value.overflow)
           .frame(height: 22)
         HStack {
-          Text("现在"); Spacer(); Text("\(Int(horizon)) h")
+          Text("现在"); Spacer(); Text("\(Int(horizon)) 小时")
         }.font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
         footer("距下一次高强度训练", color: RAIColors.secondary)
       } else {
-        Text("--").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(RAIColors.primary)
+        Text("--").font(.system(.title, design: .rounded, weight: .bold)).foregroundStyle(RAIColors.primary)
         footer(snapshot.sessionRecovery.map { AthleteModelCard.reason($0.envelope) } ?? "同步跑步后估计", color: RAIColors.secondary)
       }
       Spacer(minLength: 0)
@@ -269,19 +274,24 @@ struct HomeMetricGrid: View {
 /// the readiness ring.
 struct ScoreLevelBar: View {
   let score: Double?
+  private static let markerSize: CGFloat = 13
   var body: some View {
     GeometryReader { geo in
       let w = geo.size.width
+      let gap: CGFloat = 2
+      let usable = max(0, w - CGFloat(max(RAIChartStyle.scoreBands.count - 1, 0)) * gap)
       ZStack(alignment: .leading) {
-        HStack(spacing: 2) {
-          ForEach(Array(RAIChartStyle.scoreBands.enumerated()), id: \.offset) { i, band in
+        HStack(spacing: gap) {
+          ForEach(RAIChartStyle.scoreBands, id: \.0) { band in
+            let i = RAIChartStyle.scoreBands.firstIndex(where: { $0.0 == band.0 }) ?? 0
             let low = i == 0 ? 0 : RAIChartStyle.scoreBands[i - 1].0
-            Capsule().fill(band.1.opacity(0.45)).frame(width: max(0, (band.0 - low) * w - 2))
+            Capsule().fill(band.1.opacity(0.45)).frame(width: max(0, (band.0 - low) * usable))
           }
         }.frame(height: 6)
         if let score, score.isFinite {
-          RAIGaugeMarker(size: 13, strokeWidth: 2.5)
-            .offset(x: CGFloat(max(0, min(100, score)) / 100) * w - 6.5)
+          let frac = CGFloat(max(0, min(100, score)) / 100)
+          RAIGaugeMarker(size: Self.markerSize, strokeWidth: 2.5)
+            .offset(x: frac * max(0, w - Self.markerSize))
         }
       }.frame(maxHeight: .infinity)
     }.accessibilityHidden(true)
@@ -304,14 +314,19 @@ struct HoursRangeBar: View {
         if overflow {
           Capsule().fill(RAIChartStyle.accentLavender.opacity(0.45)).frame(height: 8)
         } else if let range {
+          let start = x(range.low)
+          let end = x(range.high)
+          let barWidth = min(w, max(8, end - start))
+          let barStart = min(start, max(0, w - barWidth))
           Capsule().fill(RAIChartStyle.accentBlue.opacity(0.35))
-            .frame(width: max(8, x(range.high) - x(range.low)), height: 8).offset(x: x(range.low))
+            .frame(width: barWidth, height: 8).offset(x: barStart)
         }
         if let remaining, !overflow {
-          Capsule().fill(RAIChartStyle.accentDeep).frame(width: 4, height: 18).offset(x: max(0, x(remaining) - 2))
+          Capsule().fill(RAIChartStyle.accentDeep).frame(width: 4, height: 18)
+            .offset(x: min(max(0, x(remaining) - 2), max(0, w - 4)))
         }
       }.frame(maxHeight: .infinity)
-    }
+    }.accessibilityHidden(true)
   }
 }
 
@@ -339,8 +354,8 @@ struct HomeLoadCard: View {
       }
       HStack(alignment: .bottom, spacing: 16) {
         VStack(alignment: .leading, spacing: 2) {
-          Text(ProductFormat.decimal(weekTotal)).font(.system(size: 40, weight: .bold, design: .rounded))
-            .monospacedDigit().foregroundStyle(RAIColors.primary)
+          Text(ProductFormat.decimal(weekTotal)).font(.system(.largeTitle, design: .rounded, weight: .bold))
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(RAIColors.primary)
           Text("近 7 天负荷").font(.caption).foregroundStyle(RAIColors.secondary)
         }.frame(minWidth: 92, alignment: .leading)
         weekBars.frame(height: 72)
@@ -348,9 +363,9 @@ struct HomeLoadCard: View {
       if let value, let acute = value.acute, let chronic = value.chronic {
         Divider().overlay(RAIColors.divider)
         HStack(spacing: 0) {
-          stat("短期", ProductFormat.decimal(acute), RAIColors.graphite)
+          stat("疲劳", ProductFormat.decimal(acute), RAIColors.graphite)
           Divider().overlay(RAIColors.divider).frame(height: 34)
-          stat("长期", ProductFormat.decimal(chronic), RAIColors.primary)
+          stat("体能", ProductFormat.decimal(chronic), RAIColors.primary)
           Divider().overlay(RAIColors.divider).frame(height: 34)
           stat("负荷比", chronic > 0 ? ProductFormat.decimal(acute / chronic * 100) + "%" : "--", RAIColors.primary)
         }
@@ -361,34 +376,45 @@ struct HomeLoadCard: View {
   }
 
   private var weekBars: some View {
-    HomeWeekBars(days: days, key: "load").accessibilityLabel("近 7 天每日负荷")
+    HomeWeekBars(days: days, key: "load")
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("近 7 天每日负荷")
   }
 
   private var trend: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    let datedPoints = points.compactMap { p -> (date: Date, fitness: Double?, fatigue: Double?)? in
+      guard let d = HomeDates.chartDay.date(from: p.day) else { return nil }
+      return (d, p.fitness, p.fatigue)
+    }
+    let latest = TrainingLoadSeries.latest(points)
+    return VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 12) {
         Text("近 30 天").font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
         Spacer()
-        legend("长期", RAIChartStyle.accentBlue, dashed: false)
-        legend("短期", RAIChartStyle.accentLavender, dashed: true)
+        legend("体能", RAIChartStyle.accentBlue, dashed: false)
+        legend("疲劳", RAIChartStyle.accentLavender, dashed: true)
       }
-      Chart(points) { point in
+      Chart(datedPoints, id: \.date) { point in
         if let v = point.fitness {
-          AreaMark(x: .value("日期", point.day), y: .value("长期", v))
+          AreaMark(x: .value("日期", point.date), y: .value("体能", v))
             .foregroundStyle(RAIChartStyle.accentAreaGradient)
             .interpolationMethod(.catmullRom)
-          LineMark(x: .value("日期", point.day), y: .value("长期", v), series: .value("系列", "长期"))
+          LineMark(x: .value("日期", point.date), y: .value("体能", v), series: .value("系列", "体能"))
             .foregroundStyle(RAIChartStyle.accentBlue)
             .lineStyle(StrokeStyle(lineWidth: 2))
             .interpolationMethod(.catmullRom)
         }
         if let v = point.fatigue {
-          LineMark(x: .value("日期", point.day), y: .value("短期", v), series: .value("系列", "短期"))
+          LineMark(x: .value("日期", point.date), y: .value("疲劳", v), series: .value("系列", "疲劳"))
             .foregroundStyle(RAIChartStyle.accentLavender).lineStyle(StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
             .interpolationMethod(.catmullRom)
         }
       }.chartXAxis(.hidden).chartYAxis(.hidden).frame(height: 70)
-        .accessibilityLabel("近 30 天长期与短期负荷趋势")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("近 30 天体能与疲劳趋势")
+        .accessibilityValue(
+          latest.map { "最新体能 \(ProductFormat.decimal($0.fitness))，疲劳 \(ProductFormat.decimal($0.fatigue))" } ?? "暂无数据"
+        )
     }
   }
 
@@ -414,16 +440,57 @@ struct HomeLoadCard: View {
   }
 }
 
+private struct ProportionalHStack: Layout {
+  let weights: [CGFloat]
+  var spacing: CGFloat = 2
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let totalWidth = proposal.width ?? 0
+    let widths = columnWidths(totalWidth: totalWidth, count: subviews.count)
+    let height = zip(subviews, widths).map { subview, width in
+      subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+    }.max() ?? 0
+    return CGSize(width: totalWidth, height: height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let widths = columnWidths(totalWidth: bounds.width, count: subviews.count)
+    var x = bounds.minX
+    for (subview, width) in zip(subviews, widths) {
+      subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+      x += width + spacing
+    }
+  }
+
+  private func columnWidths(totalWidth: CGFloat, count: Int) -> [CGFloat] {
+    guard count > 0 else { return [] }
+    let usable = max(0, totalWidth - CGFloat(max(count - 1, 0)) * spacing)
+    let sum = weights.prefix(count).reduce(0, +)
+    guard sum > 0 else { return Array(repeating: usable / CGFloat(count), count: count) }
+    return (0..<count).map { i in
+      let w = i < weights.count ? weights[i] : 0
+      return usable * (w / sum)
+    }
+  }
+}
+
 /// Acute ÷ chronic on a zoned track (low / optimal / high / very high).
 struct LoadRatioBar: View {
   let ratio: Double
   static let lower = 0.4, upper = 1.8
+  private static let markerSize: CGFloat = 13
   static let zones: [(Double, Color, String)] = [
     (0.8, RAIChartStyle.accentSky.opacity(0.45), "偏低"),
     (1.3, RAIChartStyle.accentBlue.opacity(0.75), "适宜"),
     (1.5, RAIChartStyle.accentLavender.opacity(0.6), "偏高"),
     (upper, RAIChartStyle.intensityPeak.opacity(0.75), "过高"),
   ]
+  private static var weights: [CGFloat] {
+    zones.enumerated().map { i, z in
+      let low = i == 0 ? lower : zones[i - 1].0
+      return CGFloat(max(0, z.0 - low))
+    }
+  }
   static func zone(_ ratio: Double) -> (color: Color, label: String) {
     let z = zones.first { ratio < $0.0 } ?? zones[zones.count - 1]
     return (z.1, z.2)
@@ -432,23 +499,23 @@ struct LoadRatioBar: View {
     VStack(alignment: .leading, spacing: 4) {
       GeometryReader { geo in
         let w = geo.size.width
-        let x = { (r: Double) in CGFloat((max(Self.lower, min(Self.upper, r)) - Self.lower) / (Self.upper - Self.lower)) * w }
+        let frac = CGFloat((max(Self.lower, min(Self.upper, ratio)) - Self.lower) / (Self.upper - Self.lower))
         ZStack(alignment: .leading) {
-          HStack(spacing: 2) {
-            ForEach(Array(Self.zones.enumerated()), id: \.offset) { i, z in
-              let low = i == 0 ? Self.lower : Self.zones[i - 1].0
-              Capsule().fill(z.1).frame(width: max(0, x(z.0) - x(low) - 2))
+          ProportionalHStack(weights: Self.weights, spacing: 2) {
+            ForEach(Self.zones, id: \.2) { z in
+              Capsule().fill(z.1)
             }
           }.frame(height: 6)
-          RAIGaugeMarker(size: 13, strokeWidth: 2.5)
-            .offset(x: x(ratio) - 6.5)
+          RAIGaugeMarker(size: Self.markerSize, strokeWidth: 2.5)
+            .offset(x: frac * max(0, w - Self.markerSize))
         }.frame(height: 14)
       }.frame(height: 14)
-      HStack {
-        ForEach(Array(Self.zones.enumerated()), id: \.offset) { _, z in
+      ProportionalHStack(weights: Self.weights, spacing: 2) {
+        ForEach(Self.zones, id: \.2) { z in
           let active = Self.zone(ratio).label == z.2
           Text(z.2).font(.caption2).foregroundStyle(active ? RAIColors.primary : RAIColors.secondary)
             .fontWeight(active ? .bold : .regular)
+            .lineLimit(1).minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity)
         }
       }
@@ -462,6 +529,7 @@ struct LoadRatioBar: View {
 /// Composition of recent load as horizontal bars, one per intensity class.
 struct HomeLoadFocusCard: View {
   let window: LoadFocusWindow
+  @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
     let b = window.buckets
     let rows: [(String, Double, Color)] = [
@@ -481,17 +549,29 @@ struct HomeLoadFocusCard: View {
         Text(lead.0 + "为主").font(.system(.title3, design: .rounded, weight: .bold)).foregroundStyle(RAIColors.primary)
       }
       ForEach(rows, id: \.0) { row in
-        HStack(spacing: 10) {
-          Text(row.0).font(.caption).foregroundStyle(RAIColors.secondary).frame(width: 72, alignment: .leading)
-          GeometryReader { geo in
-            ZStack(alignment: .leading) {
-              Capsule().fill(RAIChartStyle.track)
-              Capsule().fill(row.2).frame(width: max(row.1 > 0 ? 6 : 0, geo.size.width * row.1 / top))
+        Group {
+          if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 5) {
+              HStack {
+                Text(row.0).font(.caption).foregroundStyle(RAIColors.secondary)
+                Spacer(minLength: 8)
+                Text(ProductFormat.decimal(row.1)).font(.caption.weight(.semibold)).monospacedDigit()
+                  .foregroundStyle(RAIColors.primary)
+              }
+              focusBar(value: row.1, top: top, color: row.2)
             }
-          }.frame(height: 12)
-          Text(ProductFormat.decimal(row.1)).font(.caption.weight(.semibold)).monospacedDigit()
-            .foregroundStyle(RAIColors.primary)
-            .frame(width: 44, alignment: .trailing)
+          } else {
+            HStack(spacing: 10) {
+              Text(row.0).font(.caption).foregroundStyle(RAIColors.secondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(minWidth: 72, alignment: .leading)
+              focusBar(value: row.1, top: top, color: row.2)
+              Text(ProductFormat.decimal(row.1)).font(.caption.weight(.semibold)).monospacedDigit()
+                .foregroundStyle(RAIColors.primary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .frame(minWidth: 44, alignment: .trailing)
+            }
+          }
         }.accessibilityElement(children: .combine)
           .accessibilityValue(total > 0 ? "\(Int((row.1 / total * 100).rounded()))%" : "")
       }
@@ -499,6 +579,15 @@ struct HomeLoadFocusCard: View {
         Text("\(window.unknownWorkouts) 次跑步负荷未知，未计入").font(.caption2).foregroundStyle(RAIColors.secondary)
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
+  }
+
+  private func focusBar(value: Double, top: Double, color: Color) -> some View {
+    GeometryReader { geo in
+      ZStack(alignment: .leading) {
+        Capsule().fill(RAIChartStyle.track)
+        Capsule().fill(color).frame(width: min(geo.size.width, max(value > 0 ? 6 : 0, geo.size.width * value / top)))
+      }
+    }.frame(height: 12)
   }
 }
 
@@ -510,15 +599,22 @@ struct HomeWeekBars: View {
   @State private var appeared = false
   @Environment(\.accessibilityReduceMotion) private var reduced
   var body: some View {
-    let top = max(days.compactMap { $0.number(key) }.max() ?? 0, 1)
+    let entries = days.enumerated().map { idx, day in
+      let date = day.string("date")
+      return (id: date.isEmpty ? "day-\(idx)" : date, date: date, value: day.number(key) ?? 0)
+    }
+    let top = max(entries.map(\.value).max() ?? 0, 1)
     HStack(alignment: .bottom, spacing: 6) {
-      ForEach(Array(days.enumerated()), id: \.offset) { _, day in
-        let v = day.number(key) ?? 0
+      ForEach(entries, id: \.id) { entry in
+        let weekday = HomeDates.weekday(entry.date)
         VStack(spacing: 4) {
-          HomeLoadBar(fillHeight: v > 0 ? (appeared ? max(6, height * v / top) : 6) : 0)
+          HomeLoadBar(fillHeight: entry.value > 0 ? (appeared ? max(6, height * entry.value / top) : 6) : 0)
             .frame(width: 8, height: height)
-          Text(HomeDates.weekday(day.string("date"))).font(.caption2).foregroundStyle(RAIColors.secondary)
+          Text(weekday).font(.caption2).foregroundStyle(RAIColors.secondary)
         }.frame(maxWidth: .infinity)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("周\(weekday)")
+          .accessibilityValue("负荷 \(entry.value > 0 ? ProductFormat.decimal(entry.value) : "0")")
       }
     }.onAppear { if !appeared { withAnimation(reduced ? nil : .easeOut(duration: 0.5)) { appeared = true } } }
   }
@@ -574,34 +670,49 @@ private struct HomeLoadBar: View {
 struct HomeRecentWorkoutCard: View {
   let workout: ProductWorkout
   let route: [ProductCore.RoutePoint]?
+  @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
     let distance = workout.raw.number("distanceM")
     let duration = workout.raw.number("durationS")
     let pace = workout.metric("average_pace")
-    HStack(alignment: .center, spacing: 14) {
-      VStack(alignment: .leading, spacing: 6) {
+    let summary = VStack(alignment: .leading, spacing: 6) {
+      RAIFlowLayout(spacing: 6, lineSpacing: 3) {
         HStack(spacing: 6) {
           Image(systemName: "figure.run").font(.caption.weight(.bold)).foregroundStyle(RAIColors.onDark)
             .frame(width: 22, height: 22)
             .background { RAIDarkGlassSurface(shape: Circle()) }
+            .accessibilityHidden(true)
           Text(workout.title).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
-          Text(workout.date, format: .dateTime.month().day().hour().minute()).font(.caption2)
-            .foregroundStyle(RAIColors.secondary)
         }
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
-          Text(ProductFormat.distance(distance)).font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
-            .foregroundStyle(RAIColors.primary)
-          Text("公里").font(.caption).foregroundStyle(RAIColors.secondary)
-        }
-        HStack(spacing: 12) {
-          Label(ProductFormat.duration(duration), systemImage: "clock").labelStyle(.titleAndIcon)
-          if let pace, (distance ?? 0) > 0 {
-            Label(ProductFormat.pace(pace) + "/公里", systemImage: "speedometer")
-          }
-        }.font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
+        Text(workout.date, format: .dateTime.month().day().hour().minute()).font(.caption2)
+          .foregroundStyle(RAIColors.secondary)
       }
-      Spacer(minLength: 0)
-      RouteThumbnail(points: route).frame(width: 112, height: 96)
+      HStack(alignment: .firstTextBaseline, spacing: 3) {
+        Text(ProductFormat.distance(distance)).font(.system(.largeTitle, design: .rounded, weight: .bold))
+          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+          .foregroundStyle(RAIColors.primary)
+        Text("公里").font(.caption).foregroundStyle(RAIColors.secondary)
+      }
+      RAIFlowLayout(spacing: 12, lineSpacing: 4) {
+        Label(ProductFormat.duration(duration), systemImage: "clock").labelStyle(.titleAndIcon)
+        if let pace, (distance ?? 0) > 0 {
+          Label(ProductFormat.pace(pace) + "/公里", systemImage: "speedometer")
+        }
+      }.font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
+    }
+    Group {
+      if typeSize.isAccessibilitySize {
+        VStack(alignment: .leading, spacing: 12) {
+          summary
+          RouteThumbnail(points: route).frame(maxWidth: .infinity).frame(height: 120)
+        }
+      } else {
+        HStack(alignment: .center, spacing: 14) {
+          summary
+          Spacer(minLength: 0)
+          RouteThumbnail(points: route).frame(width: 112, height: 96)
+        }
+      }
     }.foregroundStyle(RAIColors.primary)
   }
 }
@@ -749,6 +860,17 @@ enum HomeDates {
     f.dateFormat = "yyyy-MM-dd"
     return f
   }()
+  /// A server day ("yyyy-MM-dd") as local midnight, for chart axes. Swift
+  /// Charts draws day ticks and labels in the current time zone; a UTC
+  /// midnight would sit hours off the grid (one day early west of UTC).
+  static let chartDay: DateFormatter = {
+    let f = DateFormatter()
+    f.calendar = Calendar(identifier: .gregorian)
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = .autoupdatingCurrent
+    f.dateFormat = "yyyy-MM-dd"
+    return f
+  }()
   static func weekday(_ date: String) -> String {
     guard let d = parser.date(from: date) else { return "" }
     var calendar = Calendar(identifier: .gregorian)
@@ -794,16 +916,26 @@ private struct DetailRow: View {
   let title: String, value: String
   var note: String?
   var emphasized = false
+  @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
     VStack(alignment: .leading, spacing: 2) {
-      HStack(alignment: .firstTextBaseline) {
+      layout {
         Text(title).font(.subheadline).foregroundStyle(RAIColors.primary)
-        Spacer(minLength: 8)
+          .fixedSize(horizontal: false, vertical: true)
+        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
         Text(value).font(.body.weight(emphasized ? .bold : .semibold)).monospacedDigit()
           .foregroundStyle(emphasized ? RAIColors.primary : RAIColors.graphite)
+          .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+          .fixedSize(horizontal: false, vertical: true)
       }
-      if let note { Text(note).font(.caption2).foregroundStyle(RAIColors.secondary) }
-    }.accessibilityElement(children: .combine)
+      if let note {
+        Text(note).font(.caption2).foregroundStyle(RAIColors.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
   }
 }
 
@@ -857,10 +989,13 @@ struct TrainingReadinessDetailView: View {
     return VStack(spacing: 10) {
       ArcGauge(progress: score.map { $0 / 100 }) {
         VStack(spacing: 0) {
-          Text(ProductFormat.decimal(score)).font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
+          Text(ProductFormat.decimal(score)).font(.system(.largeTitle, design: .rounded, weight: .bold))
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.55)
             .foregroundStyle(RAIColors.primary)
           Text("分").font(.caption).foregroundStyle(RAIColors.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("训练准备度 \(ProductFormat.decimal(score)) 分")
       }.frame(height: 150).frame(maxWidth: .infinity)
       if let score {
         RAITag(text: HomeMetricGrid.readinessLabel(score), tone: score < 50 ? .emphasis : .neutral)
@@ -904,6 +1039,7 @@ struct TrainingReadinessDetailView: View {
 /// Physiological recovery: the score and each input against its baseline.
 struct PhysiologicalRecoveryDetailView: View {
   let model: ProductModel
+  @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
     MetricDetailPage(model: model, title: "生理恢复", historyMetric: "physiologicalRecovery", id: "recovery") {
       if let snapshot = model.data.athlete, snapshot.supportsPresentation {
@@ -929,12 +1065,18 @@ struct PhysiologicalRecoveryDetailView: View {
       lines.append("昨夜数据不足：" + missing.map { Self.names[$0] ?? $0 }.joined(separator: "、"))
     }
     if value.sleepRelativeToHabit == true { lines.append("睡眠按你的个人习惯评估") }
+    let headerLayout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 4))
     return VStack(alignment: .leading, spacing: 10) {
-      HStack(alignment: .firstTextBaseline, spacing: 4) {
-        Text(ProductFormat.decimal(value.score)).font(.system(size: 44, weight: .bold, design: .rounded)).monospacedDigit()
-          .foregroundStyle(RAIColors.primary)
-        Text("分").font(.subheadline).foregroundStyle(RAIColors.secondary)
-        Spacer(minLength: 8)
+      headerLayout {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+          Text(ProductFormat.decimal(value.score)).font(.system(.largeTitle, design: .rounded, weight: .bold))
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+            .foregroundStyle(RAIColors.primary)
+          Text("分").font(.subheadline).foregroundStyle(RAIColors.secondary)
+        }
+        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
         if let level = ProductReasonText.recoveryLevel(value.deviationLevel) {
           RAITag(
             text: level,
@@ -1025,11 +1167,12 @@ struct SessionRecoveryDetailView: View {
     let ready = !value.overflow && (value.range?.high ?? value.remainingHours ?? 1) <= 0
     return VStack(alignment: .leading, spacing: 12) {
       Text("距下一次高强度训练").font(.subheadline).foregroundStyle(RAIColors.secondary)
-      Text(ready ? "已就绪" : value.text).font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit()
+      Text(ready ? "已就绪" : value.text).font(.system(.largeTitle, design: .rounded, weight: .bold))
+        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
         .foregroundStyle(RAIColors.primary)
       HoursRangeBar(range: value.range, remaining: value.remainingHours, horizon: 72, overflow: value.overflow)
         .frame(height: 24)
-      HStack { Text("现在"); Spacer(); Text("72 h") }.font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
+      HStack { Text("现在"); Spacer(); Text("72 小时") }.font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       if let readyAfter = value.readyAfter, !ready {
         DetailRow(title: "预计就绪", value: Date(timeIntervalSince1970: TimeInterval(readyAfter) / Self.unitsPerSecond(readyAfter))
           .formatted(.dateTime.month().day().weekday().hour().minute()))

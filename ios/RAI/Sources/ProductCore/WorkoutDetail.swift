@@ -676,3 +676,54 @@ public enum FiveZoneText {
     return ["Z1": "恢复", "Z2": "轻松", "Z3": "稳态", "Z4": "阈值", "Z5": "超阈"][zone] ?? zone
   }
 }
+
+/// User-facing labels for manual workout override fields. Unknown backend codes
+/// fall back to localized copy instead of surfacing raw English identifiers.
+public enum WorkoutOverrideText {
+  public static func eligibility(_ raw: String) -> String {
+    switch raw.lowercased() {
+    case "eligible", "include", "included": return "纳入"
+    case "conditional", "limited": return "有限纳入"
+    case "ineligible", "exclude", "excluded": return "不纳入"
+    case "default", "auto", "automatic": return "按默认规则"
+    default: return "已自定义"
+    }
+  }
+
+  public static func statisticsParticipation(_ raw: String) -> String {
+    switch raw.lowercased() {
+    case "include", "included", "participate", "full": return "计入统计"
+    case "exclude", "excluded", "none": return "不计入统计"
+    case "partial", "distance_only", "volume_only": return "部分计入"
+    case "default", "auto", "automatic": return "按默认规则"
+    default: return "已自定义"
+    }
+  }
+
+  public static func performanceProtocol(_ raw: String) -> String {
+    let key = raw.lowercased()
+    switch key {
+    case FieldTestProtocol.tt30, "tt30", "time_trial_30", "maximal_time_trial":
+      return FieldTestProtocol.name(FieldTestProtocol.tt30)
+    case FieldTestProtocol.speed6, "speed6", "speed_test":
+      return FieldTestProtocol.name(FieldTestProtocol.speed6)
+    case "rai.controlled25/1", "controlled25", "controlled_threshold":
+      return RunningFitnessText.effortName("controlled_threshold")
+    case "race", "threshold_test", "sprint_test":
+      return RunningFitnessText.effortName(key)
+    default:
+      return "已标注测试"
+    }
+  }
+
+  public static func conditionTag(_ raw: String) -> String {
+    let known: [String: String] = [
+      "hot": "高温", "heat": "高温", "cold": "寒冷", "humid": "潮湿",
+      "windy": "大风", "rain": "雨天", "hilly": "多坡", "trail": "越野",
+      "track": "操场", "treadmill": "跑步机", "altitude": "高原",
+      "tired": "疲劳", "fatigue": "疲劳", "sore": "酸痛", "sick": "生病",
+      "injured": "伤病", "recovered": "恢复良好", "race": "比赛",
+    ]
+    return known[raw.lowercased()] ?? raw
+  }
+}

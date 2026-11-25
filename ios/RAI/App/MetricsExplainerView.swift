@@ -69,7 +69,7 @@ struct MetricsExplainerView: View {
   ) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       CardHeading(title: title, icon: icon)
-      ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, text in
+      ForEach(paragraphs, id: \.self) { text in
         Text(text)
           .font(.subheadline)
           .foregroundStyle(RAIColors.primary)

@@ -329,3 +329,71 @@ func TestV4RecoveryOverflowProtectsCurrentAndNextWeek(t *testing.T) {
 		}
 	}
 }
+
+// A generated quality session moved to a later day and run there stays done
+// after that day passes: the frozen REST slot it replaced does not turn the
+// run into an unplanned one on the next day's regeneration.
+func TestV4MovedGeneratedQualityKeepsOutcomeNextDay(t *testing.T) {
+	in := v4Context("2026-11-16")
+	base, e := Generate(in)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var q Session
+	for _, s := range weekSessions(base, "2026-11-16") {
+		if s.Type == "TEMPO" || s.Type == "INTERVAL" {
+			q = s
+			break
+		}
+	}
+	if q.ID == "" {
+		t.Fatal("no generated quality session")
+	}
+	target := "2026-11-20"
+	if q.Date >= target {
+		t.Fatalf("quality session already on or after %s: %+v", target, q)
+	}
+	anchor := q
+	in.Overrides = []Override{{ID: "o1", SessionID: q.ID, Operation: "move", Path: "date", Value: []byte(fmt.Sprintf("%q", target)), Anchor: &anchor, Revision: 1, Status: "active"}}
+	outcome := func(b Base) string {
+		eff, e := ResolveEffectiveVersion(b, in.Overrides, MergeVersion)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, s := range eff.Sessions {
+			if s.ID == q.ID {
+				if s.Date != target {
+					t.Fatalf("moved session on %s, want %s", s.Date, target)
+				}
+				return s.Outcome
+			}
+		}
+		t.Fatal("moved session missing")
+		return ""
+	}
+	for _, asOf := range []string{"2026-11-17", "2026-11-18", "2026-11-19"} {
+		in = next(in, base, asOf)
+		if base, e = Generate(in); e != nil {
+			t.Fatal(e)
+		}
+	}
+	in = next(in, base, target)
+	in.Workouts = append(in.Workouts, Workout{ID: "moved-run", Date: target, DurationS: Ptr(q.DurationS)})
+	if base, e = Generate(in); e != nil {
+		t.Fatal(e)
+	}
+	checkV4(t, base)
+	if got := outcome(base); got != "done" {
+		t.Fatalf("on the day: outcome %q", got)
+	}
+	for _, asOf := range []string{"2026-11-21", "2026-11-23"} {
+		in = next(in, base, asOf)
+		if base, e = Generate(in); e != nil {
+			t.Fatal(e)
+		}
+		checkV4(t, base)
+		if got := outcome(base); got != "done" {
+			t.Fatalf("as of %s: outcome %q", asOf, got)
+		}
+	}
+}

@@ -55,6 +55,7 @@ enum UserFacingText {
       "dataset_retired": "此同步空间已停用，请用服务器地址和固定令牌重新连接",
       "no_active_dataset": "服务器尚未初始化同步空间",
       "session_identity_changed": "服务器数据已更换，正在自动重新连接",
+      "product_dataset_changed": "本机训练记录属于服务器上一个数据集，请在同步页重新同步",
       "session_not_active": "当前连接尚未启用或已停用",
       "session_handshake_mismatch": "服务器设备标识与连接链接不一致",
       "session_identity_conflict": "凭证与已保存的连接不一致，原连接已保留",
@@ -84,6 +85,7 @@ enum UserFacingText {
       "route_read_incomplete": "路线读取未完成，本条记录未上传",
       "invalid_time_range": "记录时间范围无效，本条记录未上传",
       "receipt_mismatch": "服务器返回结果异常，请重试",
+      "invalid_receipt": "服务器返回结果异常，稍后会重新提交",
       "invalid_response": "服务器返回结果异常",
       "invalid_training_override": "训练调整无效",
       "training_quality_on_goal_day": "目标比赛当天不能安排手动强度课",
@@ -256,6 +258,7 @@ final class ProductModel {
       return
     }
     #endif
+    var handshake: JSON?
     do {
       #if DEBUG && targetEnvironment(simulator)
         // A private test configuration points at a real isolated API. No
@@ -294,6 +297,7 @@ final class ProductModel {
       let client = RAIAPIClient(baseURL: secret.configuration.baseURL, token: secret.token)
       let productAPI = ProductAPI(client: client)
       let hello = try await productAPI.get("/v2/handshake")
+      handshake = hello
       try await bindProduct(secret: secret, api: productAPI, hello: hello,
         namespace: try ClientConfiguration.activeDescriptor()?.sessionID ?? "unconfigured")
     } catch let failure as UploadError {
@@ -306,6 +310,17 @@ final class ProductModel {
       case .receiptMismatch: code = "receipt_mismatch"
       }
       log.error("product_bootstrap_failure=\(code, privacy: .public)")
+      if code == "product_dataset_changed", let handshake {
+        // The server now serves another dataset than this session's journal.
+        // Let the sync model follow it; the follow rebuilds this model.
+        error = UserFacingText.error("session_identity_changed") + "。"
+        Task {
+          if await !SyncModel.shared.checkServerIdentity(handshake) {
+            self.error = "本地数据读取失败：\(UserFacingText.error(code))。"
+          }
+        }
+        return
+      }
       error = "本地数据读取失败：\(UserFacingText.error(code))。"
     } catch {
       log.error("product_bootstrap_local_code=\((error as NSError).code, privacy: .public)")
@@ -683,8 +698,12 @@ final class ProductModel {
       diagnosticsError = "进阶指标暂不可用，可下拉重试。"
     }
   }
+  var loadingMoreWorkouts = false
   func loadMore() async {
-    guard let api, !data.next.isEmpty else { return }
+    guard !loadingMoreWorkouts, let api, !data.next.isEmpty else { return }
+    loadingMoreWorkouts = true
+    error = nil
+    defer { loadingMoreWorkouts = false }
     do {
       let page = try await api.get("/v2/workouts", query: ["before": data.next])
       let known = Set(data.workouts.map(\.id))
@@ -905,11 +924,13 @@ final class ProductModel {
     guard !loading else { return false }
     // An earlier write the server never acknowledged goes first, on its own;
     // its idempotency key makes the resend safe. Only a conflict stops here.
+    var proposed = proposed
     if let earlier = pending, earlier != proposed {
       guard !conflict, await submit(earlier) else {
         if !conflict { self.error = "上一次修改还在等待提交，联网后会自动完成。" }
         return false
       }
+      proposed = proposed.rebased(after: earlier, plan: data.plan)
     }
     let command: ProductCommand
     do { command = try proposed.resolvingPending(pending) } catch {
@@ -996,7 +1017,10 @@ final class ProductModel {
   /// Returns true when nothing is left to resend.
   @discardableResult func resumePendingWrites() async -> Bool {
     guard api != nil, !loading else { return false }
-    if pendingModelInput != nil { _ = await retryModelInput(refreshing: false) }
+    if pendingModelInput != nil, let failure = await retryModelInput(refreshing: false), pendingModelInput == nil {
+      // A definitive refusal drops the input; say so instead of losing it silently.
+      error = failure
+    }
     if let pending, !conflict { _ = await submit(pending) }
     return pendingModelInput == nil && (pending == nil || conflict)
   }

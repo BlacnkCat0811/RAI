@@ -77,7 +77,11 @@ type v4 struct {
 	// previous content so the move keeps applying to the same session.
 	movedKey map[int]float64
 	pinned   map[int]Session
-	recs     []string
+	// movedDone: past slot -> duration of generated quality sessions the
+	// user moved there. Past days are frozen, so these only decide the
+	// outcome the REST slot hands to the moved session (outcomeKey).
+	movedDone map[int]float64
+	recs      []string
 }
 
 func generateV4(in Context) (Base, error) {
@@ -112,7 +116,7 @@ func (g *v4) idx(s string) (int, error) {
 func (g *v4) date(i int) string { return g.anchor.AddDate(0, 0, i).Format(layout) }
 
 func newV4(in Context) (*v4, error) {
-	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, userKey: map[int]float64{}, movedKey: map[int]float64{}, pinned: map[int]Session{}}
+	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, userKey: map[int]float64{}, movedKey: map[int]float64{}, pinned: map[int]Session{}, movedDone: map[int]float64{}}
 	g.loc, _ = time.LoadLocation(in.Timezone)
 	g.anchor, _ = time.ParseInLocation(layout, in.Config.StartDate, g.loc)
 	t, e := g.idx(in.AsOf)
@@ -1057,7 +1061,8 @@ func (g *v4) collectUserKeySessions() {
 		}
 	}
 	// Generated quality sessions the user moved to another day from today on
-	// are fixed there in the same way.
+	// are fixed there in the same way. Ones moved to a past day only keep
+	// that day's outcome on the moved session.
 	prev := make([]Session, 0, len(g.prevSessions))
 	for _, s := range g.prevSessions {
 		prev = append(prev, s)
@@ -1072,9 +1077,14 @@ func (g *v4) collectUserKeySessions() {
 			continue
 		}
 		orig, ok := g.prevSessions[s.Slot]
-		if i, e := g.idx(s.Date); e == nil && ok && i >= g.today && orig.ID == s.ID {
+		i, e := g.idx(s.Date)
+		switch {
+		case e != nil || !ok || orig.ID != s.ID:
+		case i >= g.today:
 			g.movedKey[i] += s.DurationS
 			g.pinned[s.Slot] = orig
+		default:
+			g.movedDone[i] += s.DurationS
 		}
 	}
 }
@@ -1086,6 +1096,18 @@ func (g *v4) fixedKey(i int) (float64, bool) {
 		return d, true
 	}
 	d, ok := g.movedKey[i]
+	return d, ok
+}
+
+// outcomeKey is fixedKey for scoring a day: it also knows the past days a
+// generated quality session was moved to. Without them, the day after such a
+// run scored its frozen REST slot as an unplanned run, and that "extra"
+// replaced the moved session's done or partial.
+func (g *v4) outcomeKey(i int) (float64, bool) {
+	if d, ok := g.fixedKey(i); ok {
+		return d, true
+	}
+	d, ok := g.movedDone[i]
 	return d, ok
 }
 
@@ -1547,7 +1569,7 @@ func (g *v4) run() (Base, error) {
 			}
 			x.Outcome = ""
 			if i < g.today || (i == g.today && g.runN[i] > 0) {
-				manual, userDay := g.fixedKey(i)
+				manual, userDay := g.outcomeKey(i)
 				switch {
 				case x.Type == "REST" && userDay && manual > 0:
 					// The day belongs to the user-added quality session; the

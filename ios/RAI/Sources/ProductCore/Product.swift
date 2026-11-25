@@ -324,6 +324,19 @@ public struct ProductCommand: Codable, Equatable, Sendable, Identifiable {
     guard path == other.path, let a = intent(self), let b = intent(other) else { return false }
     return a == b
   }
+  /// An override staged while an earlier override of this phone was still
+  /// unacknowledged carries the plan revision from before that write. Once
+  /// the earlier one is accepted, move this one onto the plan it produced;
+  /// otherwise the server refuses this phone's second edit as a conflict with
+  /// its own first. Anything else is returned unchanged.
+  public func rebased(after earlier: ProductCommand, plan: JSON) -> ProductCommand {
+    guard path.hasSuffix("/overrides"), earlier.path == path, body["expectedOverrideRevision"] != .null,
+      plan["overrideRevision"] != .null else { return self }
+    var fields = body.fields
+    fields["expectedOverrideRevision"] = plan["overrideRevision"]
+    return ProductCommand(path: path, body: .object(fields),
+      observedEffectiveID: plan["effective"].string("effectiveVersionID"))
+  }
   public func resolvingPending(_ pending: ProductCommand?) throws -> ProductCommand {
     guard pending == nil || pending == self else {
       throw SyncFailure.localState("resolve_pending_command_first")

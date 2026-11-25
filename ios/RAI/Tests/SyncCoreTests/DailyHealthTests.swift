@@ -70,7 +70,9 @@ private func dailyFixture() async throws -> (OutboxStore, URL) {
         #expect(try await store.dailyFlow(type).anchor == nil)
         let reopened = try OutboxStore(directory: directory)
         #expect(try await reopened.dailyFlow(type).pending?.hash == pending.hash)
-        #expect(uploader.state.withLock { $0.discarded.isEmpty })
+        // Only a 200 that failed receipt validation drops its cached response.
+        #expect(uploader.state.withLock { $0.discarded } == (mode == .wrongACK ? [pending.batchID] : []))
+        if mode == .wrongACK { #expect(try await reopened.dailyFlow(type).error == "invalid_receipt") }
         uploader.state.withLock { $0.mode = .success }
         #expect(try await DailyHealthDelivery(store: reopened, api: api).deliver(type, now: .distantFuture))
         #expect(try await reopened.dailyFlow(type).anchor == Data([42]))
@@ -142,6 +144,35 @@ private func dailyFixture() async throws -> (OutboxStore, URL) {
         try await reopened.stageDaily(type: type, previousAnchor: Data([7]), candidateAnchor: Data([8]), facts: [], deleted: [], observedAt: now, hasMore: false)
         let forwardPage = try #require(try await reopened.dailyFlow(type).pending)
         #expect(try JSON.decode(Data(contentsOf: await reopened.fileURL(forwardPage.file)))["queryEndUs"] == .null)
+    }
+    @Test func historyFlowWithMorePagesIsDeliveryWorkUntilPermanentlyFailed() async throws {
+        let (store, directory) = try await dailyFixture(); defer { try? FileManager.default.removeItem(at: directory) }
+        let type = DailyHealth.rhr
+        _ = try await store.dailyFlow(type, now: Date().addingTimeInterval(-30 * 86_400))
+        try await store.stageDaily(type: type, previousAnchor: nil, candidateAnchor: Data([1]), facts: [], deleted: [], observedAt: Date(), hasMore: false)
+        let page = try #require(try await store.dailyFlow(type).pending)
+        #expect(DailyHealth.hasDeliveryWork(await store.snapshot()))
+        try await store.acknowledgeDaily(type: type, receipt: dailyACK(Data(contentsOf: await store.fileURL(page.file))))
+        #expect(!DailyHealth.hasDeliveryWork(await store.snapshot()))
+        // A round that hits its deadline right after a history ACK leaves more
+        // pages and none staged. The foreground scan only discovers forward
+        // flows, so this must still start a round.
+        let key = try #require(try await store.ensureDailyHistory(type))
+        try await store.stageDaily(type: key, previousAnchor: nil, candidateAnchor: Data([2]), facts: [], deleted: [], observedAt: Date(), hasMore: true)
+        let first = try #require(try await store.dailyFlow(key).pending)
+        try await store.acknowledgeDaily(type: key, receipt: dailyACK(Data(contentsOf: await store.fileURL(first.file))))
+        let history = try await store.dailyFlow(key)
+        #expect(history.pending == nil && history.hasMore)
+        #expect(DailyHealth.hasDeliveryWork(await store.snapshot()))
+        // A server without history: the permanent code stops both the round
+        // and the fast rescan for it.
+        try await store.dailyFailure(key, code: "unsupported_capability")
+        #expect(!DailyHealth.hasDeliveryWork(await store.snapshot()))
+        #expect(try await store.dailyFlow(key).nextOpportunity(now: Date(), wakeGeneration: await store.snapshot().dailyWakeGeneration ?? 0) == nil)
+        // Staging the next page once history is accepted again clears it.
+        try await store.stageDaily(type: key, previousAnchor: Data([2]), candidateAnchor: Data([3]), facts: [], deleted: [], observedAt: Date(), hasMore: false)
+        #expect(try await store.dailyFlow(key).error == nil)
+        #expect(DailyHealth.hasDeliveryWork(await store.snapshot()))
     }
     @Test func noHistoryFlowWhenForwardFlowAlreadyReachesBack() async throws {
         let (store, directory) = try await dailyFixture(); defer { try? FileManager.default.removeItem(at: directory) }

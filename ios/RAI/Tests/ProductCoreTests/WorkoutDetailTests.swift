@@ -197,6 +197,27 @@ struct WorkoutDetailTests {
     #expect(zones.paceBand("Z2")?.fastPaceSecondsPerKm == 333.3)
     #expect(RunningFitnessText.zoneName("Z2") == "有氧耐力")
   }
+
+  @Test func localizesManualOverrideValues() {
+    #expect(WorkoutOverrideText.eligibility("eligible") == "纳入")
+    #expect(WorkoutOverrideText.eligibility("excluded") == "不纳入")
+    #expect(WorkoutOverrideText.eligibility("conditional") == "有限纳入")
+    #expect(WorkoutOverrideText.eligibility("unknown_future_flag") == "已自定义")
+
+    #expect(WorkoutOverrideText.statisticsParticipation("included") == "计入统计")
+    #expect(WorkoutOverrideText.statisticsParticipation("excluded") == "不计入统计")
+    #expect(WorkoutOverrideText.statisticsParticipation("partial") == "部分计入")
+    #expect(WorkoutOverrideText.statisticsParticipation("future_mode") == "已自定义")
+
+    #expect(WorkoutOverrideText.performanceProtocol(FieldTestProtocol.tt30) == "30 分钟计时跑")
+    #expect(WorkoutOverrideText.performanceProtocol(FieldTestProtocol.speed6) == "6 分钟速度测试")
+    #expect(WorkoutOverrideText.performanceProtocol("rai.controlled25/1") == "25 分钟阈值稳定跑")
+    #expect(WorkoutOverrideText.performanceProtocol("race") == "比赛")
+    #expect(WorkoutOverrideText.performanceProtocol("rai.future/9") == "已标注测试")
+
+    #expect(WorkoutOverrideText.conditionTag("hot") == "高温")
+    #expect(WorkoutOverrideText.conditionTag("逆风") == "逆风")
+  }
 }
 
 struct WorkoutPaceAnalysisContractTests {
@@ -255,6 +276,48 @@ struct MapCoordinateTests {
       let unchanged = MapCoordinate.forMapDisplay(latitude: lat, longitude: lon)
       #expect(!MapCoordinate.isInMainlandChina(latitude: lat, longitude: lon))
       #expect(unchanged.latitude == lat && unchanged.longitude == lon)
+    }
+  }
+
+  /// Border cities on both sides of the HK, Macau, Taiwan-strait and
+  /// Yalu/Tumen lines (synthetic reference points, a few hundred metres from
+  /// the line where the two sides face each other).
+  @Test func borderLandmarksLandOnTheirOwnSide() {
+    let mainland: [(String, Double, Double)] = [
+      ("Shekou Sea World", 22.4830, 113.9160), ("Chiwan", 22.4660, 113.8820),
+      ("Shenzhen Bay Park", 22.5100, 113.9600), ("Futian mangroves", 22.5250, 114.0100),
+      ("Huanggang port", 22.5240, 114.0760), ("Luohu port", 22.5330, 114.1130),
+      ("Wenjindu", 22.5400, 114.1270), ("Liantang port", 22.5580, 114.1640),
+      ("Yantian port", 22.5670, 114.2700), ("Dameisha", 22.5950, 114.3000),
+      ("Nan'ao", 22.5350, 114.4800), ("Neilingding", 22.4100, 113.8000),
+      ("Gongbei port", 22.2190, 113.5490), ("Wanzai", 22.1980, 113.5270),
+      ("Hengqin port", 22.1400, 113.5460), ("Shizimen", 22.1700, 113.5350),
+      ("HZMB Zhuhai port", 22.2140, 113.5860),
+      ("Nanri Island", 25.2100, 119.4800), ("Pingtan", 25.5000, 119.7900), ("Tangyu", 25.3300, 119.7000),
+      ("Dandong", 40.1300, 124.3900), ("Hushan Great Wall", 40.2250, 124.5200),
+      ("Ji'an", 41.1250, 126.1800), ("Linjiang", 41.8100, 126.9100),
+      ("Changbai", 41.4200, 128.1900), ("Tumen", 42.9650, 129.8400),
+      ("Hunchun", 42.8700, 130.3600), ("Fangchuan", 42.4300, 130.6000),
+    ]
+    for (name, lat, lon) in mainland {
+      #expect(MapCoordinate.isInMainlandChina(latitude: lat, longitude: lon), "\(name)")
+    }
+    let outside: [(String, Double, Double)] = [
+      ("Lau Fau Shan", 22.4680, 113.9830), ("Tin Shui Wai", 22.4600, 114.0000),
+      ("Mai Po", 22.4900, 114.0400), ("Lok Ma Chau", 22.5110, 114.0700),
+      ("Lo Wu", 22.5260, 114.1120), ("Kwu Tung", 22.5000, 114.1000),
+      ("Sheung Shui", 22.5000, 114.1300), ("Kat O", 22.5400, 114.3000),
+      ("Tung Ping Chau", 22.5450, 114.4300), ("Tai O", 22.2500, 113.8600),
+      ("Portas do Cerco", 22.2150, 113.5490), ("Macau Tower", 22.1796, 113.5367),
+      ("A-Ma Temple", 22.1860, 113.5310), ("Taipa", 22.1570, 113.5550),
+      ("Macau airport", 22.1500, 113.5900), ("Hac Sa", 22.1180, 113.5780),
+      ("Penghu", 23.5700, 119.5800), ("Hualien", 23.9800, 121.6100),
+      ("Kinmen", 24.4300, 118.3200), ("Lieyu", 24.4300, 118.2400),
+      ("Matsu Nangan", 26.1550, 119.9400),
+      ("Kanggye", 40.9700, 126.6000), ("Chongjin", 41.7900, 129.7800), ("Rason", 42.2500, 130.3000),
+    ]
+    for (name, lat, lon) in outside {
+      #expect(!MapCoordinate.isInMainlandChina(latitude: lat, longitude: lon), "\(name)")
     }
   }
 

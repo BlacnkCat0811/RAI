@@ -415,9 +415,23 @@ func (s *Store) ReadFieldTestGuide(ctx context.Context, p syncing.Principal, pro
 	if recent != nil && !rf.ValidRecentPerformance(*recent) {
 		return out, am.ErrRecentPerformance
 	}
-	snap, err := s.ReadAthleteProductV4(ctx, p, at)
+	if !syncing.ValidID(p.DatasetID) || at.IsZero() {
+		return out, ErrModelProjection
+	}
+	// One snapshot for the model state, heart-rate settings and test history,
+	// so a publication or settings change in between cannot mix two states.
+	// The bound is the athlete read's own.
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tx, err := fieldTestReadTx(ctx, s)
 	if err != nil {
 		return out, err
+	}
+	defer tx.Rollback(ctx)
+	step, started := "model_context", time.Now()
+	snap, err := readAthleteProductV4Tx(ctx, tx, p, at, func(s string) { step, started = s, time.Now() })
+	if err != nil {
+		return out, modelReadError(err, step, started)
 	}
 	var params rf.Params
 	var threshold rf.Dimension
@@ -426,7 +440,7 @@ func (s *Store) ReadFieldTestGuide(ctx context.Context, p syncing.Principal, pro
 		params, threshold, freshness = m.Value.Params, m.Value.Dimensions.Threshold, m.Value.Freshness
 	}
 	out.Pacing = rf.SuggestTestPacing(protocol, params, threshold, freshness, recent)
-	hr, err := s.HRSettings(ctx, p)
+	hr, err := hrSettingsTx(ctx, tx, p, time.Now())
 	if err != nil {
 		return out, err
 	}
@@ -441,7 +455,7 @@ func (s *Store) ReadFieldTestGuide(ctx context.Context, p syncing.Principal, pro
 	if m := snap.SessionRecovery; m != nil && m.Value != nil && m.Value.RemainingHours != nil && *m.Value.RemainingHours > 0 {
 		out.Checks = append(out.Checks, am.FieldTestGuideCheck{Code: "high_intensity_recovery_pending", Level: "advice"})
 	}
-	last, err := s.lastCountedFieldTest(ctx, p, protocol, at)
+	last, err := lastCountedFieldTest(ctx, tx, p, protocol, at)
 	if err != nil {
 		return out, err
 	}
@@ -460,17 +474,12 @@ func (s *Store) ReadFieldTestGuide(ctx context.Context, p syncing.Principal, pro
 	}
 	out.Due = rf.TestDueStatus(out.DaysSinceLast)
 	out.WatchWorkout = fieldTestWatchWorkout(pr, out.Pacing)
-	return out, nil
+	return out, tx.Commit(ctx)
 }
 
 // lastCountedFieldTest only reads published evidence. The guide does not need
 // test diagnostics, thresholds or any replay of the before-state.
-func (s *Store) lastCountedFieldTest(ctx context.Context, p syncing.Principal, protocol string, at time.Time) (time.Time, error) {
-	tx, err := fieldTestReadTx(ctx, s)
-	if err != nil {
-		return time.Time{}, err
-	}
-	defer tx.Rollback(ctx)
+func lastCountedFieldTest(ctx context.Context, tx pgx.Tx, p syncing.Principal, protocol string, at time.Time) (time.Time, error) {
 	act, err := activeFitnessRelease(ctx, tx, p.DatasetID)
 	if err != nil {
 		return time.Time{}, err
@@ -495,10 +504,10 @@ func (s *Store) lastCountedFieldTest(ctx context.Context, p syncing.Principal, p
 	}
 	for _, t := range tests {
 		if !t.end.After(at) && t.hasEvidence(states[t.afterDay(loc)]) {
-			return t.start, tx.Commit(ctx)
+			return t.start, nil
 		}
 	}
-	return time.Time{}, tx.Commit(ctx)
+	return time.Time{}, nil
 }
 
 // fieldTestWatchWorkout: warm-up, one timed main step (average-speed alert

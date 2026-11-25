@@ -74,6 +74,22 @@ public actor WorkoutUploadJournal {
         var next = try load(); next[workoutID] = entry; try commit(next)
         return entry
     }
+    /// Forgets a prepared upload the server refused for its content, with its
+    /// body. Keeping it would resend the same refused bytes forever, even after
+    /// an App update that builds them differently; the next attempt reads
+    /// HealthKit again. Accepted entries and other identities stay.
+    public func discard(_ entry: PreparedWorkoutUpload) throws {
+        var next = try load()
+        guard let current = next[entry.workoutID], current.identity == entry.identity, current.receipt == nil else { return }
+        next[entry.workoutID] = nil
+        try commit(next)
+        reclaim(entry)
+    }
+    /// Server answers that refuse the bytes themselves. Authentication, rate
+    /// limits, timeouts and server errors keep the exact bytes for the retry.
+    public static func refusesContent(_ failure: UploadError) -> Bool {
+        [400, 409, 413, 422].contains(failure.status)
+    }
     public func complete(_ entry: PreparedWorkoutUpload, receipt: JSON) throws {
         _ = try WorkoutIngestStatus(receipt: receipt, workoutID: entry.workoutID)
         var next = try load()

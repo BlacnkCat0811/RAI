@@ -78,6 +78,17 @@ func (s *Store) ReadAthleteProductV4(ctx context.Context, p syncing.Principal, a
 	}
 	defer tx.Rollback(ctx)
 	step, started = "model_context", time.Now()
+	out, err := readAthleteProductV4Tx(ctx, tx, p, at, func(s string) { step, started = s, time.Now() })
+	if err != nil {
+		return out, err
+	}
+	step, started = "commit", time.Now()
+	return out, tx.Commit(ctx)
+}
+
+// readAthleteProductV4Tx is ReadAthleteProductV4 inside the caller's
+// read-only transaction. mark reports each step for error attribution.
+func readAthleteProductV4Tx(ctx context.Context, tx pgx.Tx, p syncing.Principal, at time.Time, mark func(string)) (am.AthleteModelSnapshot, error) {
 	out, c, err := readModelContext(ctx, tx, p.DatasetID, "active", at)
 	if err != nil {
 		return out, err
@@ -86,13 +97,12 @@ func (s *Store) ReadAthleteProductV4(ctx context.Context, p syncing.Principal, a
 		return out, am.ErrNotActivated
 	}
 	out = am.NewSnapshotV4(at.UnixMicro(), c.revision, c.timezone, out.CalendarDate, c.assignment)
-	step, started = "published_stack", time.Now()
+	mark("published_stack")
 	out, err = readPublishedModelStack(ctx, tx, p.DatasetID, "active", c.assignment.StackID, out, c, at)
 	if err != nil {
 		return am.AthleteModelSnapshot{}, err
 	}
-	step, started = "commit", time.Now()
-	return out, tx.Commit(ctx)
+	return out, nil
 }
 
 // readPublishedModelStack projects the newest clean day-stack publication of

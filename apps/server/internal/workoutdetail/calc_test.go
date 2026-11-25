@@ -111,6 +111,9 @@ func TestBuildSplitsRejectsStartupAltitudeDriftWithoutAffectingNormalHills(t *te
 	if !strings.Contains(strings.Join(splits[0].Grade.ReasonCodes, ","), "elevation_startup_drift") {
 		t.Fatalf("missing elevation_startup_drift reason: %+v", splits[0].Grade.ReasonCodes)
 	}
+	if g := splits[0].Grade; g.GainMeters != nil || g.LossMeters != nil || g.ElevationChangeMeters != nil {
+		t.Fatalf("startup drift should not be reported as terrain: %+v", g)
+	}
 	if grade == nil || grade.CoveredSplits != 0 || grade.GradeAdjustedPaceSPerKm != nil {
 		t.Fatalf("summary GAP should stay nil when only split drifted: %+v", grade)
 	}
@@ -508,4 +511,30 @@ func deref(v *float64) any {
 		return nil
 	}
 	return *v
+}
+
+// Flat-ground jitter does not pile up as split climb: splits use the same
+// smoothing and hysteresis as the workout's route climb.
+func TestSplitGainIgnoresAltitudeJitter(t *testing.T) {
+	start := int64(1_700_000_000_000_000)
+	end := start + 600*1_000_000
+	speed := []Observation{{Type: RunningSpeed, StartUs: start, EndUs: end, Value: 2000.0 / 600.0, Unit: "m/s"}}
+	route := make([]RouteSample, 0, 601)
+	for sec := 0; sec <= 600; sec++ {
+		alt := 20.0 + []float64{0, 1.2, -0.8, 1.5, -1.1}[sec%5]
+		route = append(route, RouteSample{AtUs: start + int64(sec)*1_000_000, Latitude: 23.12 + float64(sec)*0.00003, Longitude: 113.37,
+			AltitudeM: Ptr(alt), VerticalAccuracyM: Ptr(2.5), SpeedMPS: Ptr(2000.0 / 600.0)})
+	}
+	splits, grade, _ := BuildSplits(start, end, 2000, speed, nil, nil, route)
+	if len(splits) != 2 || grade == nil || grade.GainMeters == nil {
+		t.Fatalf("splits %+v grade %+v", splits, grade)
+	}
+	for _, s := range splits {
+		if s.Grade == nil || s.Grade.GainMeters == nil || *s.Grade.GainMeters > 1 || s.Grade.LossMeters == nil || *s.Grade.LossMeters > 1 {
+			t.Fatalf("jitter counted as climb: %+v", s.Grade)
+		}
+	}
+	if *grade.GainMeters > 2 {
+		t.Fatalf("summary climb from jitter: %v", *grade.GainMeters)
+	}
 }

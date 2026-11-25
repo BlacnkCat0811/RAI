@@ -1,15 +1,19 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.29.0
+  version: 1.29.1
   description: >-
-    Protocol 6 HealthKit Workout upload: foreground, user-initiated only. Each
-    explicit sync performs one handshake, then per selected Workout one
-    HealthKit read, one protocol-6 JSON document and one POST. Launch,
-    foreground return and HealthKit changes never upload automatically. A 200
-    from the ingest endpoint is durable acceptance of the raw bytes; the client
-    does not pre-read status, retry, poll analysis or use a persistent Workout
-    upload queue. The runtime handshake is authoritative for enabled
+    Protocol 6 HealthKit Workout upload. The client sends new runs by itself
+    on launch, foreground return and HealthKit Workout changes (plus one later
+    copy of a run first sent soon after it ended); older history is sent on
+    request. Per Workout it reads HealthKit once, journals the exact
+    protocol-6 multipart bytes and POSTs them; retries resend the same bytes
+    and identity, and a content refusal (400/409/413/422) drops them so the
+    next attempt reads HealthKit again. A 200 from the ingest endpoint is
+    durable acceptance of the raw bytes; server-side parsing happens after it,
+    so the client reads the batch status endpoint to surface later
+    rejections. Ingests, daily facts and VO2 facts share the per-device upload
+    request budget. The runtime handshake is authoritative for enabled
     capabilities and numeric limits. A partial change notification endpoint
     exists; complete changefeed is not supported yet. Versioned asynchronous
     analysis and current-result queries are supported.

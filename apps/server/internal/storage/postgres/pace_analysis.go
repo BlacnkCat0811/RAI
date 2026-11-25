@@ -168,8 +168,14 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	var raw *wf.RawWorkoutSnapshot
 	var err error
 	if pre == nil || pre.readTime {
-		// Read-time review: share the snapshot across reopenings.
-		raw, err = cachedStackRaw(ctx, tx, dataset, "", id, generation)
+		// Read-time review: share the snapshot across reopenings and with the
+		// detail page, which loads it under the active stack. The stack only
+		// adds deletion-barrier references the review never reads.
+		stack := ""
+		if rel != nil {
+			stack = rel.stack
+		}
+		raw, err = cachedStackRaw(ctx, tx, dataset, stack, id, generation)
 	} else {
 		raw, err = stackRaw(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, "", id, captured, 0)
 	}

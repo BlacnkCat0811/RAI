@@ -5,6 +5,7 @@ import SyncCore
 struct TrainingView: View {
   @Bindable var model: ProductModel
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var date = ""
   @State private var create = false
   @State private var editGoal = false
@@ -98,8 +99,10 @@ struct TrainingView: View {
                         .overlay { cellShape.strokeBorder(RAIColors.divider, lineWidth: 0.5) }
                     }
                   }
-                }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("training.date." + day)
-                  .containerRelativeFrame(.horizontal, count: 7, spacing: Self.dateSpacing)
+                }.buttonStyle(RAIPressStyle())
+                  .accessibilityAddTraits(isSelected ? .isSelected : [])
+                  .accessibilityIdentifier("training.date." + day)
+                  .containerRelativeFrame(.horizontal, count: typeSize.isAccessibilitySize ? 4 : 7, spacing: Self.dateSpacing)
                   .id(day)
               }
             }.scrollTargetLayout()
@@ -241,10 +244,10 @@ struct AdaptivePlanCard: View {
         let phases = phaseRuns
         if phases.count > 1 {
           RAIFlowLayout(spacing: 6, lineSpacing: 6) {
-            ForEach(Array(phases.enumerated()), id: \.offset) { i, run in
+            ForEach(phases) { run in
               RAITag(
                 text: "\(AdaptivePlanText.phase(run.phase)) \(run.weeks)周",
-                tone: i == 0 ? .emphasis : .neutral
+                tone: run.isFirst ? .emphasis : .neutral
               )
             }
           }
@@ -262,14 +265,20 @@ struct AdaptivePlanCard: View {
       }.buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("training.editGoal")
     }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass(.prominent)
   }
+  struct PhaseRun: Identifiable {
+    let id: String
+    let phase: String
+    var weeks: Int
+    let isFirst: Bool
+  }
   /// Consecutive weeks of the same phase from this week on.
-  var phaseRuns: [(phase: String, weeks: Int)] {
-    var out: [(phase: String, weeks: Int)] = []
+  var phaseRuns: [PhaseRun] {
+    var out: [PhaseRun] = []
     for w in plan.weeks where ["current", "next", "outline"].contains(w.detail) {
       if let last = out.last, last.phase == w.phase {
         out[out.count - 1].weeks += 1
       } else {
-        out.append((w.phase, 1))
+        out.append(PhaseRun(id: "\(out.count)-\(w.phase)", phase: w.phase, weeks: 1, isFirst: out.isEmpty))
       }
     }
     return out
@@ -482,7 +491,11 @@ struct SessionDetail: View {
             Text(fallback).font(.subheadline).foregroundStyle(RAIColors.secondary)
               .accessibilityIdentifier("session.pace.fallback")
           }
-          ForEach(Array(current.raw["steps"].list.enumerated()), id: \.offset) { _, step in
+          let steps = current.raw["steps"].list.enumerated().map {
+            (id: "\($0.offset)-\($0.element.string("kind"))", step: $0.element)
+          }
+          ForEach(steps, id: \.id) { item in
+            let step = item.step
             HStack(alignment: .firstTextBaseline) {
               Text(stepTitle(step.string("kind"))).font(.subheadline.weight(.semibold))
                 .foregroundStyle(RAIColors.primary)
@@ -536,6 +549,8 @@ struct SessionDetail: View {
                       await model.loadAudit()
                     }
                   }.font(.subheadline.weight(.medium)).foregroundStyle(RAIColors.primary)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
                     .accessibilityIdentifier("session.revoke")
                 }
               }
@@ -811,12 +826,15 @@ struct SessionEditor: View {
           }.raiFormRow()
         }
       }.scrollContentBackground(.hidden)
+      .scrollDismissesKeyboard(.interactively)
+      .raiKeyboardDoneToolbar()
       .listRowSeparatorTint(RAIColors.divider)
       .raiScreen()
       .navigationTitle(
         operation == "add"
           ? "添加训练" : operation == "move" ? "调整日期" : operation == "skip" ? "跳过训练" : "编辑训练"
       )
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
         ToolbarItem(placement: .confirmationAction) {
@@ -911,26 +929,58 @@ struct SessionEditor: View {
   }
 }
 enum DateOnly {
-  static func formatter() -> DateFormatter {
-    let f = DateFormatter()
-    f.calendar = Calendar(identifier: .gregorian)
-    f.locale = Locale(identifier: "en_US_POSIX")
-    f.timeZone = .current
-    f.dateFormat = "yyyy-MM-dd"
-    return f
+  private final class Cache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var iso: DateFormatter?
+    private var displays: [String: DateFormatter] = [:]
+
+    func isoString(_ date: Date) -> String {
+      lock.withLock { isoFormatter().string(from: date) }
+    }
+
+    func isoDate(_ value: String) -> Date? {
+      lock.withLock { isoFormatter().date(from: value) }
+    }
+
+    func display(_ value: String, pattern: String) -> String {
+      lock.withLock {
+        guard let date = isoFormatter().date(from: value) else { return value }
+        let key = "\(pattern)|\(TimeZone.current.identifier)"
+        let formatter: DateFormatter
+        if let cached = displays[key] {
+          formatter = cached
+        } else {
+          let f = DateFormatter()
+          f.calendar = Calendar(identifier: .gregorian)
+          f.locale = Locale(identifier: "zh_CN")
+          f.timeZone = .current
+          f.dateFormat = pattern
+          displays[key] = f
+          formatter = f
+        }
+        return formatter.string(from: date)
+      }
+    }
+
+    private func isoFormatter() -> DateFormatter {
+      if let iso, iso.timeZone == .current { return iso }
+      let f = DateFormatter()
+      f.calendar = Calendar(identifier: .gregorian)
+      f.locale = Locale(identifier: "en_US_POSIX")
+      f.timeZone = .current
+      f.dateFormat = "yyyy-MM-dd"
+      iso = f
+      return f
+    }
   }
-  static func string(_ date: Date) -> String { formatter().string(from: date) }
+
+  private static let cache = Cache()
+  static func string(_ date: Date) -> String { cache.isoString(date) }
   /// "2026-11-11" → "11月11日 周三"; an unparseable value is shown as it is.
   static func display(_ value: String, pattern: String = "M月d日 EEE") -> String {
-    guard let date = parse(value) else { return value }
-    let f = DateFormatter()
-    f.calendar = Calendar(identifier: .gregorian)
-    f.locale = Locale(identifier: "zh_CN")
-    f.timeZone = .current
-    f.dateFormat = pattern
-    return f.string(from: date)
+    cache.display(value, pattern: pattern)
   }
-  static func parse(_ value: String) -> Date? { formatter().date(from: value) }
+  static func parse(_ value: String) -> Date? { cache.isoDate(value) }
 }
 /// Creates an adaptive plan, or edits the goal and training days of the
 /// current one. Only training days and the long-run day are required; a race
@@ -1038,7 +1088,10 @@ struct CreatePlanView: View {
           }.raiFormRow()
         }.disabled(model.loading || model.pending != nil)
         if let e = error ?? model.error { RAINotice(text: e).raiFormRow() }
-      }.scrollContentBackground(.hidden).listRowSeparatorTint(RAIColors.divider)
+      }.scrollContentBackground(.hidden)
+      .scrollDismissesKeyboard(.interactively)
+      .raiKeyboardDoneToolbar()
+      .listRowSeparatorTint(RAIColors.divider)
       .raiScreen().tint(RAIColors.graphite)
       .navigationTitle(editing ? "修改训练设置" : "自适应训练").navigationBarTitleDisplayMode(.inline).toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }

@@ -46,6 +46,16 @@ public enum DailyHealth {
             "dataset_upload_capacity_exceeded", "upload_capacity_exceeded", "request_timeout", "request_cancelled",
         ].contains(code)
     }
+    /// Whether a delivery round has Daily work: a staged page, or a history
+    /// flow with more pages. The foreground scan only discovers forward flows;
+    /// the next history page is staged inside the round. Without the second
+    /// half, a history flow left with `hasMore` and no page between rounds
+    /// keeps asking for a 2-second rescan that never starts a round.
+    public static func hasDeliveryWork(_ state: LocalState) -> Bool {
+        (state.daily ?? [:]).values.contains { flow in
+            flow.pending != nil || (flow.isHistory && flow.hasMore && isTransient(flow.error))
+        }
+    }
     public static func fingerprint(type: String, startUs: Int64) -> String {
         "sha256:" + Wire.hash(Data("daily-v1|\(type)|\(startUs)".utf8))
     }
@@ -264,7 +274,17 @@ public struct DailyHealthDelivery: Sendable {
             return true
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
-            let code = (error as? UploadError)?.code ?? "daily_delivery_failed"
+            let code: String
+            if case SyncFailure.receiptMismatch = error {
+                // A cached 200 that failed receipt validation is not an
+                // authority, and the transfer cache would hand it back on
+                // every retry. Drop that response only; the same body and
+                // identity let the server replay its durable receipt.
+                api.discardUploadResult(pending.batchID)
+                code = "invalid_receipt"
+            } else {
+                code = (error as? UploadError)?.code ?? "daily_delivery_failed"
+            }
             try await store.dailyFailure(type, code: code, retryAfter: (error as? UploadError)?.retryAfter)
             throw error
         }

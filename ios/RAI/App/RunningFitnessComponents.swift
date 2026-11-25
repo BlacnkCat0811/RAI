@@ -4,6 +4,7 @@ import SwiftUI
 /// A visual scale only: scores and training bounds come from the publication.
 struct FitnessScoreGauge: View {
   let score: Double?
+  @ScaledMetric(relativeTo: .largeTitle) private var scoreSize: CGFloat = 54
 
   var body: some View {
     VStack(spacing: 0) {
@@ -22,7 +23,8 @@ struct FitnessScoreGauge: View {
           }
           VStack(spacing: 0) {
             Text(ProductFormat.decimal(score, digits: 1))
-              .font(.system(size: 58, weight: .bold, design: .rounded)).monospacedDigit()
+              .font(.system(size: min(scoreSize, 72), weight: .bold, design: .rounded)).monospacedDigit()
+              .lineLimit(1).minimumScaleFactor(0.55)
               .foregroundStyle(RAIColors.primary)
               .contentTransition(.numericText())
               .accessibilityIdentifier("runningFitness.score")
@@ -75,7 +77,8 @@ struct TrainingEffectGauge: View {
             )
         }
         Text(value.map { ProductFormat.decimal($0, digits: 1) } ?? "—")
-          .font(.system(size: 30, weight: .bold, design: .rounded)).monospacedDigit()
+          .font(.system(.title, design: .rounded, weight: .bold)).monospacedDigit()
+          .lineLimit(1).minimumScaleFactor(0.55)
           .foregroundStyle(RAIColors.primary)
           .padding(.bottom, 4)
       }.frame(height: 86)
@@ -114,7 +117,7 @@ struct FitnessAbilityRow: View {
     let band = Self.fiveZoneOf[key].flatMap { z in profile.isAvailable ? profile.zones.first { $0.zone == z } : nil }
     let primary: String? = {
       if let band { return FitnessPaceProfileText.range(band) }
-      if key == "sprint", d.hasRating, let anchor = d.paceSecondsPerKm { return "90 秒速度 " + RunningFitnessText.pace(anchor) + " /km" }
+      if key == "sprint", d.hasRating, let anchor = d.paceSecondsPerKm { return "90 秒速度 " + RunningFitnessText.pace(anchor) + "/km" }
       return nil
     }()
     VStack(alignment: .leading, spacing: 8) {
@@ -142,11 +145,13 @@ struct FitnessAbilityRow: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       if key != "sprint", d.hasRating, let anchor = d.paceSecondsPerKm {
-        Text(RunningFitnessText.dimensionAnchor(key) + " " + RunningFitnessText.pace(anchor) + " /km")
+        Text(RunningFitnessText.dimensionAnchor(key) + " " + RunningFitnessText.pace(anchor) + "/km")
           .font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
     }
+    .accessibilityElement(children: .combine)
+    .accessibilityIdentifier("runningFitness.dimension." + key)
   }
 
   @ViewBuilder private var legacyBody: some View {
@@ -176,11 +181,11 @@ struct FitnessAbilityRow: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       if d.hasRating, let anchor = d.paceSecondsPerKm {
-        Text(RunningFitnessText.dimensionAnchor(key) + " " + RunningFitnessText.pace(anchor) + " /km")
+        Text(RunningFitnessText.dimensionAnchor(key) + " " + RunningFitnessText.pace(anchor) + "/km")
           .font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       } else if let lower = d.lowerBoundMPS {
-        Text("日常跑已展示 " + RunningFitnessText.pace(lower.isFinite && lower > 0 ? 1000 / lower : nil) + " /km，尚非冲刺测试")
+        Text("日常跑已展示 " + RunningFitnessText.pace(lower.isFinite && lower > 0 ? 1000 / lower : nil) + "/km，尚非冲刺测试")
           .font(.caption2).foregroundStyle(RAIColors.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }

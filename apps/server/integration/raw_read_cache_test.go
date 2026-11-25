@@ -59,6 +59,11 @@ func TestRawReadCacheReusesSnapshotUntilInputsChange(t *testing.T) {
 	if first < 1 {
 		t.Fatal("the replay did not read the raw snapshot")
 	}
+	// The pace replay and the detail page read the same snapshot under the
+	// active stack, so the second one reuses the first load.
+	if first != 1 {
+		t.Fatalf("detail and pace replay loaded the snapshot %d times", first)
+	}
 	if replay() != firstReplay || detail() != firstDetail {
 		t.Fatal("cached snapshot changed the result")
 	}

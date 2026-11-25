@@ -74,7 +74,10 @@ struct SyncDiagnosticsCard: View {
         Button("清除") {
           SyncDiagnostics.clear()
           text = ""
-        }.font(.caption)
+        }
+        .font(.caption)
+        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+        .contentShape(Rectangle())
       }
       Text(text.isEmpty ? "暂无记录" : text)
         .font(.caption2.monospaced())
@@ -86,6 +89,42 @@ struct SyncDiagnosticsCard: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .raiGlass()
     .onAppear { text = SyncDiagnostics.text() }
+  }
+}
+
+/// The release build's view of the diagnostics: one line naming the newest
+/// local sync problem of the last week, in user words, with a way to dismiss
+/// it. Cleanup notes are housekeeping, not problems, and are left out. The
+/// full list stays behind the developer options of a debug build.
+struct SyncIssueLine: View {
+  @State private var issue = SyncIssueLine.latest()
+
+  static func latest(now: Date = Date()) -> SyncDiagnostics.Entry? {
+    SyncDiagnostics.load().last { $0.stage != "cleanup" && now.timeIntervalSince($0.at) <= 7 * 86_400 }
+  }
+
+  var body: some View {
+    Group {
+      if let issue {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Text("最近同步问题：\(issue.at.formatted(.dateTime.month().day().hour().minute())) · \(UserFacingText.error(issue.code))")
+            .font(.caption)
+            .foregroundStyle(RAIColors.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 0)
+          Button("清除") {
+            SyncDiagnostics.clear()
+            self.issue = nil
+          }
+          .font(.caption)
+          .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+          .contentShape(Rectangle())
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sync.lastIssue")
+      }
+    }
+    .onAppear { issue = Self.latest() }
   }
 }
 
@@ -157,6 +196,8 @@ final class SyncModel {
     private var acceptedWorkouts: [String: Date] = [:]
     private var acceptedWorkoutsFile: URL?
     private static let acceptedWorkoutsName = "accepted-workouts.json"
+    private var repeatedWorkoutsFile: URL?
+    private static let repeatedWorkoutsName = "repeated-workouts.json"
     /// Keeps a running Workout upload alive for the short grace period iOS gives
     /// a backgrounded app, instead of cancelling it the moment the app leaves.
     private var backgroundUploadTask: UIBackgroundTaskIdentifier = .invalid
@@ -224,6 +265,12 @@ final class SyncModel {
         connectionRevision += 1
         acceptedWorkoutsFile = directory.appendingPathComponent(Self.acceptedWorkoutsName)
         acceptedWorkouts = Self.readAcceptedWorkouts(acceptedWorkoutsFile)
+        repeatedWorkoutsFile = directory.appendingPathComponent(Self.repeatedWorkoutsName)
+        repeatedWorkouts = Self.readAcceptedWorkouts(repeatedWorkoutsFile)
+        // Server answers and upload times belong to the session they came from.
+        remoteRejected = [:]; remoteImported = []
+        lastUploadAt = UserDefaults.standard.object(forKey: Self.sessionUploadKey(descriptor.sessionID)) as? Date
+            ?? acceptedWorkouts.values.max()
         workouts = []; selected = []; batch = nil; currentWorkoutID = nil
         workoutResults = acceptedWorkouts.mapValues { WorkoutUploadResult(state: .succeeded, acceptedAt: $0) }
         workoutCursor = nil; pageWorkoutIDs = []; hasMoreWorkouts = false; pendingChanges = 0
@@ -367,6 +414,15 @@ final class SyncModel {
                 // does not fail on it again.
                 try? await sessions.retire(descriptor.sessionID)
                 try await installActiveSession()
+            } else if Self.isStalePrepared(error),
+                      manifest.sessions.values.contains(where: { $0.status == .recoveryRequired }) {
+                // Its token is refused or it names another identity, so it can
+                // never activate; while it exists, the parked session cannot
+                // follow the server either. Retire it and follow instead.
+                try? await sessions.retire(descriptor.sessionID)
+                SyncDiagnostics.record(stage: "cleanup", code: "retired_stale_prepared",
+                                       detail: "host=\(descriptor.baseURL.host ?? "-")")
+                _ = try await followServerIdentity()
             }
             return
         }
@@ -378,6 +434,15 @@ final class SyncModel {
               let activeID = manifest.activeSessionID,
               let descriptor = manifest.sessions[activeID], descriptor.status == .active else { return }
         try install(descriptor)
+    }
+    /// A prepared session the server will not activate: its token is refused
+    /// or the server now serves another identity. Network errors may recover.
+    private static func isStalePrepared(_ error: any Error) -> Bool {
+        if let upload = error as? UploadError {
+            return upload.status == 401 || UserFacingText.stableCode(upload.code) == "authentication_required"
+        }
+        guard let failure = error as? SyncFailure, case .invalid(let code) = failure else { return false }
+        return UserFacingText.stableCode(code) == "session_identity_changed"
     }
     /// The server no longer speaks this protocol at all. Network and
     /// authentication errors are not incompatibility: they may recover.
@@ -679,7 +744,7 @@ final class SyncModel {
         }
         if outcome.succeeded {
             workoutResults[outcome.workoutID] = WorkoutUploadResult(state: .succeeded, acceptedAt: outcome.acceptedAt)
-            if acceptedWorkouts[outcome.workoutID] != nil { repeatedWorkouts.insert(outcome.workoutID) }
+            if acceptedWorkouts[outcome.workoutID] != nil { recordRepeatedWorkout(outcome.workoutID) }
             recordUpload(at: outcome.acceptedAt ?? Date())
             recordAcceptedWorkout(outcome.workoutID, at: outcome.acceptedAt ?? Date())
         } else if remoteImported.contains(outcome.workoutID), outcome.errorCode != "workout_deleted" {
@@ -703,7 +768,17 @@ final class SyncModel {
     private func recordUpload(at date: Date) {
         if let current = lastUploadAt, current >= date { return }
         lastUploadAt = date
-        UserDefaults.standard.set(date, forKey: Self.lastUploadKey)
+        UserDefaults.standard.set(date, forKey: activeSessionID.map(Self.sessionUploadKey) ?? Self.lastUploadKey)
+    }
+    private static func sessionUploadKey(_ sessionID: String) -> String { lastUploadKey + "." + sessionID }
+    /// Persisted so a relaunch inside the second-copy window does not read
+    /// HealthKit and send the copy again. Entries past the policy's look-back
+    /// can never be due again and are dropped.
+    private func recordRepeatedWorkout(_ id: String) {
+        let now = Date()
+        repeatedWorkouts[id] = now
+        repeatedWorkouts = repeatedWorkouts.filter { now.timeIntervalSince($0.value) <= autoPolicy.lookBack }
+        Self.persistDates(repeatedWorkouts, to: repeatedWorkoutsFile)
     }
     private func recordAcceptedWorkout(_ id: String, at date: Date) {
         acceptedWorkouts[id] = date
@@ -735,7 +810,7 @@ final class SyncModel {
     /// Workouts sent again after an earlier acceptance. The server replays the
     /// original receipt (and its time) for identical bytes, so the acceptance
     /// time alone cannot tell that the second copy has already gone out.
-    private var repeatedWorkouts: Set<String> = []
+    private var repeatedWorkouts: [String: Date] = [:]
 
     /// Folds one batch of server answers into the local picture. The server is
     /// authoritative: a record it does not know is not "uploaded", whatever the
@@ -785,9 +860,8 @@ final class SyncModel {
     /// local cache is still a fair guess.
     func refreshRemoteStatuses(_ ids: [String]) async {
         guard !ids.isEmpty, let coordinator, let transfers, let secret = try? ClientConfiguration.load() else { return }
-        if let remote = try? await coordinator.workoutStatuses(ids, secret: secret, transfers: transfers) {
-            applyRemoteStatuses(remote)
-        }
+        do { applyRemoteStatuses(try await coordinator.workoutStatuses(ids, secret: secret, transfers: transfers)) }
+        catch { await followIdentityChange(error) }
     }
     /// The server parses an upload after it answers, so a rejection only shows
     /// up a little later. Look again twice to surface it.
@@ -824,7 +898,7 @@ final class SyncModel {
             // and leaves late data to the second copy.
             var policy = autoPolicy
             if fromBackground { policy.settle = 0 }
-            let candidates = eligible.filter { !repeatedWorkouts.contains($0.id) }
+            let candidates = eligible.filter { repeatedWorkouts[$0.id] == nil }
                 .map { WorkoutAutoSyncPolicy.Candidate(id: $0.id, end: $0.end) }
             let rejected = Set(remoteRejected.keys), now = Date()
             var due = policy.due(candidates: candidates, accepted: acceptedWorkouts, rejected: rejected, now: now)
@@ -839,7 +913,32 @@ final class SyncModel {
             startBatch(due)
         } catch {
             endBackgroundIfIdle()
+            await followIdentityChange(error)
         }
+    }
+    /// A request outside the daily round found the server's identity changed
+    /// (the session is now parked as recovery-required). Follow it right away
+    /// instead of waiting for the next daily scan. `install` bumps
+    /// `connectionRevision`, which rebuilds the product model on the new
+    /// dataset; a fresh scan then sends what the old session left.
+    @discardableResult private func followIdentityChange(_ error: any Error) async -> Bool {
+        guard Self.isIdentityChange(error) else { return false }
+        let before = activeSessionID
+        do { try await resumePreparedSession() }
+        catch { SyncDiagnostics.record(stage: "follow", error: error); return false }
+        guard store != nil, let after = activeSessionID, after != before else { return false }
+        lastAutoSyncAt = nil
+        scanHealthChanges()
+        return true
+    }
+    /// The product lane read a handshake whose dataset differs from its local
+    /// journal. Check it against the active session: an identity change parks
+    /// the session, and following it rebuilds the product model. Returns
+    /// whether the session moved to the server's current identity.
+    func checkServerIdentity(_ hello: JSON) async -> Bool {
+        guard let sessions, let activeID = activeSessionID else { return false }
+        do { try await sessions.validateActiveHandshake(activeID, handshake: hello); return false }
+        catch { return await followIdentityChange(error) }
     }
     /// Looks again when the next run has settled or its second copy is due.
     /// The timer only lives while the app runs; a later launch, foreground
@@ -870,12 +969,13 @@ final class SyncModel {
             workoutObserverInstalled = true
         } catch { workoutObserverInstalled = false }
     }
-    private func persistAcceptedWorkouts() {
-        guard let file = acceptedWorkoutsFile else { return }
+    private func persistAcceptedWorkouts() { Self.persistDates(acceptedWorkouts, to: acceptedWorkoutsFile) }
+    private static func persistDates(_ dates: [String: Date], to file: URL?) {
+        guard let file else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
-        if let data = try? encoder.encode(acceptedWorkouts) { try? OutboxStore.write(data, to: file) }
+        if let data = try? encoder.encode(dates) { try? OutboxStore.write(data, to: file) }
     }
     private func beginBackgroundUploadTask() {
         guard backgroundUploadTask == .invalid else { return }
@@ -1034,17 +1134,21 @@ final class SyncModel {
             await self?.installObservers()
             await self?.autoSyncWorkouts(fromBackground: UIApplication.shared.applicationState != .active)
         }
+        var delivered = false
         do {
             dailyStatus("扫描健康变化")
             try await coordinator.discoverDaily()
-            apply(await store.snapshot())
+            let scanned = await store.snapshot()
+            apply(scanned)
             dailyStatus("健康变化已记录")
-            let vo2Pending = await store.snapshot().vo2?.pending != nil
-            if pendingChanges > 0 || vo2Pending, let transfers, let secret = try ClientConfiguration.load() {
+            let vo2Pending = scanned.vo2?.pending != nil
+            if DailyHealth.hasDeliveryWork(scanned) || vo2Pending, let transfers, let secret = try ClientConfiguration.load() {
+                delivered = true
                 dailyStatus("同步日常健康")
                 try await coordinator.syncDaily(secret: secret, transfers: transfers, budget: dailyRoundBudget)
-                apply(await store.snapshot())
-                dailyStatus(pendingChanges > 0 ? "日常健康补传中，稍后自动继续" : "日常健康已同步")
+                let synced = await store.snapshot()
+                apply(synced)
+                dailyStatus(DailyHealth.hasDeliveryWork(synced) ? "日常健康补传中，稍后自动继续" : "日常健康已同步")
             }
         } catch is CancellationError { dailyStatus("已暂停；同步位置已保留") }
         catch where Self.isIdentityChange(error) {
@@ -1055,7 +1159,7 @@ final class SyncModel {
             dailyError("日常健康同步尚未完成；稍后自动重试。")
         }
         catch { dailyError("日常健康同步尚未完成；稍后自动重试。") }
-        if !Task.isCancelled { scheduleDiscoveryScan(await store.snapshot()) }
+        if !Task.isCancelled { scheduleDiscoveryScan(await store.snapshot(), idle: !delivered) }
     }
     /// The status line and error text are shared with the Workout lane. While a
     /// Workout batch is running they belong to it, so a daily scan finishing in
@@ -1072,7 +1176,12 @@ final class SyncModel {
     /// page's nextAttempt, i.e. the server's Retry-After, or a due discovery),
     /// else the 15-minute scan. Rate limits never push a page to 15 minutes;
     /// only non-transient errors wait for the regular scan. No Workout is timed.
-    private func scheduleDiscoveryScan(_ snapshot: LocalState) {
+    ///
+    /// `idle` marks a scan that started no delivery round. It has just run
+    /// every due discovery, so a fast rescan could only repeat it: such a scan
+    /// never schedules the next one sooner than `idleRescanFloor`.
+    private static let idleRescanFloor: TimeInterval = 30
+    private func scheduleDiscoveryScan(_ snapshot: LocalState, idle: Bool = false) {
         recoveryWake?.cancel()
         guard UserDefaults.standard.bool(forKey: "healthAuthorizationRequested") else { return }
         let now = Date()
@@ -1081,7 +1190,8 @@ final class SyncModel {
             if let next = flow.nextOpportunity(now: now, wakeGeneration: snapshot.dailyWakeGeneration ?? 0) { dates.append(next) }
         }
         if let next = snapshot.vo2?.nextOpportunity(now: now, wakeGeneration: snapshot.vo2WakeGeneration ?? 0) { dates.append(next) }
-        guard let earliest = dates.min() else { return }
+        guard var earliest = dates.min() else { return }
+        if idle { earliest = max(earliest, now.addingTimeInterval(Self.idleRescanFloor)) }
         let date = max(earliest, now.addingTimeInterval(1)).addingTimeInterval(Double.random(in: 0...0.5))
         recoveryWake = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(max(1, date.timeIntervalSinceNow))) }
@@ -1161,6 +1271,7 @@ struct SyncView: View {
     @State private var configurationStatus: String?
     @State private var manualExpanded = false
     @AppStorage("developerOptions") private var developerOptions = false
+    @AppStorage("healthAuthorizationRequested") private var healthAuthorizationRequested = false
     private var serverHost: String? { model.activeServerHost }
     var body: some View {
         ScrollView {
@@ -1181,13 +1292,20 @@ struct SyncView: View {
                 if let error = model.error {
                     RAINotice(text: error)
                 }
-                SyncDiagnosticsCard()
                 #if DEBUG
+                if developerOptions {
+                    SyncDiagnosticsCard()
+                } else {
+                    SyncIssueLine()
+                }
                 developerCard
+                #else
+                SyncIssueLine()
                 #endif
             }.raiPagePadding()
         }
         .scrollDismissesKeyboard(.interactively)
+        .raiKeyboardDoneToolbar()
         .tint(RAIColors.graphite)
         #if DEBUG
         .fileImporter(isPresented: $importingRecovery, allowedContentTypes: [.json]) { result in
@@ -1270,10 +1388,9 @@ struct SyncView: View {
         .onAppear { if serverHost == nil { manualExpanded = true } }
     }
     private var authorizationCard: some View {
-        let requested = UserDefaults.standard.bool(forKey: "healthAuthorizationRequested")
-        return VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             CardHeading(title: "健康数据授权", icon: "heart.text.square")
-            RAIFactRow(title: "读取权限", value: requested ? "已请求" : "未请求")
+            RAIFactRow(title: "读取权限", value: healthAuthorizationRequested ? "已请求" : "未请求")
             Button("请求读取权限") { model.authorize() }
                 .buttonStyle(RAISecondaryButtonStyle())
                 .disabled(model.busy || model.activeSessionID == nil)

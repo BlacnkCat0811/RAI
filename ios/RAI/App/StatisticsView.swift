@@ -157,8 +157,10 @@ private enum StatisticsMetric: String, CaseIterable, Identifiable {
   }
 }
 
+@MainActor
 private struct StatisticsDates {
   let window: RunningStatisticsWindow
+  private static var cache: [String: DateFormatter] = [:]
 
   var periodTitle: String {
     switch window.period {
@@ -184,11 +186,19 @@ private struct StatisticsDates {
   }
 
   private func formatted(_ date: Date, _ format: String) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
-    formatter.calendar = window.calendar
-    formatter.timeZone = window.calendar.timeZone
-    formatter.dateFormat = format
+    let key = "\(format)|\(window.calendar.identifier)|\(window.calendar.timeZone.identifier)"
+    let formatter: DateFormatter
+    if let existing = Self.cache[key] {
+      formatter = existing
+    } else {
+      let created = DateFormatter()
+      created.locale = Locale(identifier: "zh_CN")
+      created.calendar = window.calendar
+      created.timeZone = window.calendar.timeZone
+      created.dateFormat = format
+      Self.cache[key] = created
+      formatter = created
+    }
     return formatter.string(from: date)
   }
 }
@@ -246,7 +256,10 @@ private struct StatisticsBarChart: View {
     VStack(alignment: .trailing, spacing: 3) {
       Text(metric.unit).font(.caption2).foregroundStyle(RAIColors.secondary)
       if RAIRenderer.metalAvailable {
-        Chart(Array(buckets.enumerated()), id: \.offset) { index, bucket in
+        let indexedBuckets = buckets.enumerated().map { (index: $0.offset, bucket: $0.element) }
+        Chart(indexedBuckets, id: \.bucket.date) { entry in
+          let index = entry.index
+          let bucket = entry.bucket
           if bucket.date <= now {
             if let amount = metric.amount(bucket) {
               BarMark(x: .value("周期", Double(index)), y: .value(metric.title, amount))
@@ -282,8 +295,11 @@ private struct StatisticsBarChart: View {
         }
         .frame(height: 164)
       } else {
+        let indexedBuckets = buckets.enumerated().map { (index: $0.offset, bucket: $0.element) }
         HStack(alignment: .bottom, spacing: 2) {
-          ForEach(Array(buckets.enumerated()), id: \.offset) { i, bucket in
+          ForEach(indexedBuckets, id: \.bucket.date) { entry in
+            let i = entry.index
+            let bucket = entry.bucket
             VStack(spacing: 6) {
               let amount = metric.amount(bucket)
               if bucket.date <= now, let amount {

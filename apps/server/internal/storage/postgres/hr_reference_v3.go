@@ -70,13 +70,21 @@ func referenceEventsOf(rows []stackInput) []hrref.Event {
 	return out
 }
 func (s *Store) HRSettings(ctx context.Context, p syncing.Principal) (hrref.SettingsResponse, error) {
-	var out hrref.SettingsResponse
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return hrref.SettingsResponse{}, err
+	}
+	defer tx.Rollback(ctx)
+	out, err := hrSettingsTx(ctx, tx, p, time.Now())
 	if err != nil {
 		return out, err
 	}
-	defer tx.Rollback(ctx)
-	now := time.Now()
+	return out, tx.Commit(ctx)
+}
+
+// hrSettingsTx is HRSettings inside the caller's read-only transaction.
+func hrSettingsTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, now time.Time) (hrref.SettingsResponse, error) {
+	var out hrref.SettingsResponse
 	inputs, err := stackInputs(ctx, tx, p.DatasetID, now, stackInputQuery{from: now, through: now, schemas: hrInputSchemas})
 	if err != nil {
 		return out, err
@@ -99,7 +107,7 @@ func (s *Store) HRSettings(ctx context.Context, p syncing.Principal) (hrref.Sett
 	// Suggestions are independent of the active calculation stack. Old stacks
 	// still have no v3 calculation evidence; do not claim they use it.
 	if !modelrelease.UsesHRSettings(stack) {
-		return out, tx.Commit(ctx)
+		return out, nil
 	}
 	facts, err := stackRestingHRFacts(ctx, tx, p.DatasetID, now.AddDate(0, 0, -29), now, now)
 	if err != nil {
@@ -109,5 +117,5 @@ func (s *Store) HRSettings(ctx context.Context, p syncing.Principal) (hrref.Sett
 	if err != nil && !errors.Is(err, hrref.ErrConflict) {
 		return out, err
 	}
-	return out, tx.Commit(ctx)
+	return out, nil
 }

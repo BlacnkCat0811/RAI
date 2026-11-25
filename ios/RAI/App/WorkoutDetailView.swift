@@ -12,6 +12,7 @@ struct WorkoutDetail: View {
   let workout: ProductWorkout
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.accessibilityReduceMotion) private var reducedMotion
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var summaryExpanded = false
   @State private var effortMessage: String?
   @State private var effortBusy = false
@@ -160,7 +161,7 @@ struct WorkoutDetail: View {
           Text("这次跑步持续 15 秒以上心率达到 \(Int(suggestion)) bpm，高于当前最大心率设置；可在「我的 → 静息与最大心率」确认是否更新。")
             .font(.caption2).foregroundStyle(RAIColors.graphite)
           NavigationLink("查看心率建议") { HeartRateSettingsView(model: model) }
-            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+            .buttonStyle(RAISecondaryButtonStyle())
             .accessibilityIdentifier("workout.hr-suggestions")
         }
       } else {
@@ -256,9 +257,11 @@ struct WorkoutDetail: View {
     }
   }
 
+  /// Segment offsets count from the start, so the detail's elapsed time is the
+  /// bound. List items carry `durationS` (pauses excluded) but no `endUs`.
   private var workoutSeconds: Int {
-    let start = workout.raw.number("startUs") ?? 0, end = workout.raw.number("endUs") ?? 0
-    return end > start ? Int((end - start) / 1_000_000) : 0
+    let seconds = detail?.workout.elapsedS ?? workout.raw.number("durationS") ?? 0
+    return seconds.isFinite && seconds > 0 ? Int(seconds) : 0
   }
 
   private func maxSegmentStart(_ kind: String) -> Int {
@@ -289,8 +292,9 @@ struct WorkoutDetail: View {
       .listRowSeparatorTint(RAIColors.divider)
       .raiScreen()
       .navigationTitle(kind == "speed_test" ? "6 分钟速度测试" : RunningFitnessText.effortName(kind))
+      .navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        ToolbarItem(placement: .cancellationAction) { Button("取消") { segmentKind = nil } }
+        ToolbarItem(placement: .cancellationAction) { Button("关闭") { segmentKind = nil } }
         ToolbarItem(placement: .confirmationAction) {
           Button("确认") {
             let start = segmentStartMinute * 60
@@ -372,14 +376,29 @@ struct WorkoutDetail: View {
   private func summaryPanel(_ detail: WorkoutDetailResponse) -> some View {
     let w = detail.workout
     return VStack(alignment: .leading, spacing: 10) {
-      HStack(spacing: 8) {
-        CardHeading(title: "概览", icon: "figure.run")
-        Spacer(minLength: 8)
-        Text(sessionName(w.sessionType)).font(.caption).foregroundStyle(RAIColors.secondary)
-        if w.indoor == true { badge("室内") }
-        Image(systemName: summaryExpanded ? "chevron.up" : "chevron.down")
-          .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.graphite).accessibilityHidden(true)
+      Button {
+        withAnimation(reducedMotion ? nil : .easeInOut(duration: 0.2)) { summaryExpanded.toggle() }
+      } label: {
+        HStack(spacing: 8) {
+          CardHeading(title: "概览", icon: "figure.run")
+          Spacer(minLength: 8)
+          Text(sessionName(w.sessionType)).font(.caption).foregroundStyle(RAIColors.secondary)
+          if w.indoor == true { badge("室内") }
+          HStack(spacing: 4) {
+            Text(summaryExpanded ? "收起" : "更多")
+            Image(systemName: summaryExpanded ? "chevron.up" : "chevron.down")
+              .accessibilityHidden(true)
+          }
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(RAIColors.graphite)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
       }
+      .buttonStyle(.plain)
+      .accessibilityValue(summaryExpanded ? "已展开" : "已收起")
+      .accessibilityHint(summaryExpanded ? "轻点收起更多指标" : "轻点展开更多指标")
+      .accessibilityIdentifier("workout.summary.toggle")
       Text(w.startDate.formatted(date: .abbreviated, time: .shortened))
         .font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
       HStack(spacing: 22) {
@@ -430,7 +449,7 @@ struct WorkoutDetail: View {
           summaryMetric("环境等效用时", ProductFormat.duration(adjusted.durationS)).accessibilityIdentifier("workout.summary.adjustedDuration")
         }
         if let load = detail.trainingLoad {
-          summaryMetric("训练负荷", num(load.intensity, digits: 1))
+          summaryMetric("训练强度", num(load.intensity, digits: 1))
           Text("主要刺激：\(stimulusName(load.stimulusType))").font(.caption).foregroundStyle(RAIColors.secondary)
         }
         DisclosureGroup("计算依据") {
@@ -464,11 +483,7 @@ struct WorkoutDetail: View {
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading)
       .raiGlass(.prominent)
-      .environment(\.raiTappableGlass, true)
-      .contentShape(Rectangle()).onTapGesture { withAnimation(reducedMotion ? nil : .easeInOut(duration: 0.2)) { summaryExpanded.toggle() } }
       .accessibilityElement(children: .contain)
-      .accessibilityAddTraits(.isButton)
-      .accessibilityValue(summaryExpanded ? "已展开" : "已收起")
       .accessibilityIdentifier("workout.summary")
   }
 
@@ -479,7 +494,7 @@ struct WorkoutDetail: View {
     }
   }
   private func weatherRow(_ env: WorkoutEnvironment?) -> some View {
-    HStack(spacing: 12) {
+    RAIFlowLayout(spacing: 12, lineSpacing: 4) {
       Label("天气 \(weatherName(env?.weatherCondition))", systemImage: "cloud.sun")
       Label("温度 \(value(env?.temperatureC, digits: 1, unit: "°C"))", systemImage: "thermometer.medium")
       Label("湿度 \(value(env?.humidityPercent, digits: 0, unit: "%"))", systemImage: "humidity")
@@ -534,7 +549,7 @@ struct WorkoutDetail: View {
         if reference.maxHR.status == "unavailable" || reference.restingHR.status == "unavailable" {
           Text("分析完成，缺少可用心率参考。").font(.footnote).foregroundStyle(RAIColors.secondary)
           NavigationLink("检查心率设置") { HeartRateSettingsView(model: model) }
-            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+            .buttonStyle(RAISecondaryButtonStyle())
         }
       }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.heartRateReference")
     }
@@ -563,7 +578,7 @@ struct WorkoutDetail: View {
             HeartRateSettingsView(model: model)
           } label: {
             Label("填写最大心率", systemImage: "heart")
-          }.font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+          }.buttonStyle(RAISecondaryButtonStyle())
             .accessibilityIdentifier("workout.trainingEffect.hrSettings")
         }
         DisclosureGroup("计算依据") {
@@ -648,19 +663,39 @@ struct WorkoutDetail: View {
           .font(.footnote).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
       } else {
         ForEach(splits) { split in
-          VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-              Text(split.distanceM < 999.5 ? "尾段" : "\(split.index) km").font(.subheadline.weight(.semibold))
-                .foregroundStyle(RAIColors.primary).frame(width: 52, alignment: .leading)
+          let labelText = split.distanceM < 999.5 ? "尾段" : "\(split.index) km"
+          let fraction = min(1, max(0, split.averagePaceSPerKm / maxPace))
+          VStack(alignment: .leading, spacing: 4) {
+            if typeSize.isAccessibilitySize {
+              RAIFlowLayout(spacing: 10, lineSpacing: 2) {
+                Text(labelText).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
+                Text(paceValue(split.averagePaceSPerKm)).font(.caption.weight(.bold).monospacedDigit())
+                  .foregroundStyle(RAIColors.primary)
+                Text(value(split.averageHeartRateBpm, digits: 0, unit: "bpm")).font(.caption.monospacedDigit())
+                  .foregroundStyle(RAIColors.secondary)
+              }
               GeometryReader { g in
                 Capsule().fill(RAIChartStyle.track).frame(height: 6).overlay(alignment: .leading) {
                   Capsule().fill(RAIChartStyle.accentBarGradient)
-                    .frame(width: max(4, g.size.width * min(1, split.averagePaceSPerKm / maxPace)), height: 6)
+                    .frame(width: min(g.size.width, max(4, g.size.width * fraction)), height: 6)
                 }
-              }.frame(height: 6)
-              Text(paceValue(split.averagePaceSPerKm)).font(.caption.weight(.bold).monospacedDigit())
-                .foregroundStyle(RAIColors.primary)
-              Text(value(split.averageHeartRateBpm, digits: 0, unit: "bpm")).font(.caption.monospacedDigit()).foregroundStyle(RAIColors.secondary)
+              }.frame(height: 6).accessibilityHidden(true)
+            } else {
+              HStack(spacing: 8) {
+                Text(labelText).font(.subheadline.weight(.semibold))
+                  .foregroundStyle(RAIColors.primary).lineLimit(1).minimumScaleFactor(0.8)
+                  .frame(minWidth: 46, alignment: .leading)
+                GeometryReader { g in
+                  Capsule().fill(RAIChartStyle.track).frame(height: 6).overlay(alignment: .leading) {
+                    Capsule().fill(RAIChartStyle.accentBarGradient)
+                      .frame(width: min(g.size.width, max(4, g.size.width * fraction)), height: 6)
+                  }
+                }.frame(height: 6).accessibilityHidden(true)
+                Text(paceValue(split.averagePaceSPerKm)).font(.caption.weight(.bold).monospacedDigit())
+                  .lineLimit(1).foregroundStyle(RAIColors.primary)
+                Text(value(split.averageHeartRateBpm, digits: 0, unit: "bpm")).font(.caption.monospacedDigit())
+                  .lineLimit(1).foregroundStyle(RAIColors.secondary)
+              }
             }
             if let grade = split.grade?.gradePercent {
               Text("坡度 \(num(grade, digits: 1))%").font(.caption2.monospacedDigit()).foregroundStyle(RAIColors.secondary)
@@ -728,7 +763,7 @@ struct WorkoutDetail: View {
         else if pending { RAITag(text: "分析中", tone: .neutral) }
         else if developerOptions { Text(detail.workout.modelVersion).font(.caption2).foregroundStyle(RAIColors.secondary) }
       }
-      if pending {
+      if pending || failed {
         Text(failed ? "本次分析未能完成，跑步记录已保存。" : "分析完成后显示。")
           .font(.footnote).foregroundStyle(RAIColors.secondary)
       } else {
@@ -760,12 +795,12 @@ struct WorkoutDetail: View {
         CardHeading(title: "手动标注", icon: "slider.horizontal.3")
         Spacer()
       }
-      if let value = override.eligibilityOverride { Text("纳入状态：\(value)") }
-      if let value = override.statisticsParticipation { Text("统计参与：\(value)") }
+      if let value = override.eligibilityOverride { Text("纳入状态：\(WorkoutOverrideText.eligibility(value))") }
+      if let value = override.statisticsParticipation { Text("统计参与：\(WorkoutOverrideText.statisticsParticipation(value))") }
       if let value = override.sessionType { Text("训练类型：\(sessionName(value))") }
-      if let value = override.performanceProtocol { Text("测试类型：\(value)") }
+      if let value = override.performanceProtocol { Text("测试类型：\(WorkoutOverrideText.performanceProtocol(value))") }
       if let rpe = override.rpe { Text("训练感受：自感用力 \(Int(rpe))") }
-      if !override.conditionTags.isEmpty { Text("状态标签：\(override.conditionTags.joined(separator: "、"))") }
+      if !override.conditionTags.isEmpty { Text("状态标签：\(override.conditionTags.map(WorkoutOverrideText.conditionTag).joined(separator: "、"))") }
       if let note = override.note, !note.isEmpty { Text(note) }
     }.font(.footnote).foregroundStyle(RAIColors.secondary)
       .padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass().accessibilityIdentifier("workout.override")
@@ -909,13 +944,18 @@ enum DetailFreshnessBanner {
 
 struct WorkoutRouteMap: View {
   let route: WorkoutRoute
-  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @State private var interactive = false
   @State private var cameraPosition: MapCameraPosition
 
+  /// Projected once per route: the body reads it for both polylines and the
+  /// start/end markers.
+  private let coordinates: [CLLocationCoordinate2D]
+
   init(route: WorkoutRoute) {
     self.route = route
-    _cameraPosition = State(initialValue: .region(Self.region(for: Self.displayCoordinates(for: route))))
+    let coordinates = Self.displayCoordinates(for: route)
+    self.coordinates = coordinates
+    _cameraPosition = State(initialValue: .region(Self.region(for: coordinates)))
   }
 
   private static func displayCoordinate(latitude: Double, longitude: Double) -> CLLocationCoordinate2D {
@@ -937,10 +977,6 @@ struct WorkoutRouteMap: View {
     return MKCoordinateRegion(center: center, span: MKCoordinateSpan(
       latitudeDelta: max((maxLat - minLat) * 1.18, 0.0009),
       longitudeDelta: max((maxLon - minLon) * 1.18, 0.0009)))
-  }
-
-  private var coordinates: [CLLocationCoordinate2D] {
-    Self.displayCoordinates(for: route)
   }
 
   private var routeSignature: String {
@@ -1017,19 +1053,30 @@ struct WorkoutRouteMap: View {
       .mapStyle(.standard(elevation: .flat, pointsOfInterest: .all, showsTraffic: false))
       .mapControlVisibility(.hidden)
       .environment(\.colorScheme, .light)
-      .opacity(reduceTransparency ? 1 : 0.6)
       .allowsHitTesting(interactive)
       if !interactive {
-        Color.clear.contentShape(Rectangle()).onTapGesture { interactive = true }
-          .accessibilityElement().accessibilityAddTraits(.isButton)
-          .accessibilityLabel("地图已锁定，轻点解锁缩放与拖动")
+        Button { interactive = true } label: {
+          ZStack(alignment: .bottomTrailing) {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            Label("轻点缩放", systemImage: "hand.tap")
+              .font(.caption.weight(.semibold))
+              .padding(.horizontal, 12).padding(.vertical, 8)
+              .foregroundStyle(RAIColors.primary)
+              .raiInteractiveGlass(in: Capsule())
+              .padding(8)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("地图已锁定，轻点解锁缩放与拖动")
       }
       if interactive {
         Button { interactive = false } label: {
           Label("锁定", systemImage: "lock.fill").font(.caption.weight(.semibold))
-            .padding(.horizontal, 10).padding(.vertical, 7).foregroundStyle(RAIColors.primary)
+            .padding(.horizontal, 12).frame(minHeight: 44).foregroundStyle(RAIColors.primary)
             .raiInteractiveGlass(in: Capsule())
-        }.padding(8).accessibilityLabel("锁定地图，恢复上下滑动翻页")
+            .contentShape(Capsule())
+        }.buttonStyle(RAIPressStyle()).padding(8).accessibilityLabel("锁定地图，恢复上下滑动翻页")
       }
     }
     .frame(height: 240)
@@ -1106,30 +1153,57 @@ struct WorkoutSeriesChart: View {
           AxisValueLabel { if let v = axis.as(Double.self) { Text(display(v)).foregroundStyle(RAIColors.secondary) } }
           AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
         } }
-        .chartXAxisLabel("min").chartYAxisLabel(metric == .pace ? "min/km" : metric.unit)
+        .chartXAxisLabel("分钟").chartYAxisLabel(metric == .pace ? "分/km" : metric.unit)
         .frame(height: height)
         .chartOverlay { proxy in
           GeometryReader { geometry in
-            Color.clear.contentShape(Rectangle()).onTapGesture { location in
+            let selectAt: (CGPoint) -> Void = { location in
               guard let frame = proxy.plotFrame else { return }
               let plot = geometry[frame]
               guard plot.contains(location) else { return }
               selected = proxy.value(atX: location.x - plot.minX, as: Double.self)
             }
+            Color.clear.contentShape(Rectangle())
+              .onTapGesture { selectAt($0) }
+              .simultaneousGesture(
+                DragGesture(minimumDistance: 10)
+                  .onChanged { value in
+                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                    selectAt(value.location)
+                  }
+              )
           }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(metric.title)时序")
-        .accessibilityValue(selectedPoint.map { "\(num($0.minutes, digits: 1)) 分钟，\(display($0.value))" } ?? "最低 \(display(minimum))，最高 \(display(maximum))")
+        .accessibilityValue(
+          selectedPoint.map { "\(num($0.minutes, digits: 1)) 分钟，\(display($0.value))" }
+            ?? (metric == .pace
+                ? "最快 \(display(minimum))，最慢 \(display(maximum))"
+                : "最低 \(display(minimum))，最高 \(display(maximum))")
+        )
         .accessibilityAdjustableAction { direction in adjust(direction) }
       }
       if let selectedPoint {
-        Label("\(num(selectedPoint.minutes, digits: 1)) min · \(display(selectedPoint.value))", systemImage: "scope")
-          .font(.subheadline.monospacedDigit().weight(.medium))
-          .foregroundStyle(RAIColors.primary)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          .raiInnerSurface(radius: RAIRadius.control)
+        HStack(spacing: 8) {
+          Label("\(num(selectedPoint.minutes, digits: 1)) 分钟 · \(display(selectedPoint.value))", systemImage: "scope")
+            .font(.subheadline.monospacedDigit().weight(.medium))
+            .foregroundStyle(RAIColors.primary)
+          Button {
+            selected = nil
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+              .font(.subheadline)
+              .foregroundStyle(RAIColors.secondary)
+              .frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel("清除选中点")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 2)
+        .raiInnerSurface(radius: RAIRadius.control)
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityIdentifier("workout.series.\(metric.rawValue)")

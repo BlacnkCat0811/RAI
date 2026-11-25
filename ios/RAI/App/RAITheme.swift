@@ -104,8 +104,8 @@ enum RAIShadow {
 
 enum RAITypography {
   static let pageTitle = Font.system(.largeTitle, design: .rounded, weight: .bold)
-  static let heroNumber = Font.system(size: 58, weight: .bold, design: .rounded)
-  static let tileNumber = Font.system(size: 30, weight: .bold, design: .rounded)
+  static let heroNumber = Font.system(.largeTitle, design: .rounded, weight: .bold)
+  static let tileNumber = Font.system(.title, design: .rounded, weight: .bold)
   static let sectionTitle = Font.headline
   static let rowTitle = Font.subheadline.weight(.semibold)
   static let caption = Font.caption
@@ -230,8 +230,15 @@ enum RAIAppAppearance {
     let seg = UISegmentedControl.appearance()
     seg.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.78)
     seg.backgroundColor = ink.withAlphaComponent(0.09)
-    seg.setTitleTextAttributes([.foregroundColor: secondary, .font: UIFont.systemFont(ofSize: 13, weight: .medium)], for: .normal)
-    seg.setTitleTextAttributes([.foregroundColor: ink, .font: UIFont.systemFont(ofSize: 13, weight: .semibold)], for: .selected)
+    let segMetrics = UIFontMetrics(forTextStyle: .footnote)
+    seg.setTitleTextAttributes(
+      [.foregroundColor: secondary, .font: segMetrics.scaledFont(for: UIFont.systemFont(ofSize: 13, weight: .medium))],
+      for: .normal
+    )
+    seg.setTitleTextAttributes(
+      [.foregroundColor: ink, .font: segMetrics.scaledFont(for: UIFont.systemFont(ofSize: 13, weight: .semibold))],
+      for: .selected
+    )
   }
 }
 
@@ -878,6 +885,20 @@ extension View {
       .toolbar(.hidden, for: .navigationBar)
       .modifier(RAITopSafeAreaGlass())
   }
+
+  /// Adds a Done button above numeric/decimal keyboards that otherwise have no dismiss key on iPhone.
+  func raiKeyboardDoneToolbar() -> some View {
+    toolbar {
+      ToolbarItemGroup(placement: .keyboard) {
+        Spacer()
+        Button("完成") {
+          UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(RAIColors.primary)
+      }
+    }
+  }
 }
 
 // MARK: - Controls & Shared Monochrome Components
@@ -914,6 +935,7 @@ struct CardHeading: View {
       Image(systemName: icon).foregroundStyle(RAIColors.graphite)
     }
     .font(RAITypography.sectionTitle)
+    .accessibilityAddTraits(.isHeader)
   }
 }
 
@@ -971,10 +993,32 @@ struct RAIPrimaryButton: View {
         .padding(.vertical, 16)
         .foregroundStyle(RAIColors.onDark)
         .raiInteractiveGlass(in: Capsule(), tone: .dark)
+        .contentShape(Capsule())
         .opacity(enabled ? 1 : 0.42)
     }
-    .buttonStyle(RAIPressStyle())
+    .buttonStyle(RAIInteractiveGlassButtonStyle())
     .tint(RAIColors.primary)
+  }
+}
+
+/// Press feedback for controls that already carry `.raiInteractiveGlass`:
+/// avoids stacking a duplicate scale animation on top of iOS 26 interactive Liquid Glass.
+struct RAIInteractiveGlassButtonStyle: ButtonStyle {
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+  private var usesNativeInteractiveGlass: Bool {
+    if #available(iOS 26.0, *) {
+      return RAIRenderer.metalAvailable && !reduceTransparency
+    }
+    return false
+  }
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .scaleEffect(configuration.isPressed && !reduced && !usesNativeInteractiveGlass ? 0.982 : 1)
+      .opacity(configuration.isPressed && !usesNativeInteractiveGlass ? 0.88 : 1)
+      .animation(reduced || usesNativeInteractiveGlass ? nil : .easeInOut(duration: 0.16), value: configuration.isPressed)
   }
 }
 
@@ -985,9 +1029,10 @@ struct RAISecondaryButtonStyle: ButtonStyle {
     configuration.label
       .font(.subheadline.weight(.semibold))
       .padding(.horizontal, 16)
-      .frame(minHeight: 40)
+      .frame(minHeight: 44)
       .foregroundStyle(RAIColors.primary)
       .raiInteractiveGlass(in: Capsule())
+      .contentShape(Capsule())
       .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.42)
   }
 }
@@ -1184,45 +1229,6 @@ struct RAITabMaterialFallback: ViewModifier {
   }
 }
 
-struct RecordedBars: View {
-  let values: [(String, Double?)]
-  @ScaledMetric(relativeTo: .caption2) private var labelHeight = 18.0
-  var body: some View {
-    GeometryReader { geometry in
-      let maximum = values.compactMap { $0.1 }.max() ?? 0
-      let plotHeight = max(0, geometry.size.height - labelHeight)
-      HStack(alignment: .bottom, spacing: 5) {
-        ForEach(Array(values.enumerated()), id: \.offset) { _, entry in
-          VStack(spacing: 4) {
-            ZStack(alignment: .bottom) {
-              Color.clear
-              if let value = entry.1 {
-                RoundedRectangle(cornerRadius: 3)
-                  .fill(RAIChartStyle.accentBarGradient)
-                  .frame(
-                    width: 12,
-                    height: maximum > 0 ? plotHeight * CGFloat(max(0, value) / maximum) : 0
-                  )
-              } else {
-                Text("–").font(.caption2).foregroundStyle(RAIColors.secondary)
-              }
-            }
-            .frame(height: plotHeight)
-            Text(entry.0)
-              .font(.caption2)
-              .foregroundStyle(RAIColors.secondary)
-              .lineLimit(1)
-              .minimumScaleFactor(0.6)
-          }
-          .frame(maxWidth: .infinity)
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(entry.0 + "，" + ProductFormat.decimal(entry.1, digits: 1))
-        }
-      }
-    }
-  }
-}
-
 /// Lays children out left to right and wraps to a new line when the row is full,
 /// so short tag lists are always fully visible instead of scrolling off the edge.
 struct RAIFlowLayout: Layout {
@@ -1238,10 +1244,15 @@ struct RAIFlowLayout: Layout {
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     var y = bounds.minY
+    let childProposal = ProposedViewSize(width: bounds.width.isFinite ? bounds.width : nil, height: nil)
     for row in rows(for: subviews, width: bounds.width) {
       var x = bounds.minX
       for i in row.indices {
-        let size = subviews[i].sizeThatFits(.unspecified)
+        let measured = subviews[i].sizeThatFits(childProposal)
+        let size = CGSize(
+          width: bounds.width.isFinite ? min(measured.width, bounds.width) : measured.width,
+          height: measured.height
+        )
         subviews[i].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
         x += size.width + spacing
       }
@@ -1254,8 +1265,13 @@ struct RAIFlowLayout: Layout {
   private func rows(for subviews: Subviews, width: CGFloat) -> [Row] {
     var rows: [Row] = []
     var current = Row()
+    let childProposal = ProposedViewSize(width: width.isFinite ? width : nil, height: nil)
     for i in subviews.indices {
-      let size = subviews[i].sizeThatFits(.unspecified)
+      let measured = subviews[i].sizeThatFits(childProposal)
+      let size = CGSize(
+        width: width.isFinite ? min(measured.width, width) : measured.width,
+        height: measured.height
+      )
       let next = current.indices.isEmpty ? size.width : current.width + spacing + size.width
       if next > width, !current.indices.isEmpty {
         rows.append(current)

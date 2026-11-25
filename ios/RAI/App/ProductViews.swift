@@ -10,21 +10,21 @@ struct ProductTabs: View {
   @Environment(\.scenePhase) private var phase
   var body: some View {
     TabView(selection: $tab) {
-      NavigationStack { HomeView(model: model, sync: sync, tab: $tab) }.tabItem {
-        Label("首页", systemImage: "house.fill")
-      }.tag(0)
-      NavigationStack { ActivitiesView(model: model) }.tabItem {
-        Label("运动", systemImage: "figure.run")
-      }.tag(1)
-      NavigationStack { TrainingView(model: model) }.tabItem {
-        Label("训练", systemImage: "list.bullet.clipboard")
-      }.tag(2)
-      NavigationStack { StatisticsView(model: model) }.tabItem {
-        Label("统计", systemImage: "chart.bar.xaxis")
-      }.tag(3)
-      NavigationStack { ProfileView(model: model, sync: sync) }.tabItem {
-        Label("我的", systemImage: "person.crop.circle")
-      }.tag(4)
+      Tab("首页", systemImage: "house.fill", value: 0) {
+        NavigationStack { HomeView(model: model, sync: sync, tab: $tab) }
+      }
+      Tab("运动", systemImage: "figure.run", value: 1) {
+        NavigationStack { ActivitiesView(model: model) }
+      }
+      Tab("训练", systemImage: "list.bullet.clipboard", value: 2) {
+        NavigationStack { TrainingView(model: model) }
+      }
+      Tab("统计", systemImage: "chart.bar.xaxis", value: 3) {
+        NavigationStack { StatisticsView(model: model) }
+      }
+      Tab("我的", systemImage: "person.crop.circle", value: 4) {
+        NavigationStack { ProfileView(model: model, sync: sync) }
+      }
     }.tint(RAIColors.primary)
       .task { await model.refresh() }
       .onChange(of: sync.connectionRevision) { _, _ in model = ProductModel(); Task { await model.refresh() } }
@@ -48,12 +48,13 @@ struct HomeView: View {
   @State private var selectedSession: ProductSession?
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduced
+  @AppStorage("healthAuthorizationRequested") private var healthAuthorizationRequested = false
   var body: some View {
     ScrollView {
       VStack(spacing: RAISpacing.cardGap) {
         greeting.padding(.bottom, 8)
         if needsSetup {
-          SetupCard(sync: sync, connected: sync.activeSessionID != nil, authorized: authorized)
+          SetupCard(model: model, sync: sync, connected: sync.activeSessionID != nil, authorized: authorized)
         }
         if connected {
           if let session = model.data.todaySession {
@@ -93,12 +94,16 @@ struct HomeView: View {
             HStack {
               CardHeading(title: "最近运动", icon: "clock")
               Spacer()
-              Button("全部") { tab = 1 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(RAIColors.primary)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 5)
-                .raiInteractiveGlass(in: Capsule())
+              Button { tab = 1 } label: {
+                Text("全部")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(RAIColors.primary)
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 6)
+                  .raiInteractiveGlass(in: Capsule())
+                  .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                  .contentShape(Rectangle())
+              }.buttonStyle(RAIPressStyle())
             }
             if let workout = model.data.workouts.first {
               NavigationLink {
@@ -132,7 +137,7 @@ struct HomeView: View {
   /// HealthKit never reveals whether read access was granted, only that the
   /// request was made; `authorization` changes when the user asks in-app.
   private var authorized: Bool {
-    sync.authorization != "尚未请求" || UserDefaults.standard.bool(forKey: "healthAuthorizationRequested")
+    sync.authorization != "尚未请求" || healthAuthorizationRequested
   }
   private var needsSetup: Bool { !model.previewOnly && (sync.activeSessionID == nil || !authorized) }
   private var connected: Bool { sync.activeSessionID != nil || model.previewOnly }
@@ -162,21 +167,28 @@ struct HomeView: View {
     }
   }
   private var syncBadge: some View {
-    NavigationLink {
+    let badge = syncBadgeState
+    let attention = badge == .attention
+    return NavigationLink {
       WorkoutSyncView(model: sync)
     } label: {
       VStack(spacing: 3) {
-        Image(systemName: sync.busy ? "arrow.triangle.2.circlepath" : (sync.error != nil ? "exclamationmark.icloud" : "cloud"))
-          .font(.subheadline.weight(.medium))
-        Text(syncLabel).font(.caption2.weight(sync.error == nil ? .regular : .semibold))
+        if badge == .syncing {
+          ProgressView().controlSize(.mini).tint(RAIColors.graphite)
+        } else {
+          Image(systemName: attention ? "exclamationmark.icloud" : "cloud")
+            .font(.subheadline.weight(.medium))
+        }
+        Text(badge.text).font(.caption2.weight(attention ? .semibold : .regular))
       }
-      .foregroundStyle(sync.error == nil ? RAIColors.graphite : RAIColors.primary)
+      .foregroundStyle(attention ? RAIColors.primary : RAIColors.graphite)
       .padding(.horizontal, 12)
       .padding(.vertical, 8)
-      .raiInteractiveGlass(in: Capsule(), tone: sync.error == nil ? .neutral : .highlighted)
+      .frame(minWidth: 44, minHeight: 44)
+      .raiInteractiveGlass(in: Capsule(), tone: attention ? .highlighted : .neutral)
     }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("home.sync")
   }
-  private var syncLabel: String {
+  private var syncBadgeState: ProductSyncBadge {
     ProductSyncBadge.resolve(
       busy: sync.busy,
       hasError: sync.error != nil,
@@ -184,13 +196,15 @@ struct HomeView: View {
       hasSucceededResult: sync.workoutResults.values.contains { $0.state == .succeeded },
       lastUploadAt: sync.lastUploadAt,
       pendingChanges: sync.pendingChanges
-    ).text
+    )
   }
 }
 /// First-run guide: the three things needed before the app shows anything.
 struct SetupCard: View {
+  var model: ProductModel? = nil
   @Bindable var sync: SyncModel
   let connected: Bool, authorized: Bool
+  @State private var hasMaxHR = false
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       VStack(alignment: .leading, spacing: 4) {
@@ -200,25 +214,36 @@ struct SetupCard: View {
       }
       step(1, "连接你的服务器", connected ? "已连接" : "粘贴带 token 的服务器地址，或分别填写地址与令牌。", done: connected)
       step(2, "授权读取健康数据", authorized ? "已请求授权" : "只读取跑步、心率和睡眠，不会写入。", done: authorized)
-      step(3, "填写最大心率", "在「我的 → 静息与最大心率」填写，用于计算训练负荷。", done: false, optional: true)
+      if let model, connected {
+        NavigationLink {
+          HeartRateSettingsView(model: model)
+        } label: {
+          step(3, "填写最大心率", hasMaxHR ? "已填写" : "用于计算训练负荷和心率区间，点此前往填写。", done: hasMaxHR, optional: true)
+        }.buttonStyle(RAIPressStyle())
+      } else {
+        step(3, "填写最大心率", "在「我的 → 静息与最大心率」填写，用于计算训练负荷。", done: hasMaxHR, optional: true)
+      }
       if !connected {
         NavigationLink {
           SyncView(model: sync)
         } label: {
-          Text("去连接").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+          Label("去连接", systemImage: "link")
+            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 16)
             .foregroundStyle(RAIColors.onDark)
             .raiInteractiveGlass(in: Capsule(), tone: .dark)
         }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("setup.connect")
       } else if !authorized {
-        Button {
+        RAIPrimaryButton(title: "授权读取健康数据", icon: "heart.text.square") {
           sync.authorize()
-        } label: {
-          Text("授权读取健康数据").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-            .foregroundStyle(RAIColors.onDark)
-            .raiInteractiveGlass(in: Capsule(), tone: .dark)
-        }.buttonStyle(RAIPressStyle()).disabled(sync.busy).accessibilityIdentifier("setup.authorize")
+        }.disabled(sync.busy).accessibilityIdentifier("setup.authorize")
       }
     }.padding(RAISpacing.cardPaddingLarge).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)
+      .task(id: connected) {
+        guard connected, let model else { hasMaxHR = false; return }
+        let (response, _) = await model.loadHRSettingsV3()
+        let maxHR = response?["savedHRSettings"]["maxHR"].number("value") ?? response?["hrReference"].number("maxHR")
+        hasMaxHR = maxHR != nil
+      }
       .accessibilityIdentifier("home.setup")
   }
   private func step(_ index: Int, _ title: String, _ detail: String, done: Bool, optional: Bool = false) -> some View {
@@ -245,12 +270,18 @@ struct SetupCard: View {
         }
       }.frame(width: 26, height: 26).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
-        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
+        RAIFlowLayout(spacing: 6, lineSpacing: 4) {
+          Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
+          if optional && !done {
+            RAITag(text: "可选", tone: .neutral)
+          }
+        }
         Text(detail).font(.caption).foregroundStyle(RAIColors.secondary)
+          .multilineTextAlignment(.leading)
           .fixedSize(horizontal: false, vertical: true)
       }
     }.accessibilityElement(children: .combine)
-      .accessibilityValue(done ? "已完成" : "未完成")
+      .accessibilityValue(done ? "已完成" : (optional ? "可选" : "未完成"))
   }
 }
 func prescription(_ s: ProductSession) -> String {
@@ -328,11 +359,11 @@ struct ActivitiesView: View {
         }
         let history = Array(model.data.workouts.dropFirst())
         if !history.isEmpty {
-          VStack(alignment: .leading, spacing: 0) {
+          LazyVStack(alignment: .leading, spacing: 0) {
             CardHeading(title: "历史记录", icon: "calendar")
               .padding(.horizontal, RAISpacing.cardPadding)
               .padding(.top, RAISpacing.cardPadding)
-            ForEach(Array(history.enumerated()), id: \.element.id) { index, w in
+            ForEach(history) { w in
               NavigationLink {
                 WorkoutDetail(model: model, workout: w)
               } label: {
@@ -342,7 +373,7 @@ struct ActivitiesView: View {
                   .frame(maxWidth: .infinity, alignment: .leading)
                   .contentShape(Rectangle())
               }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("workout.row")
-              if index < history.count - 1 {
+              if w.id != history.last?.id {
                 Divider().overlay(RAIColors.divider)
                   .padding(.leading, RAISpacing.cardPadding + 36 + RAISpacing.cardGap)
               }
@@ -351,8 +382,19 @@ struct ActivitiesView: View {
           .raiGlass(.light, radius: RAIRadius.card)
         }
         if !model.data.next.isEmpty {
-          Button("加载更多") { Task { await model.loadMore() } }.buttonStyle(RAISecondaryButtonStyle())
+          Button {
+            Task { await model.loadMore() }
+          } label: {
+            HStack(spacing: 8) {
+              if model.loadingMoreWorkouts { ProgressView().controlSize(.small) }
+              Text(model.loadingMoreWorkouts ? "正在加载…" : "加载更多")
+            }.frame(maxWidth: .infinity)
+          }.buttonStyle(RAISecondaryButtonStyle())
+            .disabled(model.loadingMoreWorkouts)
             .frame(maxWidth: .infinity)
+        }
+        if let error = model.error {
+          RAINotice(text: error)
         }
       }.raiPagePadding()
     }.raiTabScreen(.activities).refreshable { await model.refresh() }
@@ -385,7 +427,7 @@ struct AnalysisView: View {
         AthleteRefreshNotice(snapshot: model.data)
         MetricsExplainerLink()
       }.raiPagePadding()
-    }.navigationTitle("运动模型").raiScreen(.meadow)
+    }.navigationTitle("运动模型").navigationBarTitleDisplayMode(.inline).raiScreen(.meadow)
       .refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
       .task { await model.loadTrainingLoadHistory() }
       .accessibilityIdentifier("screen.analysis")
@@ -405,9 +447,10 @@ private struct ModelInputSheet: View {
   let kind: ModelInputKind
   @Environment(\.dismiss) private var dismiss
   @Environment(\.dynamicTypeSize) private var typeSize
-  @State private var sleepHours = "8"
+  @State private var sleepHours = ""
   @State private var sourceEpoch = ""
   @State private var vo2Sources: [VO2SourceOption] = []
+  @State private var loadingSources = false
   @State private var selectionRevoked = false
   @State private var busy = false
   @State private var message: String?
@@ -428,13 +471,14 @@ private struct ModelInputSheet: View {
                   .foregroundStyle(RAIColors.primary)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 HStack(spacing: 6) {
-                  TextField("目标睡眠时长", text: $sleepHours)
+                  TextField("如 8", text: $sleepHours)
                     .keyboardType(.decimalPad)
                     .textFieldStyle(.plain)
                     .font(.subheadline)
                     .monospacedDigit()
                     .foregroundStyle(RAIColors.primary)
                     .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+                    .accessibilityLabel("目标睡眠时长")
                   Text("小时").font(.caption).foregroundStyle(RAIColors.secondary)
                 }
                 .padding(.horizontal, 12)
@@ -453,7 +497,12 @@ private struct ModelInputSheet: View {
           } else {
             VStack(alignment: .leading, spacing: 12) {
               CardHeading(title: "Apple VO₂ 估计的来源", icon: "applewatch")
-              if vo2Sources.isEmpty {
+              if loadingSources {
+                HStack(spacing: 8) {
+                  ProgressView().controlSize(.small)
+                  Text("正在读取设备来源…").font(.caption).foregroundStyle(RAIColors.secondary)
+                }
+              } else if vo2Sources.isEmpty {
                 Text("近一年没有同步到 Apple 的 VO₂ 估计。")
                   .font(.caption)
                   .foregroundStyle(RAIColors.secondary)
@@ -477,9 +526,10 @@ private struct ModelInputSheet: View {
                         Spacer(minLength: 0)
                       }
                       .padding(12)
-                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                       .raiInnerSurface(radius: RAIRadius.control)
                     }.buttonStyle(RAIPressStyle())
+                      .accessibilityAddTraits(selected ? .isSelected : [])
                   }
                 }
               }
@@ -507,17 +557,32 @@ private struct ModelInputSheet: View {
         }.raiPagePadding()
       }
       .scrollDismissesKeyboard(.interactively)
+      .raiKeyboardDoneToolbar()
       .raiScreen()
       .tint(RAIColors.graphite)
+      .onAppear {
+        if kind == .sleepTarget && sleepHours.isEmpty {
+          sleepHours = UserDefaults.standard.string(forKey: Self.savedSleepKey()) ?? ""
+        }
+      }
       .task {
         guard kind == .vo2Source else { return }
+        loadingSources = true
+        defer { loadingSources = false }
         vo2Sources = await model.loadVO2Sources()
         if sourceEpoch.isEmpty { sourceEpoch = vo2Sources.first?.sourceEpoch ?? "" }
       }
       .navigationTitle(kind == .sleepTarget ? "睡眠目标" : "Apple VO₂ 来源")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
     }
+  }
+
+  /// The last target saved from this phone, per connection: another server
+  /// or dataset has its own. The server keeps the authoritative input but has
+  /// no read endpoint for it yet, so this only pre-fills the field.
+  private static func savedSleepKey() -> String {
+    "savedSleepTargetHours." + ((try? ClientConfiguration.activeDescriptor()?.sessionID) ?? "unconfigured")
   }
 
   private var valid: Bool {
@@ -525,7 +590,7 @@ private struct ModelInputSheet: View {
       return trimmedSourceEpoch.range(
         of: "^sha256:[0-9a-f]{64}$", options: .regularExpression) != nil
     }
-    guard let hours = Double(sleepHours) else { return false }
+    guard let hours = Double(sleepHours.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
     return hours > 0 && hours <= 24
   }
 
@@ -541,6 +606,7 @@ private struct ModelInputSheet: View {
   private func submit() {
     busy = true
     message = nil
+    let trimmedHours = sleepHours.trimmingCharacters(in: .whitespacesAndNewlines)
     Task {
       let payload: [String: JSON]
       if kind == .vo2Source {
@@ -549,13 +615,18 @@ private struct ModelInputSheet: View {
           "revoked": .bool(selectionRevoked),
         ]
       } else {
-        payload = ["hours": .number(Double(sleepHours) ?? 0)]
+        payload = ["hours": .number(Double(trimmedHours) ?? 0)]
       }
       let failure = await model.submitModelInput(
         kind: kind.rawValue, payload: payload, effectiveFrom: Date())
       await MainActor.run {
         busy = false
-        if let failure { message = failure } else { dismiss() }
+        if let failure {
+          message = failure
+        } else {
+          if kind == .sleepTarget { UserDefaults.standard.set(trimmedHours, forKey: Self.savedSleepKey()) }
+          dismiss()
+        }
       }
     }
   }
@@ -606,16 +677,19 @@ struct LoadFocusBar: View {
         }
       }
       if total > 0 {
+        let active = parts.filter { $0.1 > 0 }
         GeometryReader { geo in
-          HStack(spacing: 2) {
-            ForEach(parts.filter { $0.1 > 0 }, id: \.0) { part in
+          let gap: CGFloat = 2
+          let available = max(0, geo.size.width - CGFloat(max(active.count - 1, 0)) * gap)
+          HStack(spacing: gap) {
+            ForEach(active, id: \.0) { part in
               RoundedRectangle(cornerRadius: 3).fill(part.2)
-                .frame(width: max(4, (geo.size.width - 6) * part.1 / total))
+                .frame(width: available * part.1 / total)
             }
           }
         }.frame(height: 10)
-        HStack(spacing: 10) {
-          ForEach(parts.filter { $0.1 > 0 }, id: \.0) { part in
+        RAIFlowLayout(spacing: 10, lineSpacing: 4) {
+          ForEach(active, id: \.0) { part in
             HStack(spacing: 4) {
               Circle().fill(part.2)
                 .overlay {
@@ -738,54 +812,136 @@ struct AthleteHistoryView: View {
   }
 
   var body: some View {
-    List {
-      Picker("指标", selection: $metric) {
-        Text("训练负荷").tag("trainingLoad")
-        if model.data.athlete?.schemaVersion == "rai.athlete_model/4" {
-          Text("跑力").tag("runningFitness")
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+        HStack {
+          Text("指标").font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
+          Spacer(minLength: 8)
+          Picker("指标", selection: $metric) {
+            Text("训练负荷").tag("trainingLoad")
+            if model.data.athlete?.schemaVersion == "rai.athlete_model/4" {
+              Text("跑力").tag("runningFitness")
+            }
+            if ["rai.athlete_model/3", "rai.athlete_model/4"].contains(model.data.athlete?.schemaVersion ?? "") {
+              Text("高强度恢复").tag("sessionRecovery")
+              Text("负荷构成").tag("loadFocus")
+            }
+            Text("生理恢复").tag("physiologicalRecovery")
+            Text("训练准备度").tag("trainingReadiness")
+            if showExperimental { Text("RAI VO₂（实验）").tag("raiVO2Max") }
+            Text("Apple VO₂ 估计").tag("externalVO2Max")
+          }
+          .pickerStyle(.menu)
+          .tint(RAIColors.primary)
         }
-        if ["rai.athlete_model/3", "rai.athlete_model/4"].contains(model.data.athlete?.schemaVersion ?? "") {
-          Text("训练后恢复").tag("sessionRecovery")
-          Text("负荷构成").tag("loadFocus")
+        .padding(RAISpacing.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .raiGlass(.standard)
+
+        if let page, page.metric == metric, page.assignment == model.data.athlete?.assignment {
+          let chartPoints = datedPoints(page.points)
+          if chartPoints.count >= 2 {
+            VStack(alignment: .leading, spacing: 10) {
+              CardHeading(title: "趋势", icon: "chart.xyaxis.line")
+              Chart(chartPoints, id: \.date) { item in
+                AreaMark(x: .value("日期", item.date), y: .value("数值", item.value))
+                  .foregroundStyle(RAIChartStyle.accentAreaGradient)
+                  .interpolationMethod(.catmullRom)
+                LineMark(x: .value("日期", item.date), y: .value("数值", item.value))
+                  .foregroundStyle(RAIChartStyle.accentBlue)
+                  .lineStyle(StrokeStyle(lineWidth: 2))
+                  .interpolationMethod(.catmullRom)
+              }
+              .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                  AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
+                  AxisValueLabel(format: .dateTime.month(.defaultDigits).day()).foregroundStyle(RAIColors.secondary)
+                }
+              }
+              .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) {
+                  AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
+                  AxisValueLabel().foregroundStyle(RAIColors.secondary)
+                }
+              }
+              .frame(height: 170)
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel("历史趋势图，共 \(chartPoints.count) 天")
+            }
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass(.standard)
+          }
+
+          if page.points.isEmpty {
+            EmptyCard(title: "这段时间没有历史结果", detail: "同步更多记录后，按天结果会显示在这里。", icon: "calendar")
+          } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+              CardHeading(title: "每日记录", icon: "list.bullet")
+                .padding(.horizontal, RAISpacing.cardPadding)
+                .padding(.top, RAISpacing.cardPadding)
+                .padding(.bottom, 8)
+              ForEach(page.points) { point in
+                RAIFactRow(title: point.date, value: display(point))
+                  .padding(.horizontal, RAISpacing.cardPadding)
+                  .padding(.vertical, 12)
+                  .accessibilityIdentifier("model.history.point")
+                if point.id != page.points.last?.id {
+                  Divider().overlay(RAIColors.divider)
+                    .padding(.horizontal, RAISpacing.cardPadding)
+                }
+              }
+            }
+            .raiGlass(.light)
+          }
+        } else if failed {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("历史暂不可用").font(.subheadline).foregroundStyle(RAIColors.secondary)
+            Button("重试") { Task { await load() } }
+              .buttonStyle(RAISecondaryButtonStyle())
+          }
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass(.light)
+        } else {
+          ProgressView("正在读取历史")
+            .frame(maxWidth: .infinity, minHeight: 120)
         }
-        Text("生理恢复").tag("physiologicalRecovery")
-        Text("训练准备度").tag("trainingReadiness")
-        if showExperimental { Text("RAI VO₂（实验）").tag("raiVO2Max") }
-        Text("Apple VO₂ 估计").tag("externalVO2Max")
-      }.raiFormRow()
-      if let page, page.metric == metric, page.assignment == model.data.athlete?.assignment {
-        if page.points.isEmpty { Text("这段时间没有历史结果").foregroundStyle(RAIColors.secondary).raiFormRow() }
-        ForEach(page.points) { point in
-          LabeledContent(point.date, value: display(point)).accessibilityIdentifier("model.history.point")
-            .raiFormRow()
-        }
-      } else if failed {
-        Text("历史暂不可用").raiFormRow()
-      } else {
-        ProgressView("正在读取历史").raiFormRow()
-      }
+      }.raiPagePadding()
     }
-    .scrollContentBackground(.hidden)
-    .listRowSeparatorTint(RAIColors.divider)
     .raiScreen(.meadow)
     .navigationTitle("历史记录")
     .navigationBarTitleDisplayMode(.inline)
+    .refreshable { await load() }
     .task(id: metric + ":" + String(model.data.athlete?.assignment.version ?? 0)) {
-      failed = false
-      let requested = metric
-      // A page of another assignment can never be shown; drop it.
-      if let cached = pages[requested], cached.assignment != model.data.athlete?.assignment {
-        pages[requested] = nil
+      await load()
+    }
+  }
+
+  private func datedPoints(_ points: [AthleteHistoryPoint]) -> [(date: Date, value: Double)] {
+    points.compactMap { p in
+      guard ["available", "partial", "preliminary", "established"].contains(p.state),
+        let value = p.value, value.isFinite,
+        let date = HomeDates.chartDay.date(from: p.date) else { return nil }
+      return (date, value)
+    }.sorted { $0.date < $1.date }
+  }
+
+  private func load() async {
+    failed = false
+    let requested = metric
+    // A page of another assignment can never be shown; drop it.
+    if let cached = pages[requested], cached.assignment != model.data.athlete?.assignment {
+      pages[requested] = nil
+    }
+    do {
+      let response = try await model.loadAthleteHistory(metric: requested)
+      if !Task.isCancelled, response.metric == requested, response.assignment == model.data.athlete?.assignment {
+        pages[requested] = response
       }
-      do {
-        let response = try await model.loadAthleteHistory(metric: requested)
-        if !Task.isCancelled, response.metric == requested, response.assignment == model.data.athlete?.assignment {
-          pages[requested] = response
-        }
-      } catch {
-        // A cached page stays on screen; only an empty view says it failed.
-        if !Task.isCancelled, requested == metric, pages[requested] == nil { failed = true }
-      }
+    } catch {
+      // A cached page stays on screen; only an empty view says it failed.
+      if !Task.isCancelled, requested == metric, pages[requested] == nil { failed = true }
     }
   }
 
@@ -807,7 +963,6 @@ struct ProfileView: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @Bindable var model: ProductModel
   @Bindable var sync: SyncModel
-  @AppStorage("runnerName") private var name = "跑者"
   @State private var modelInput: ModelInputKind?
   @State private var hasHeartRateSuggestion = false
   @AppStorage(ExperimentalMetrics.key) private var showExperimental = false
@@ -885,12 +1040,9 @@ struct ProfileView: View {
     let headerLayout = typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
       : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
-    let fieldLayout = typeSize.isAccessibilitySize
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-      : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
-    return VStack(alignment: .leading, spacing: 14) {
+    return VStack(alignment: .leading, spacing: 12) {
       headerLayout {
-        CardHeading(title: "个人资料", icon: "person.crop.circle")
+        CardHeading(title: "连接状态", icon: "server.rack")
         if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
         RAITag(
           text: connected ? "已连接" : "未连接",
@@ -898,22 +1050,14 @@ struct ProfileView: View {
           icon: connected ? "checkmark" : "wifi.slash"
         )
       }
-      Divider().overlay(RAIColors.divider)
-      fieldLayout {
-        Text("称呼")
-          .font(RAITypography.rowTitle)
-          .foregroundStyle(RAIColors.primary)
-        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-        TextField("跑者", text: $name)
-          .textFieldStyle(.plain)
-          .submitLabel(.done)
-          .font(.subheadline)
-          .foregroundStyle(RAIColors.primary)
-          .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 9)
-          .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 180)
-          .raiInnerSurface(radius: RAIRadius.control)
+      if let host = sync.activeServerHost {
+        Divider().overlay(RAIColors.divider)
+        RAIFactRow(title: "服务器", value: host)
+      } else if !model.previewOnly {
+        Text("前往「服务器与健康授权」连接你的私有 RAI 服务器。")
+          .font(.caption)
+          .foregroundStyle(RAIColors.secondary)
+          .fixedSize(horizontal: false, vertical: true)
       }
     }
     .padding(RAISpacing.cardPadding)
@@ -1169,19 +1313,17 @@ func trainingTag(_ type: String) -> String {
   ][type] ?? "训练安排"
 }
 
-import ProductCore
-import SwiftUI
-import SyncCore
-
 /// One HKWorkout = one protocol-6 payload. A round is strictly sequential and
 /// ends with only two final per-record states: 上传成功 or 上传失败.
 struct WorkoutSyncView: View {
   @Bindable var model: SyncModel
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var filter: Filter = .all
   @State private var detail: HealthWorkoutSummary?
   @State private var exportStatus: String?
   @State private var showExcluded = false
   @AppStorage("developerOptions") private var developerOptions = false
+  @AppStorage("healthAuthorizationRequested") private var healthAuthorizationRequested = false
   private enum Filter: String, CaseIterable { case all = "全部", unsynced = "未上传", failed = "失败", succeeded = "已上传" }
 
   var body: some View {
@@ -1221,7 +1363,15 @@ struct WorkoutSyncView: View {
         if let error = model.error {
           RAINotice(text: error)
         }
-        SyncDiagnosticsCard()
+        #if DEBUG
+        if developerOptions {
+          SyncDiagnosticsCard()
+        } else {
+          SyncIssueLine()
+        }
+        #else
+        SyncIssueLine()
+        #endif
       }.raiPagePadding()
     }
     .raiScreen(.forest)
@@ -1270,7 +1420,7 @@ struct WorkoutSyncView: View {
       }
       Text("新的跑步会在结束约 1 分钟后自动上传，半小时后再补传一次晚到的数据。")
         .font(.caption).foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
-      if !UserDefaults.standard.bool(forKey: "healthAuthorizationRequested") && model.authorization == "尚未请求" {
+      if !healthAuthorizationRequested && model.authorization == "尚未请求" {
         Button("请求读取权限") { model.authorize() }.buttonStyle(RAISecondaryButtonStyle())
           .disabled(model.busy || model.activeSessionID == nil)
       }
@@ -1308,35 +1458,43 @@ struct WorkoutSyncView: View {
   }
 
   private var selectionBar: some View {
-    VStack(spacing: 10) {
+    let footerLayout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+      : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+    return VStack(spacing: 10) {
       Picker("筛选", selection: $filter) {
         ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
       }.pickerStyle(.segmented)
-      HStack {
+      footerLayout {
         Text("两周前的历史记录不会自动上传。").font(.caption).foregroundStyle(RAIColors.secondary)
-        Spacer()
+          .fixedSize(horizontal: false, vertical: true)
+        if !typeSize.isAccessibilitySize { Spacer() }
         Button("补传历史记录") { Task { await model.backfillUnsyncedWorkouts() } }
           .buttonStyle(RAISecondaryButtonStyle())
           .disabled(!model.canStartWorkoutSync || !selectionEditable)
           .accessibilityIdentifier("sync.backfill")
-      }
+      }.frame(maxWidth: .infinity, alignment: .leading)
     }.padding(14).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
   }
 
   private func row(_ workout: HealthWorkoutSummary) -> some View {
     let result = model.workoutResults[workout.id]
+    let metricColumns = [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 110 : 68), alignment: .leading)]
+    let bottomLayout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
     return VStack(alignment: .leading, spacing: 10) {
       HStack(alignment: .top, spacing: 10) {
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
+          RAIFlowLayout(spacing: 6, lineSpacing: 2) {
             Text(workout.isIndoor == true ? "室内跑步" : workout.isIndoor == false ? "户外跑步" : "跑步").font(.headline)
               .foregroundStyle(RAIColors.primary)
             Text(workout.start, format: .dateTime.year().month().day().hour().minute()).font(.caption).foregroundStyle(RAIColors.secondary)
           }
-          HStack(spacing: 12) {
-            metric("距离", workout.distanceM == nil ? "--" : ProductFormat.distance(workout.distanceM) + " km")
+          LazyVGrid(columns: metricColumns, alignment: .leading, spacing: 8) {
+            metric("距离", workout.distanceM == nil ? "--" : ProductFormat.distance(workout.distanceM) + " 公里")
             metric("时长", ProductFormat.duration(workout.durationS))
-            metric("配速", workout.averagePaceSecondsPerM == nil ? "--" : ProductFormat.pace(workout.averagePaceSecondsPerM) + "/km")
+            metric("配速", workout.averagePaceSecondsPerM == nil ? "--" : ProductFormat.pace(workout.averagePaceSecondsPerM) + "/公里")
             metric("心率", workout.averageHeartRate.map { String(format: "%.0f", $0) } ?? "--")
           }
         }
@@ -1345,20 +1503,32 @@ struct WorkoutSyncView: View {
           RAITag(text: workout.isExcluded ? "不上传" : "来源待确认")
         }
       }
-      HStack(spacing: 10) {
-        Text(workout.sourceName ?? "--").font(.caption2).foregroundStyle(RAIColors.secondary)
-        if let device = workout.deviceName { Text(device).font(.caption2).foregroundStyle(RAIColors.secondary) }
-        Spacer()
-        Button("详情") { detail = workout }.font(.caption.weight(.semibold)).foregroundStyle(RAIColors.secondary)
-        if workout.isEligible {
-          Button(result == nil ? "上传" : "重新上传") { model.syncWorkouts([workout.id]) }
-            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
-            .disabled(!model.canStartWorkoutSync || result?.state == .pending || result?.state == .uploading)
-        } else {
-          Text(workout.isExcluded ? "不是 Apple Watch 记录的跑步" : "来源暂时无法确认")
-            .font(.caption2).foregroundStyle(RAIColors.secondary)
+      bottomLayout {
+        RAIFlowLayout(spacing: 8, lineSpacing: 2) {
+          Text(workout.sourceName ?? "--").font(.caption2).foregroundStyle(RAIColors.secondary)
+          if let device = workout.deviceName { Text(device).font(.caption2).foregroundStyle(RAIColors.secondary) }
         }
-      }
+        if !typeSize.isAccessibilitySize { Spacer() }
+        HStack(spacing: 12) {
+          Button("详情") { detail = workout }
+            .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.secondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+          if workout.isEligible {
+            Button(result == nil ? "上传" : "重新上传") { model.syncWorkouts([workout.id]) }
+              .font(.caption.weight(.semibold)).foregroundStyle(RAIColors.primary)
+              .padding(.horizontal, 12)
+              .frame(minWidth: 44, minHeight: 44)
+              .raiInnerSurface(radius: RAIRadius.control)
+              .contentShape(Rectangle())
+              .disabled(!model.canStartWorkoutSync || result?.state == .pending || result?.state == .uploading)
+          } else {
+            Text(workout.isExcluded ? "不是 Apple Watch 记录的跑步" : "来源暂时无法确认")
+              .font(.caption2).foregroundStyle(RAIColors.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
       if let result, result.state == .failed, let reason = result.reason {
         Label(reason, systemImage: "exclamationmark.triangle.fill")
           .font(.caption2.weight(.semibold)).foregroundStyle(RAIColors.primary)
@@ -1422,6 +1592,8 @@ struct WorkoutSyncView: View {
               Spacer(minLength: 0)
               Button(showExcluded ? "收起" : "查看") { showExcluded.toggle() }
                 .font(.caption2.weight(.semibold)).foregroundStyle(RAIColors.primary)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
             }
           }
           if pending > 0 {
@@ -1433,8 +1605,6 @@ struct WorkoutSyncView: View {
       }
     }
   }
-
-  private func shortID(_ value: String) -> String { String(value.prefix(8)) }
 }
 
 struct WorkoutSyncDetail: View {
@@ -1463,9 +1633,9 @@ struct WorkoutSyncDetail: View {
           Divider().overlay(RAIColors.divider)
           RAIFactRow(title: "时长", value: ProductFormat.duration(workout.durationS))
           Divider().overlay(RAIColors.divider)
-          RAIFactRow(title: "距离", value: workout.distanceM == nil ? "--" : ProductFormat.distance(workout.distanceM) + " km")
+          RAIFactRow(title: "距离", value: workout.distanceM == nil ? "--" : ProductFormat.distance(workout.distanceM) + " 公里")
           Divider().overlay(RAIColors.divider)
-          RAIFactRow(title: "平均配速", value: workout.averagePaceSecondsPerM == nil ? "--" : ProductFormat.pace(workout.averagePaceSecondsPerM) + "/km")
+          RAIFactRow(title: "平均配速", value: workout.averagePaceSecondsPerM == nil ? "--" : ProductFormat.pace(workout.averagePaceSecondsPerM) + "/公里")
           Divider().overlay(RAIColors.divider)
           RAIFactRow(title: "平均心率", value: workout.averageHeartRate.map { String(format: "%.0f bpm", $0) } ?? "--")
         }
@@ -1526,7 +1696,7 @@ struct WorkoutSyncDetail: View {
     }
     .navigationTitle("上传详情")
     .navigationBarTitleDisplayMode(.inline)
-    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("关闭") { dismiss() } } }
+    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
     .raiScreen()
   }
 }
@@ -1621,7 +1791,9 @@ struct RunningFitnessDetailView: View {
         MetricsExplainerLink()
       }.raiPagePadding()
     }.navigationTitle("跑力").navigationBarTitleDisplayMode(.inline).raiScreen(.dusk).refreshable { await model.refresh() }
-      .task { await model.loadAthleteDiagnostics() }
+      .task(id: showExperimental) {
+        if showExperimental { await model.loadAthleteDiagnostics() }
+      }
       .accessibilityIdentifier("screen.runningFitness")
   }
 
@@ -1653,15 +1825,30 @@ struct RunningFitnessDetailView: View {
       Text(value.paceProfile != nil ? "当前跑力下，四类能力与个人配速五区的对应。" : "当前跑力下，四类能力对应的训练配速区间。")
         .font(.caption).foregroundStyle(RAIColors.secondary)
       ForEach(value.dimensions.ordered, id: \.key) { item in
-        if item.key == "threshold", value.zones.zone(item.value.zone) == nil {
+        let thresholdMissing: Bool = {
+          guard item.key == "threshold" else { return false }
+          if let profile = value.paceProfile {
+            return !profile.isAvailable || profile.zones.first(where: { $0.zone == "Z4" }) == nil
+          }
+          return value.zones.zone(item.value.zone) == nil
+        }()
+        if thresholdMissing {
           NavigationLink {
             FieldTestCenterView(model: model)
           } label: {
             VStack(alignment: .leading, spacing: 8) {
               FitnessAbilityRow(key: item.key, dimension: item.value, zone: nil, profile: value.paceProfile)
-              RAITag(text: "去测试", tone: .emphasis, icon: "stopwatch")
+              HStack {
+                RAITag(text: "去测试", tone: .emphasis, icon: "stopwatch")
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                  .font(.caption.weight(.semibold))
+                  .foregroundStyle(RAIColors.tertiary)
+                  .accessibilityHidden(true)
+              }
             }
-          }.buttonStyle(.plain).accessibilityIdentifier("runningFitness.threshold.test")
+            .contentShape(Rectangle())
+          }.buttonStyle(RAIPressStyle()).accessibilityIdentifier("runningFitness.threshold.test")
         } else {
           FitnessAbilityRow(key: item.key, dimension: item.value, zone: value.zones.zone(item.value.zone), profile: value.paceProfile)
         }
@@ -1765,7 +1952,7 @@ struct RunningFitnessDetailView: View {
             Spacer()
             Text(RunningFitnessText.pace(p.paceSecondsPerKm) + "/km").font(.caption.monospacedDigit())
               .foregroundStyle(RAIColors.primary)
-            Text(p.schedulable ? "可排课" : "仅参考").font(.caption2).foregroundStyle(RAIColors.secondary)
+            Text("可排课").font(.caption2).foregroundStyle(RAIColors.secondary)
           }
         }
       }
@@ -1852,43 +2039,126 @@ struct RunningFitnessHistoryView: View {
   @State private var failed = false
 
   var body: some View {
-    List {
-      if let history {
-        if history.days.isEmpty { Text("这段时间没有跑力结果").foregroundStyle(RAIColors.secondary).raiFormRow() }
-        ForEach(history.days) { day in
-          VStack(alignment: .leading, spacing: 2) {
-            HStack {
-              Text(day.date).font(.subheadline.monospacedDigit()).foregroundStyle(RAIColors.primary)
-              Spacer()
-              Text(ProductFormat.decimal(day.overall.score, digits: 1) + " 分").font(.subheadline.monospacedDigit())
-                .foregroundStyle(RAIColors.primary)
-            }
-            HStack {
-              Text(RunningFitnessText.stage(day.status)).font(.caption2)
-              if let ref = day.referenceDailyScore { Text("日常基准 " + ProductFormat.decimal(ref, digits: 1)).font(.caption2) }
-              Spacer()
-              ForEach(day.singleRuns.filter { $0.score != nil }) { run in
-                Text("单次 " + ProductFormat.decimal(run.score, digits: 1)).font(.caption2)
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: RAISpacing.cardGap) {
+        if let history {
+          let trendPoints = scoredDays(history.days)
+          if trendPoints.count >= 2 {
+            VStack(alignment: .leading, spacing: 10) {
+              CardHeading(title: "跑力趋势", icon: "chart.xyaxis.line")
+              Chart {
+                ForEach(trendPoints, id: \.date) { point in
+                  AreaMark(x: .value("日期", point.date), y: .value("长期跑力", point.score))
+                    .foregroundStyle(RAIChartStyle.accentAreaGradient)
+                    .interpolationMethod(.catmullRom)
+                  LineMark(x: .value("日期", point.date), y: .value("长期跑力", point.score))
+                    .foregroundStyle(RAIChartStyle.accentBlue)
+                    .lineStyle(StrokeStyle(lineWidth: 2))
+                    .interpolationMethod(.catmullRom)
+                }
+                ForEach(singlePoints(history.days), id: \.id) { run in
+                  PointMark(x: .value("日期", run.date), y: .value("单次跑力", run.score))
+                    .foregroundStyle(RAIChartStyle.accentDeep)
+                    .symbolSize(28)
+                }
               }
-            }.foregroundStyle(RAIColors.secondary)
-          }.accessibilityIdentifier("runningFitness.history.day")
-            .raiFormRow()
+              .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                  AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
+                  AxisValueLabel(format: .dateTime.month(.defaultDigits).day()).foregroundStyle(RAIColors.secondary)
+                }
+              }
+              .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) {
+                  AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
+                  AxisValueLabel().foregroundStyle(RAIColors.secondary)
+                }
+              }
+              .frame(height: 170)
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel("跑力历史趋势图，共 \(trendPoints.count) 天")
+            }
+            .padding(RAISpacing.cardPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .raiGlass(.standard)
+          }
+
+          if history.days.isEmpty {
+            EmptyCard(title: "这段时间没有跑力结果", detail: "同步更多带心率的跑步后，每日跑力历史会出现在这里。", icon: "figure.run")
+          } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+              CardHeading(title: "每日记录", icon: "calendar")
+                .padding(.horizontal, RAISpacing.cardPadding)
+                .padding(.top, RAISpacing.cardPadding)
+                .padding(.bottom, 8)
+              ForEach(history.days) { day in
+                VStack(alignment: .leading, spacing: 4) {
+                  RAIFactRow(title: day.date, value: ProductFormat.decimal(day.overall.score, digits: 1) + " 分")
+                  RAIFlowLayout(spacing: 8, lineSpacing: 2) {
+                    Text(RunningFitnessText.stage(day.status)).font(.caption2)
+                    if let ref = day.referenceDailyScore { Text("日常基准 " + ProductFormat.decimal(ref, digits: 1)).font(.caption2) }
+                    ForEach(day.singleRuns.filter { $0.score != nil }) { run in
+                      Text("单次 " + ProductFormat.decimal(run.score, digits: 1)).font(.caption2)
+                    }
+                  }.foregroundStyle(RAIColors.secondary)
+                }
+                .padding(.horizontal, RAISpacing.cardPadding)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("runningFitness.history.day")
+                if day.id != history.days.last?.id {
+                  Divider().overlay(RAIColors.divider)
+                    .padding(.horizontal, RAISpacing.cardPadding)
+                }
+              }
+            }
+            .raiGlass(.light)
+          }
+          Text("按当前算法重算后的历史；重算前的结果不与新刻度混合显示。").font(.caption2).foregroundStyle(RAIColors.secondary)
+            .padding(.horizontal, 4)
+        } else if failed {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("历史暂不可用").font(.subheadline).foregroundStyle(RAIColors.secondary)
+            Button("重试") { Task { await load() } }
+              .buttonStyle(RAISecondaryButtonStyle())
+          }
+          .padding(RAISpacing.cardPadding)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .raiGlass(.light)
+        } else {
+          ProgressView("正在读取历史")
+            .frame(maxWidth: .infinity, minHeight: 120)
         }
-        Text("按当前算法重算后的历史；重算前的结果不与新刻度混合显示。").font(.caption2).foregroundStyle(RAIColors.secondary)
-          .raiFormRow()
-      } else if failed {
-        Text("历史暂不可用").raiFormRow()
-      } else {
-        ProgressView("正在读取历史").raiFormRow()
-      }
+      }.raiPagePadding()
     }
-    .scrollContentBackground(.hidden)
-    .listRowSeparatorTint(RAIColors.divider)
     .raiScreen(.dusk)
     .navigationTitle("跑力历史")
     .navigationBarTitleDisplayMode(.inline)
-    .task {
-      do { history = try await model.loadRunningFitnessHistory() } catch { failed = true }
+    .refreshable { await load() }
+    .task { await load() }
+  }
+
+  private func scoredDays(_ days: [RunningFitnessDay]) -> [(date: Date, score: Double)] {
+    days.compactMap { day in
+      guard let score = day.overall.score, score.isFinite, let date = HomeDates.chartDay.date(from: day.date) else { return nil }
+      return (date, score)
+    }.sorted { $0.date < $1.date }
+  }
+
+  private func singlePoints(_ days: [RunningFitnessDay]) -> [(id: String, date: Date, score: Double)] {
+    days.flatMap { day -> [(id: String, date: Date, score: Double)] in
+      guard let date = HomeDates.chartDay.date(from: day.date) else { return [] }
+      return day.singleRuns.compactMap { run in
+        guard let score = run.score, score.isFinite else { return nil }
+        return (run.workoutID, date, score)
+      }
+    }
+  }
+
+  private func load() async {
+    failed = false
+    do { history = try await model.loadRunningFitnessHistory() } catch {
+      if !Task.isCancelled && history == nil { failed = true }
     }
   }
 }
@@ -2025,6 +2295,7 @@ struct TrainingLoadEntryCard: View {
 
 struct TrainingLoadDetailView: View {
   @Bindable var model: ProductModel
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var points: [TrainingLoadPoint] { model.trainingLoadPoints }
 
@@ -2044,19 +2315,24 @@ struct TrainingLoadDetailView: View {
           "体能反映近 6 周的训练积累，疲劳反映近 1 周的训练压力。平衡 = 体能 − 疲劳：为正说明身体已恢复，为负说明还在消化训练。"
         ).font(.caption).foregroundStyle(RAIColors.secondary)
       }.raiPagePadding()
-    }.navigationTitle("训练负荷").raiScreen(.meadow)
+    }.navigationTitle("训练负荷").navigationBarTitleDisplayMode(.inline).raiScreen(.meadow)
       .refreshable { await model.refresh(); await model.loadTrainingLoadHistory() }
       .task { await model.loadTrainingLoadHistory() }
       .accessibilityIdentifier("screen.trainingLoad")
   }
 
   private func summary(_ latest: TrainingLoadPoint) -> some View {
-    VStack(alignment: .leading, spacing: 12) {
+    let tiles = Group {
+      summaryTile("体能", latest.fitness, "近 6 周")
+      summaryTile("疲劳", latest.fatigue, "近 1 周")
+      summaryTile("平衡", latest.balance, "体能 − 疲劳")
+    }
+    return VStack(alignment: .leading, spacing: 12) {
       CardHeading(title: "当前负荷", icon: "chart.line.uptrend.xyaxis")
-      HStack(spacing: 10) {
-        summaryTile("体能", latest.fitness, "近 6 周")
-        summaryTile("疲劳", latest.fatigue, "近 1 周")
-        summaryTile("平衡", latest.balance, "体能 − 疲劳")
+      if typeSize.isAccessibilitySize {
+        VStack(spacing: 10) { tiles }
+      } else {
+        HStack(spacing: 10) { tiles }
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)
   }
@@ -2074,27 +2350,30 @@ struct TrainingLoadDetailView: View {
   }
 
   private var trend: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    let datedPoints = points.compactMap { point -> (date: Date, fitness: Double?, fatigue: Double?)? in
+      guard let date = HomeDates.chartDay.date(from: point.day) else { return nil }
+      return (date, point.fitness, point.fatigue)
+    }
+    let latest = TrainingLoadSeries.latest(points)
+    return VStack(alignment: .leading, spacing: 12) {
       CardHeading(title: "体能与疲劳趋势", icon: "waveform.path.ecg")
-      Chart(points) { point in
+      Chart(datedPoints, id: \.date) { point in
         if let value = point.fitness {
-          LineMark(x: .value("日期", point.day), y: .value("体能", value), series: .value("系列", "体能"))
+          LineMark(x: .value("日期", point.date), y: .value("体能", value), series: .value("系列", "体能"))
             .foregroundStyle(RAIChartStyle.accentBlue)
             .lineStyle(StrokeStyle(lineWidth: 2))
             .interpolationMethod(.catmullRom)
         }
         if let value = point.fatigue {
-          LineMark(x: .value("日期", point.day), y: .value("疲劳", value), series: .value("系列", "疲劳"))
+          LineMark(x: .value("日期", point.date), y: .value("疲劳", value), series: .value("系列", "疲劳"))
             .foregroundStyle(RAIChartStyle.accentLavender)
             .lineStyle(StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
             .interpolationMethod(.catmullRom)
         }
       }.chartXAxis {
-        AxisMarks(values: .automatic(desiredCount: 4)) { value in
+        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
           AxisGridLine().foregroundStyle(RAIChartStyle.gridLine)
-          AxisValueLabel {
-            Text(shortDay(value.as(String.self) ?? "")).font(.caption2).foregroundStyle(RAIColors.secondary)
-          }
+          AxisValueLabel(format: .dateTime.month(.defaultDigits).day()).foregroundStyle(RAIColors.secondary)
         }
       }.chartYAxis {
         AxisMarks(position: .leading) {
@@ -2103,6 +2382,11 @@ struct TrainingLoadDetailView: View {
         }
       }
         .frame(height: 210)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("体能与疲劳趋势图")
+        .accessibilityValue(
+          latest.map { "最新体能 \(ProductFormat.decimal($0.fitness))，疲劳 \(ProductFormat.decimal($0.fatigue))" } ?? "暂无数据"
+        )
       HStack(spacing: 16) {
         legend("体能", RAIChartStyle.accentBlue, dashed: false)
         legend("疲劳", RAIChartStyle.accentLavender, dashed: true)
@@ -2112,23 +2396,38 @@ struct TrainingLoadDetailView: View {
 
   private var weekly: some View {
     let days = HomeDates.rollingWeek(model.data.overview)
+    let entries = days.enumerated().map { idx, day in
+      let date = day.string("date")
+      return (id: date.isEmpty ? "day-\(idx)" : date, index: idx, date: date, load: day.number("load"))
+    }
     return VStack(alignment: .leading, spacing: 12) {
       CardHeading(title: "近 7 天负荷", icon: "chart.bar")
-      if days.isEmpty {
+      if entries.isEmpty {
         Text("暂无周负荷数据").font(.caption).foregroundStyle(RAIColors.secondary)
       } else {
-        Chart(Array(days.enumerated()), id: \.offset) { index, day in
-          if let load = day.number("load") {
-            BarMark(x: .value("日", index), y: .value("负荷", load), width: .ratio(0.55))
+        Chart(entries, id: \.id) { entry in
+          if let load = entry.load {
+            BarMark(x: .value("日", entry.index), y: .value("负荷", load), width: .ratio(0.55))
               .foregroundStyle(RAIChartStyle.accentBarGradient).cornerRadius(3)
+              .annotation(position: .top, spacing: 3) {
+                if load > 0 {
+                  Text(ProductFormat.decimal(load))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(RAIColors.secondary)
+                }
+              }
+              .accessibilityLabel(shortDay(entry.date))
+              .accessibilityValue("负荷 \(ProductFormat.decimal(load))")
           }
         }.chartXAxis {
-          AxisMarks(values: Array(0..<days.count)) { value in
+          AxisMarks(values: Array(0..<entries.count)) { value in
             AxisValueLabel {
-              Text(shortDay(days[value.as(Int.self) ?? 0].string("date"))).font(.caption2).foregroundStyle(RAIColors.secondary)
+              let idx = value.as(Int.self) ?? 0
+              Text(entries.indices.contains(idx) ? shortDay(entries[idx].date) : "").font(.caption2).foregroundStyle(RAIColors.secondary)
             }
           }
-        }.chartYAxis(.hidden).frame(height: 130)
+        }.chartYAxis(.hidden).frame(height: 146)
+          .accessibilityLabel("近 7 天每日负荷")
       }
     }.padding(RAISpacing.cardPadding).frame(maxWidth: .infinity, alignment: .leading).raiGlass()
   }
@@ -2157,20 +2456,26 @@ private func shortDay(_ day: String) -> String {
 struct FitnessRangeBar: View {
   let score: Double
   let range: FitnessRange
+  private static let markerSize: CGFloat = 16
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       GeometryReader { geo in
         let w = geo.size.width
         let x = { (v: Double) in CGFloat(max(0, min(100, v)) / 100) * w }
+        let start = x(range.low)
+        let end = x(range.high)
+        let barWidth = min(w, max(6, end - start))
+        let barStart = min(start, max(0, w - barWidth))
+        let frac = CGFloat(max(0, min(100, score)) / 100)
         ZStack(alignment: .leading) {
           Capsule().fill(RAIChartStyle.track).frame(height: 8)
             .overlay { Capsule().strokeBorder(RAIColors.divider, lineWidth: 0.5) }
           Capsule().fill(RAIChartStyle.accentBlue.opacity(0.35))
-            .frame(width: max(6, x(range.high) - x(range.low)), height: 8).offset(x: x(range.low))
-          RAIGaugeMarker(size: 16, strokeWidth: 2.5)
-            .offset(x: x(score) - 8)
-        }.frame(height: 16)
-      }.frame(height: 16)
+            .frame(width: barWidth, height: 8).offset(x: barStart)
+          RAIGaugeMarker(size: Self.markerSize, strokeWidth: 2.5)
+            .offset(x: frac * max(0, w - Self.markerSize))
+        }.frame(height: Self.markerSize)
+      }.frame(height: Self.markerSize)
       HStack {
         Text("0").font(.caption2)
         Spacer()

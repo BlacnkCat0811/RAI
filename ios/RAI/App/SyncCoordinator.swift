@@ -38,7 +38,8 @@ actor SyncCoordinator {
     private var supportsDailyHistory = false
     private var vo2Running = false
     private var vo2Capabilities: JSON = .null
-    /// Shared upload pacing for Daily and VO2, configured from each handshake.
+    /// Shared upload pacing for Workout ingests, Daily and VO2 (one server
+    /// upload lane per device), configured from each handshake.
     private let pacer = UploadPacer()
 
     /// Observer work is local and bounded. Offline/pending pages keep their
@@ -173,7 +174,18 @@ actor SyncCoordinator {
         // accepts it; an older server leaves it local and untouched.
         if supportsDailyHistory { for type in DailyHealth.historyTypes { try await store.ensureDailyHistory(type) } }
         var active = Set(await store.healthDeliveryOrder())
-        if !supportsDailyHistory { active.subtract(DailyHealth.historyTypes.map(DailyHealth.historyKey)) }
+        if !supportsDailyHistory {
+            // A history flow created against a newer server stays local. Mark
+            // it with a permanent code so the scheduler does not keep asking
+            // for a fast rescan for it; staging a page clears the code once a
+            // server accepts history again.
+            for key in DailyHealth.historyTypes.map(DailyHealth.historyKey) {
+                if let flow = await store.snapshot().daily?[key], flow.pending == nil, flow.error == nil {
+                    try await store.dailyFailure(key, code: "unsupported_capability")
+                }
+                active.remove(key)
+            }
+        }
         if !VO2Max.supported(vo2Capabilities) {
             try await store.vo2Failure(code: "unsupported_capability"); active.remove(VO2Max.type)
         }
@@ -398,6 +410,7 @@ actor SyncCoordinator {
     private func uploadWorkout(_ id: String, api: RAIAPIClient, scope: Scope,
                                transfers: any FileUploader, metrics: SyncMetrics) async throws -> WorkoutUploadOutcome {
         let started = Date()
+        var built: PreparedWorkoutUpload?
         do {
             if let sessionStore, let sessionID { _ = try await sessionStore.requireActive(sessionID) }
             let prepared: PreparedWorkoutUpload
@@ -408,8 +421,11 @@ actor SyncCoordinator {
                 prepared = try await workoutUploads.prepare(raw, workoutID: id, scope: scope)
                 metrics.value("v6_build_ms", Date().timeIntervalSince(started) * 1000)
             }
+            built = prepared
             if let sessionStore, let sessionID { _ = try await sessionStore.requireActive(sessionID) }
-            let receipt = try await WorkoutIngestDelivery(api: api).acceptWithRetry(prepared, directory: store.directory)
+            // Workout ingests share the server's per-device upload lane with
+            // Daily and VO2, so they draw from the same pacer.
+            let receipt = try await WorkoutIngestDelivery(api: api).acceptWithRetry(prepared, directory: store.directory, pacer: pacer)
             try await workoutUploads.complete(prepared, receipt: receipt.raw)
             transfers.discardCachedResult(prepared.identity)
             metrics.value("workout_sync_ms", Date().timeIntervalSince(started) * 1000)
@@ -417,6 +433,9 @@ actor SyncCoordinator {
         } catch is CancellationError { throw CancellationError() }
         catch {
             if Task.isCancelled { throw CancellationError() }
+            if let built, let failure = error as? UploadError, WorkoutUploadJournal.refusesContent(failure) {
+                try? await workoutUploads.discard(built)
+            }
             return WorkoutUploadOutcome(workoutID: id, acceptedAt: nil, errorCode: Self.uploadCode(error))
         }
     }

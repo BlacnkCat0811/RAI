@@ -280,6 +280,22 @@ struct ProductTests {
   #expect(ProductReasonText.experimentalLabel == "实验")
 }
 
+@Suite struct QueuedOverrideRebaseTests {
+  @Test func secondQueuedOverrideMovesOntoTheRevisionTheFirstProduced() {
+    let path = "/v2/training/plans/plan-1/overrides"
+    let first = ProductCommand(path: path, body: .object(["overrideID": .string("o1"), "expectedOverrideRevision": .int(3)]), observedEffectiveID: "e3")
+    let second = ProductCommand(path: path, body: .object(["overrideID": .string("o2"), "expectedOverrideRevision": .int(3), "sessionID": .string("s2")]), observedEffectiveID: "e3")
+    let plan = JSON.object(["overrideRevision": .int(4), "effective": .object(["effectiveVersionID": .string("e4")])])
+    let rebased = second.rebased(after: first, plan: plan)
+    #expect(rebased.body["expectedOverrideRevision"] == .int(4) && rebased.observedEffectiveID == "e4")
+    #expect(rebased.body["sessionID"] == .string("s2") && rebased.id == second.id)
+    // Another plan, or a non-override write, is left alone.
+    let other = ProductCommand(path: "/v2/training/plans/plan-2/overrides", body: first.body)
+    #expect(second.rebased(after: other, plan: plan) == second)
+    let execution = ProductCommand(path: "/v2/training/executions", body: .object(["executionID": .string("x")]))
+    #expect(execution.rebased(after: first, plan: plan) == execution)
+  }
+}
 @Suite struct ReadinessLowNoticeTests {
   @Test func lowNoticeRequiresFiniteKnownLowValue() {
     #expect(ProductReasonText.lowReadinessNotice(score: nil) == nil)
