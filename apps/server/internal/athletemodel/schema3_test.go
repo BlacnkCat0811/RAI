@@ -82,3 +82,102 @@ func TestSchema4ResponseStateAndLimitedReasons(t *testing.T) {
 		t.Fatalf("limited fitness reasons %+v", fitness.Envelope.ProductReasonCodes)
 	}
 }
+
+func TestProjectRecoveryV3ComponentRelativeToBaseline(t *testing.T) {
+	const at int64 = 1794369600000000
+	base := func(status string, target rc.SleepTargetValue, comps map[string]rc.V3Component) Metric[RecoveryValue] {
+		score := 80.
+		if status == "expired" || status == "source_conflict" {
+			score = 0
+		}
+		r := rc.V3Result{
+			V2Result: rc.V2Result{
+				Result:      rc.Result{ModelVersion: rc.ModelV4, Schema: rc.SchemaV4, Status: status, Quality: "complete", Score: &score, BaselineState: "provisional", Confidence: .6, AsOf: at},
+				SleepTarget: target,
+			},
+			Mode:        "complete",
+			ValidBefore: at + 12*sr.Hour,
+			Components:  comps,
+		}
+		return ProjectRecoveryV3(r, at, at)
+	}
+
+	t.Run("normal_and_exact_deadband_boundaries", func(t *testing.T) {
+		m := base("available", rc.SleepTargetValue{Hours: 8.0, Source: "habit_median_28d"}, map[string]rc.V3Component{
+			"hrv":   {State: "observed", InputBasis: "recent_mean", BaselineNights: 8, AdverseZ: number(1.0)},
+			"rhr":   {State: "observed", InputBasis: "recent_mean", BaselineNights: 13, AdverseZ: number(-0.5)},
+			"sleep": {State: "observed", InputBasis: "observed", Used: number(7.5)},
+		})
+		if m.Value.HRV != (ComponentState{Availability: "observed", RelativeToBaseline: "no_adverse_deviation"}) ||
+			m.Value.RHR != (ComponentState{Availability: "observed", RelativeToBaseline: "no_adverse_deviation"}) ||
+			m.Value.Sleep != (ComponentState{Availability: "observed", RelativeToBaseline: "no_adverse_deviation"}) {
+			t.Fatalf("unexpected normal component states: hrv=%+v rhr=%+v sleep=%+v", m.Value.HRV, m.Value.RHR, m.Value.Sleep)
+		}
+		wantFacts := []string{"recovery.score", "recovery.hrv.no_adverse_deviation", "recovery.rhr.no_adverse_deviation", "recovery.sleep.no_adverse_deviation"}
+		if len(m.Explanation.SupportingFacts) != len(wantFacts) {
+			t.Fatalf("unexpected supporting facts: %+v", m.Explanation.SupportingFacts)
+		}
+		for i, want := range wantFacts {
+			if m.Explanation.SupportingFacts[i].Code != want {
+				t.Fatalf("supporting fact %d = %q want %q", i, m.Explanation.SupportingFacts[i].Code, want)
+			}
+		}
+	})
+
+	t.Run("adverse_deviations_above_deadband", func(t *testing.T) {
+		m := base("available", rc.SleepTargetValue{Hours: 8.0, Source: "typed"}, map[string]rc.V3Component{
+			"hrv":   {State: "observed", InputBasis: "recent_mean", BaselineNights: 10, AdverseZ: number(1.01)},
+			"rhr":   {State: "historical_mean", InputBasis: "recent_mean", BaselineNights: 10, AdverseZ: number(1.5)},
+			"sleep": {State: "observed", InputBasis: "observed", Used: number(7.49)},
+		})
+		if m.Value.HRV.RelativeToBaseline != "below_baseline" ||
+			m.Value.RHR.RelativeToBaseline != "above_baseline" ||
+			m.Value.Sleep.RelativeToBaseline != "below_baseline" {
+			t.Fatalf("unexpected adverse states: hrv=%+v rhr=%+v sleep=%+v", m.Value.HRV, m.Value.RHR, m.Value.Sleep)
+		}
+		if m.Explanation.SupportingFacts[1].Code != "recovery.hrv.below_baseline" ||
+			m.Explanation.SupportingFacts[2].Code != "recovery.rhr.above_baseline" ||
+			m.Explanation.SupportingFacts[3].Code != "recovery.sleep.below_baseline" {
+			t.Fatalf("explanation facts did not reflect adverse states: %+v", m.Explanation.SupportingFacts)
+		}
+	})
+
+	t.Run("bootstrap_defaults_user_entered_and_unavailable_target_stay_unknown", func(t *testing.T) {
+		m := base("available", rc.SleepTargetValue{Hours: 8.0, Source: "default_baseline"}, map[string]rc.V3Component{
+			"hrv":   {State: "observed", InputBasis: "recent_mean", BaselineNights: 0, AdverseZ: number(0)},
+			"rhr":   {State: "user_entered", InputBasis: "user_entered", BaselineNights: 0, AdverseZ: number(0)},
+			"sleep": {State: "default_baseline", InputBasis: "default_baseline", Used: number(8.0)},
+		})
+		if m.Value.HRV.RelativeToBaseline != "unknown" || m.Value.RHR.RelativeToBaseline != "unknown" || m.Value.Sleep.RelativeToBaseline != "unknown" {
+			t.Fatalf("bootstrap/default inputs must stay unknown: hrv=%+v rhr=%+v sleep=%+v", m.Value.HRV, m.Value.RHR, m.Value.Sleep)
+		}
+		unavail := base("available", rc.SleepTargetValue{TargetUnavailable: true}, map[string]rc.V3Component{
+			"sleep": {State: "observed", InputBasis: "observed", Used: number(6.0)},
+		})
+		if unavail.Value.Sleep.RelativeToBaseline != "unknown" {
+			t.Fatalf("sleep without target must stay unknown: %+v", unavail.Value.Sleep)
+		}
+	})
+
+	t.Run("expired_or_conflicted_results_stay_unknown", func(t *testing.T) {
+		comps := map[string]rc.V3Component{
+			"hrv":   {State: "observed", InputBasis: "recent_mean", BaselineNights: 14, AdverseZ: number(2.0)},
+			"rhr":   {State: "observed", InputBasis: "recent_mean", BaselineNights: 14, AdverseZ: number(2.0)},
+			"sleep": {State: "observed", InputBasis: "observed", Used: number(5.0)},
+		}
+		for _, status := range []string{"expired", "source_conflict"} {
+			m := base(status, rc.SleepTargetValue{Hours: 8.0, Source: "typed"}, comps)
+			if m.Value.HRV.RelativeToBaseline != "unknown" || m.Value.RHR.RelativeToBaseline != "unknown" || m.Value.Sleep.RelativeToBaseline != "unknown" {
+				t.Fatalf("status %s must keep unknown: hrv=%+v rhr=%+v sleep=%+v", status, m.Value.HRV, m.Value.RHR, m.Value.Sleep)
+			}
+		}
+		syncPending := base("available", rc.SleepTargetValue{Hours: 8.0, Source: "typed"}, map[string]rc.V3Component{
+			"hrv":   {State: "sync_pending", BaselineNights: 14, AdverseZ: number(0)},
+			"rhr":   {State: "source_changed", BaselineNights: 14, AdverseZ: number(0)},
+			"sleep": {State: "conflict", Used: number(6.0)},
+		})
+		if syncPending.Value.HRV.RelativeToBaseline != "unknown" || syncPending.Value.RHR.RelativeToBaseline != "unknown" || syncPending.Value.Sleep.RelativeToBaseline != "unknown" {
+			t.Fatalf("non-settled component states must stay unknown: hrv=%+v rhr=%+v sleep=%+v", syncPending.Value.HRV, syncPending.Value.RHR, syncPending.Value.Sleep)
+		}
+	})
+}

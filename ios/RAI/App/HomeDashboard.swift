@@ -177,9 +177,9 @@ struct HomeMetricGrid: View {
       ScoreLevelBar(score: score).frame(height: 14)
       if let value {
         VStack(spacing: 7) {
-          componentRow("HRV", value.hrv)
-          componentRow("静息心率", value.rhr)
-          componentRow("睡眠", value.sleep)
+          componentRow("hrv", "HRV", value.hrv)
+          componentRow("rhr", "静息心率", value.rhr)
+          componentRow("sleep", "睡眠", value.sleep)
         }.padding(.top, 4)
       } else {
         footer(AthleteModelCard.reason(metric.envelope), color: RAIColors.secondary)
@@ -253,19 +253,20 @@ struct HomeMetricGrid: View {
       .multilineTextAlignment(.center)
   }
 
-  private func componentRow(_ name: String, _ state: RecoveryComponentState) -> some View {
-    let (barColor, textColor, text, bold): (Color, Color, String, Bool) = {
-      switch state.relativeToBaseline.rawValue {
-      case "no_adverse_deviation": return (RAIChartStyle.accentBlue.opacity(0.7), RAIColors.graphite, "正常", false)
-      case "unknown", "": return (RAIColors.trackStrong, RAIColors.tertiary, state.availability.rawValue.hasPrefix("missing") ? "缺失" : "未知", false)
-      default: return (RAIColors.primary, RAIColors.primary, "偏离", true)
+  private func componentRow(_ key: String, _ name: String, _ state: RecoveryComponentState) -> some View {
+    let display = ProductReasonText.recoveryComponent(key: key, state: state, compact: true)
+    let (barColor, textColor, bold): (Color, Color, Bool) = {
+      switch display.tone {
+      case .normal: return (RAIChartStyle.accentBlue.opacity(0.7), RAIColors.graphite, false)
+      case .neutral: return (RAIColors.trackStrong, RAIColors.tertiary, false)
+      case .adverse: return (RAIColors.primary, RAIColors.primary, true)
       }
     }()
     return HStack(spacing: 6) {
       RoundedRectangle(cornerRadius: 2).fill(barColor).frame(width: 4, height: 14)
       Text(name).font(.caption).foregroundStyle(RAIColors.secondary)
       Spacer(minLength: 4)
-      Text(text).font(.caption.weight(bold ? .bold : .semibold)).foregroundStyle(textColor)
+      Text(display.label).font(.caption.weight(bold ? .bold : .semibold)).foregroundStyle(textColor)
     }
   }
 }
@@ -1106,11 +1107,12 @@ struct PhysiologicalRecoveryDetailView: View {
   }
 
   private func componentRow(_ key: String, _ state: RecoveryComponentState, _ detail: RecoveryV3Component?, isV4: Bool) -> some View {
-    let (barColor, textColor, status, bold): (Color, Color, String, Bool) = {
-      switch state.relativeToBaseline.rawValue {
-      case "no_adverse_deviation": return (RAIChartStyle.accentBlue.opacity(0.7), RAIColors.graphite, "正常", false)
-      case "unknown", "": return (RAIColors.trackStrong, RAIColors.tertiary, state.availability.rawValue.hasPrefix("missing") ? "缺失" : "未知", false)
-      default: return (RAIColors.primary, RAIColors.primary, "偏离基线", true)
+    let display = ProductReasonText.recoveryComponent(key: key, state: state, compact: false)
+    let (barColor, textColor, bold): (Color, Color, Bool) = {
+      switch display.tone {
+      case .normal: return (RAIChartStyle.accentBlue.opacity(0.7), RAIColors.graphite, false)
+      case .neutral: return (RAIColors.trackStrong, RAIColors.tertiary, false)
+      case .adverse: return (RAIColors.primary, RAIColors.primary, true)
       }
     }()
     let unit = ["hrv": "ms", "rhr": "bpm", "sleep": "小时"][key] ?? ""
@@ -1128,7 +1130,7 @@ struct PhysiologicalRecoveryDetailView: View {
         RoundedRectangle(cornerRadius: 2).fill(barColor).frame(width: 4, height: 16)
         Text(Self.names[key] ?? key).font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.primary)
         Spacer(minLength: 8)
-        Text(status).font(.subheadline.weight(bold ? .bold : .semibold)).foregroundStyle(textColor)
+        Text(display.label).font(.subheadline.weight(bold ? .bold : .semibold)).foregroundStyle(textColor)
       }
       if !facts.isEmpty { Text(facts.joined(separator: " · ")).font(.caption).monospacedDigit().foregroundStyle(RAIColors.secondary) }
       if let source { Text(source).font(.caption2).foregroundStyle(RAIColors.secondary) }

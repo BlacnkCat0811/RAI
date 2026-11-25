@@ -290,6 +290,9 @@ func TestV4FactRefsDigestAndPayloadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if z := r.Components["hrv"].AdverseZ; z == nil || *z != 0 || math.Signbit(*z) || strings.Contains(string(current), `":-0"`) || strings.Contains(string(current), `:-0,`) || strings.Contains(string(current), `:-0}`) {
+		t.Fatalf("HRV zero adverseZ must serialize as positive zero for PostgreSQL jsonb hash stability: %v", z)
+	}
 	roundTrip("digest", current)
 	// A retained release's result: the full list, no count or hash.
 	legacy := r

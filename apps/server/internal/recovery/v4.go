@@ -199,9 +199,13 @@ func CalculateV4(in V4Input) (V4Result, error) {
 				b.Center, b.Sigma = ptr(value), ptr([]float64{.1, 3}[j])
 			}
 			x.BaselineCenter, x.BaselineScale = b.Center, b.Sigma
-			zs[j] = (value - *b.Center) / *b.Sigma
 			if kind == HRV {
-				zs[j] = -zs[j]
+				zs[j] = (*b.Center - value) / *b.Sigma
+			} else {
+				zs[j] = (value - *b.Center) / *b.Sigma
+			}
+			if zs[j] == 0 {
+				zs[j] = 0
 			}
 			if b.UsableDays < MeanCountV4 || len(values) < MeanCountV4 || missing || c.ContextIncomplete || kind == HRV && qs[n].Weight < 1 {
 				estimated = true

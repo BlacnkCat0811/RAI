@@ -9,6 +9,7 @@ import (
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/modelrelease"
 	rc "rai/server/internal/recovery"
+	"rai/server/internal/syncing"
 )
 
 func TestRecoveryTypedReferenceSelection(t *testing.T) {
@@ -58,5 +59,33 @@ func TestRecoveryV4PublishedArtifactProjectsAndExpires(t *testing.T) {
 	projectOptimizedArtifacts(&out, map[string]publishedModelArtifact{"recovery": a}, "synthetic", "UTC", release, r.ValidBefore)
 	if out.PhysiologicalRecovery.Value.Score != nil || out.PhysiologicalRecovery.Envelope.Freshness != "expired" {
 		t.Fatal("previous-day estimate did not expire")
+	}
+}
+
+func TestRecoverySourceContextIncomplete(t *testing.T) {
+	if recoverySourceContextIncomplete(syncing.HealthKitSource{
+		BundleID:               "com.apple.health.00000000-0000-4000-8000-000000000001",
+		Version:                "11.4",
+		ProductType:            "Watch7,5",
+		OperatingSystemVersion: "11.4.0",
+	}) {
+		t.Fatal("Apple Watch sample with productType must have complete source context even when device is nil")
+	}
+	if recoverySourceContextIncomplete(syncing.HealthKitSource{
+		BundleID:               "com.apple.health.00000000-0000-4000-8000-000000000001",
+		Version:                "11.4",
+		OperatingSystemVersion: "11.4.0",
+		Device:                 &syncing.HealthKitDevice{Model: "Watch"},
+	}) {
+		t.Fatal("sample with device.model must have complete source context")
+	}
+	for _, tc := range []syncing.HealthKitSource{
+		{BundleID: "com.apple.health", Version: "11.4", OperatingSystemVersion: "11.4.0"},
+		{BundleID: "com.apple.health", ProductType: "Watch7,5", OperatingSystemVersion: "11.4.0"},
+		{BundleID: "com.apple.health", Version: "11.4", ProductType: "Watch7,5"},
+	} {
+		if !recoverySourceContextIncomplete(tc) {
+			t.Fatalf("missing version/os/hardware must mark context incomplete: %+v", tc)
+		}
 	}
 }

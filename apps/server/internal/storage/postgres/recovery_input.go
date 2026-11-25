@@ -62,7 +62,7 @@ func loadRecoveryFactsForConfig(ctx context.Context, tx pgx.Tx, l Lease, in *ana
 			return analysis.Invalid()
 		}
 		f := rc.Fact{Type: row.SampleType, ID: row.SampleUuid, Hash: row.Hash, Start: row.EventStart.Time.UnixMicro(), End: row.EventEnd.Time.UnixMicro(), KnownAt: row.FirstReceivedAt.Time.UnixMicro(), Revision: row.EntityRevision}
-		f.ContextIncomplete = source.Version == "" || source.Device == nil || source.Device.Model == "" || source.OperatingSystemVersion == ""
+		f.ContextIncomplete = recoverySourceContextIncomplete(source)
 		if row.ValueNumeric.Valid {
 			v := row.ValueNumeric.Float64
 			f.Value = &v
@@ -179,6 +179,13 @@ func loadRecoveryFactsForConfig(ctx context.Context, tx pgx.Tx, l Lease, in *ana
 	}
 	*input = rc.Canonical(*input)
 	return nil
+}
+
+// Apple Watch derived samples (resting HR, sleep analysis) report the Watch
+// hardware identifier in sourceRevision.productType with sample.device == nil.
+func recoverySourceContextIncomplete(source syncing.HealthKitSource) bool {
+	hasHardware := source.ProductType != "" || (source.Device != nil && source.Device.Model != "")
+	return source.Version == "" || !hasHardware || source.OperatingSystemVersion == ""
 }
 
 // Past live rows cannot reconstruct withdrawals and old coverage. Original

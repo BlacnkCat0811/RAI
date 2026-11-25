@@ -350,6 +350,30 @@ struct ProductTests {
     #expect(with.deviationLevel == "mild_deviation")
     #expect(without.deviationLevel == nil)
   }
+
+  @Test func mapsRecoveryComponentStatesAndFallbacks() throws {
+    func state(_ avail: String, _ rel: String) throws -> RecoveryComponentState {
+      let json = #"{"availability":"\#(avail)","relativeToBaseline":"\#(rel)"}"#
+      return try JSONDecoder().decode(RecoveryComponentState.self, from: Data(json.utf8))
+    }
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("observed", "no_adverse_deviation"), compact: true) == RecoveryComponentDisplay(label: "正常", tone: .normal))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("observed", "below_baseline"), compact: true) == RecoveryComponentDisplay(label: "偏低", tone: .adverse))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("observed", "below_baseline"), compact: false) == RecoveryComponentDisplay(label: "低于基线", tone: .adverse))
+    #expect(try ProductReasonText.recoveryComponent(key: "rhr", state: state("historical_mean", "above_baseline"), compact: true) == RecoveryComponentDisplay(label: "偏高", tone: .adverse))
+    #expect(try ProductReasonText.recoveryComponent(key: "rhr", state: state("historical_mean", "above_baseline"), compact: false) == RecoveryComponentDisplay(label: "高于基线", tone: .adverse))
+    #expect(try ProductReasonText.recoveryComponent(key: "sleep", state: state("observed", "below_baseline"), compact: true) == RecoveryComponentDisplay(label: "不足", tone: .adverse))
+    #expect(try ProductReasonText.recoveryComponent(key: "sleep", state: state("observed", "below_baseline"), compact: false) == RecoveryComponentDisplay(label: "低于目标", tone: .adverse))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("default_baseline", "unknown"), compact: true) == RecoveryComponentDisplay(label: "缺失", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("missing_after_sync", "unknown"), compact: false) == RecoveryComponentDisplay(label: "缺失", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "rhr", state: state("user_entered", "unknown"), compact: true) == RecoveryComponentDisplay(label: "手填", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "rhr", state: state("user_entered", "unknown"), compact: false) == RecoveryComponentDisplay(label: "手填基准", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("observed", "unknown"), compact: true) == RecoveryComponentDisplay(label: "积累中", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("observed", "unknown"), compact: false) == RecoveryComponentDisplay(label: "基线积累中", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("sync_pending", "unknown"), compact: false) == RecoveryComponentDisplay(label: "同步中", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("conflict", "unknown"), compact: false) == RecoveryComponentDisplay(label: "来源冲突", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("", "unknown"), compact: false) == RecoveryComponentDisplay(label: "未知", tone: .neutral))
+    #expect(try ProductReasonText.recoveryComponent(key: "hrv", state: state("observed", "future_code"), compact: false) == RecoveryComponentDisplay(label: "偏离基线", tone: .adverse))
+  }
 }
 
 @Suite struct AthleteTrainingLoadHistoryTests {

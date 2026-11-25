@@ -1,10 +1,17 @@
 package athletemodel
 
 import (
+	"math"
+
 	rd "rai/server/internal/readiness"
 	rc "rai/server/internal/recovery"
 	sr "rai/server/internal/sessionrecovery"
 	tl "rai/server/internal/trainingload"
+)
+
+const (
+	recoveryAutonomicAdverseZThreshold = 1.0
+	recoverySleepDeficitHoursThreshold = 0.5
 )
 
 const Schema3 = "rai.athlete_model/3"
@@ -41,7 +48,7 @@ func ProjectRecoveryV3(r rc.V3Result, updated, at int64) Metric[RecoveryValue] {
 	m.Value.TrendNights = r.TrendNights
 	m.Value.SleepRelativeToHabit = &r.SleepTarget.RelativeToHabit
 	for name, x := range r.Components {
-		c := ComponentState{Availability: x.State, RelativeToBaseline: "unknown"}
+		c := recoveryV3ComponentState(r, name, x)
 		switch name {
 		case "hrv":
 			m.Value.HRV = c
@@ -51,7 +58,59 @@ func ProjectRecoveryV3(r rc.V3Result, updated, at int64) Metric[RecoveryValue] {
 			m.Value.Sleep = c
 		}
 	}
+	facts := []Fact{{"recovery.score", r.Score, "score_0_100"}}
+	for _, c := range []struct {
+		name  string
+		state ComponentState
+	}{{"hrv", m.Value.HRV}, {"rhr", m.Value.RHR}, {"sleep", m.Value.Sleep}} {
+		facts = append(facts, Fact{Code: "recovery." + c.name + "." + c.state.RelativeToBaseline, Unit: ""})
+	}
+	m.Explanation = BuildMetricExplanation(m.Envelope, facts, []string{"hrv_sdnn_resting_hr_sleep_personal_baseline_proxy", "not_diagnosis", "evidence_support_not_probability"})
 	return m
+}
+
+func recoveryV3ComponentState(r rc.V3Result, name string, x rc.V3Component) ComponentState {
+	c := ComponentState{Availability: x.State, RelativeToBaseline: "unknown"}
+	if r.Status == "source_conflict" || r.Status == "expired" {
+		return c
+	}
+	switch x.State {
+	case "conflict", "sync_pending", "source_changed", "expired":
+		return c
+	}
+	switch name {
+	case "hrv", "rhr":
+		if x.InputBasis == "default_baseline" || x.InputBasis == "user_entered" || x.BaselineNights <= 0 || x.AdverseZ == nil {
+			return c
+		}
+		z := *x.AdverseZ
+		if math.IsNaN(z) || math.IsInf(z, 0) {
+			return c
+		}
+		if z > recoveryAutonomicAdverseZThreshold {
+			if name == "hrv" {
+				c.RelativeToBaseline = "below_baseline"
+			} else {
+				c.RelativeToBaseline = "above_baseline"
+			}
+		} else {
+			c.RelativeToBaseline = "no_adverse_deviation"
+		}
+	case "sleep":
+		if x.InputBasis == "default_baseline" || x.Used == nil || r.SleepTarget.TargetUnavailable || r.SleepTarget.Hours <= 0 {
+			return c
+		}
+		used, target := *x.Used, r.SleepTarget.Hours
+		if math.IsNaN(used) || math.IsInf(used, 0) || math.IsNaN(target) || math.IsInf(target, 0) {
+			return c
+		}
+		if target-used > recoverySleepDeficitHoursThreshold {
+			c.RelativeToBaseline = "below_baseline"
+		} else {
+			c.RelativeToBaseline = "no_adverse_deviation"
+		}
+	}
+	return c
 }
 func ProjectReadinessV4(r rd.V4Result, updated, at int64) Metric[ReadinessValue] {
 	m := ProjectReadiness(r.Result, updated, at)

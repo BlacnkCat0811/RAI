@@ -175,9 +175,10 @@ func Current() Manifest {
 	m.Recovery.Schema, m.Recovery.ConsumerSchema = rc.SchemaV4, rc.SchemaV4
 	m.Recovery.InputSchema = rc.InputSchemaV4
 	m.Recovery.ConfigHash = rc.ManifestHashV4()
-	// The artifact form (fact references as count + hash) changes the
-	// published bytes, so it is part of the release identity.
-	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;" + rc.FactRefsDigestV4 + "/v4.1"
+	// The artifact form (fact references as count + hash) and source context
+	// completeness rules change the published bytes, so they are part of the
+	// release identity.
+	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;product-type-device-context;" + rc.FactRefsDigestV4 + "/v4.2"
 	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;imputed-load-accumulation-only/v4.3"
 	m.Readiness.ConfigHash = rd.DefaultV4Config("").Hash()
 	// Per-run training effect: stored with each Workout's load result and

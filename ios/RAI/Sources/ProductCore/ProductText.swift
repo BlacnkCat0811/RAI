@@ -1,3 +1,18 @@
+public enum RecoveryComponentTone: String, Equatable, Sendable {
+  case normal
+  case adverse
+  case neutral
+}
+
+public struct RecoveryComponentDisplay: Equatable, Sendable {
+  public let label: String
+  public let tone: RecoveryComponentTone
+  public init(label: String, tone: RecoveryComponentTone) {
+    self.label = label
+    self.tone = tone
+  }
+}
+
 public enum ProductReasonText {
   /// The one prompt that asks for an App update: the server has something
   /// this build cannot show. Everything server-side reads differently.
@@ -16,6 +31,44 @@ public enum ProductReasonText {
     case "mild_deviation": return "轻度偏离基线"
     case "marked_deviation": return "明显偏离基线"
     default: return nil
+    }
+  }
+
+  /// Label and visual tone for one physiological recovery input (hrv/rhr/sleep).
+  public static func recoveryComponent(key: String, state: RecoveryComponentState, compact: Bool) -> RecoveryComponentDisplay {
+    switch state.relativeToBaseline.rawValue {
+    case "no_adverse_deviation":
+      return RecoveryComponentDisplay(label: "正常", tone: .normal)
+    case "below_baseline":
+      if key == "sleep" {
+        return RecoveryComponentDisplay(label: compact ? "不足" : "低于目标", tone: .adverse)
+      }
+      return RecoveryComponentDisplay(label: compact ? "偏低" : "低于基线", tone: .adverse)
+    case "above_baseline":
+      return RecoveryComponentDisplay(label: compact ? "偏高" : "高于基线", tone: .adverse)
+    case "unknown", "":
+      switch state.availability.rawValue {
+      case "default_baseline":
+        return RecoveryComponentDisplay(label: "缺失", tone: .neutral)
+      case let value where value.hasPrefix("missing"):
+        return RecoveryComponentDisplay(label: "缺失", tone: .neutral)
+      case "user_entered":
+        return RecoveryComponentDisplay(label: compact ? "手填" : "手填基准", tone: .neutral)
+      case "observed", "sparse", "historical_mean":
+        return RecoveryComponentDisplay(label: compact ? "积累中" : "基线积累中", tone: .neutral)
+      case "sync_pending":
+        return RecoveryComponentDisplay(label: "同步中", tone: .neutral)
+      case "conflict":
+        return RecoveryComponentDisplay(label: compact ? "冲突" : "来源冲突", tone: .neutral)
+      case "expired":
+        return RecoveryComponentDisplay(label: "已过期", tone: .neutral)
+      case "source_changed":
+        return RecoveryComponentDisplay(label: compact ? "换源" : "来源变更", tone: .neutral)
+      default:
+        return RecoveryComponentDisplay(label: "未知", tone: .neutral)
+      }
+    default:
+      return RecoveryComponentDisplay(label: compact ? "偏离" : "偏离基线", tone: .adverse)
     }
   }
 

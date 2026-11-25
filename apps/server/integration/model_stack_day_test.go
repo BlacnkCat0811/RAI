@@ -595,3 +595,104 @@ func TestModelStackDayCachesWorkoutResults(t *testing.T) {
 		t.Logf("pace zone status %s profile %s", z.PaceZoneStatus, z.PaceZoneProfileDate)
 	}
 }
+
+func TestModelStackDayRecoveryCompleteProductTypeAndBaselineProjection(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE datasets SET synthetic_test=true WHERE id=$1`, f.p.DatasetID); err != nil {
+		t.Fatal(err)
+	}
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().In(loc)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	startUs := today.AddDate(0, 0, -40).UnixMicro()
+	// Mirror real Apple Watch HealthKit provenance: HRV carries device.model,
+	// while derived RHR and Sleep carry productType with device == nil.
+	hrvSource := syncing.HealthKitSource{
+		BundleID:               "com.apple.health.00000000-0000-4000-8000-000000000001",
+		Name:                   "Synthetic Watch",
+		Version:                "11.4",
+		ProductType:            "Watch7,5",
+		OperatingSystemVersion: "11.4.0",
+		Device:                 &syncing.HealthKitDevice{Manufacturer: "Apple Inc.", Model: "Watch"},
+	}
+	derivedSource := syncing.HealthKitSource{
+		BundleID:               "com.apple.health.00000000-0000-4000-8000-000000000001",
+		Name:                   "Synthetic Watch",
+		Version:                "11.4",
+		ProductType:            "Watch7,5",
+		OperatingSystemVersion: "11.4.0",
+	}
+	commitType := func(sampleType string, facts []syncing.DailyFact) {
+		t.Helper()
+		batch := syncing.DailyBatch{
+			Version: 1, DatasetID: f.enrollment.DatasetID, DatasetEpoch: f.enrollment.DatasetEpoch, CollectorEpoch: f.enrollment.CollectorEpoch,
+			StreamID: syncing.NewID(), BatchID: syncing.NewID(), ClientSeq: 1, SampleType: sampleType,
+			QueryFingerprint: syncing.DailyFingerprint(sampleType, startUs), BootstrapStartUs: startUs, ObservedAtUs: now.UnixMicro(),
+			Facts: facts, DeletedUUIDs: []string{},
+		}
+		raw, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := commitDaily(t, f, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hrvFacts, rhrFacts, sleepFacts []syncing.DailyFact
+	asleep := 1
+	// Seed 10 prior days + today so baseline (>=7) and recent mean (7) are
+	// populated; today's sleep is 6h against the 8h habit median (deficit 2h > 0.5h).
+	for age := 10; age >= 0; age-- {
+		d := today.AddDate(0, 0, -age)
+		sleepHours := 8
+		if age == 0 {
+			sleepHours = 6
+		}
+		sleepEnd := d.Add(7 * time.Hour)
+		sleepStart := sleepEnd.Add(-time.Duration(sleepHours) * time.Hour)
+		sleepFacts = append(sleepFacts, syncing.DailyFact{
+			UUID: syncing.NewID(), StartUs: sleepStart.UnixMicro(), EndUs: sleepEnd.UnixMicro(),
+			Category: &asleep, Source: derivedSource,
+		})
+		rhrAt := d.Add(7*time.Hour + 30*time.Minute)
+		rhrFacts = append(rhrFacts, syncing.DailyFact{
+			UUID: syncing.NewID(), StartUs: d.UnixMicro(), EndUs: rhrAt.UnixMicro(),
+			Quantity: &syncing.Quantity{Value: 50, Unit: "count/min"}, Source: derivedSource,
+		})
+		for _, offset := range []time.Duration{1 * time.Hour, 2 * time.Hour, 3 * time.Hour, 4 * time.Hour, 5 * time.Hour} {
+			at := sleepStart.Add(offset)
+			hrvFacts = append(hrvFacts, syncing.DailyFact{
+				UUID: syncing.NewID(), StartUs: at.UnixMicro(), EndUs: at.Add(60 * time.Second).UnixMicro(),
+				Quantity: &syncing.Quantity{Value: 55, Unit: "ms"}, Source: hrvSource,
+			})
+		}
+	}
+	commitType(syncing.DailySleep, sleepFacts)
+	commitType(syncing.DailyRHR, rhrFacts)
+	commitType(syncing.DailyHRV, hrvFacts)
+
+	if _, err := f.s.PrepareModelStack(ctx, f.p.DatasetID); err != nil {
+		t.Fatal(err)
+	}
+	processStackJobs(t, f)
+	hash, _ := modelmanifest.CurrentHash()
+	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
+	snapshot, err := f.s.ReadAthleteProductV4(ctx, f.p, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := snapshot.PhysiologicalRecovery
+	if rec.Envelope.Mode != "complete" || rec.Value == nil || rec.Value.Score == nil {
+		b, _ := json.Marshal(rec)
+		t.Fatalf("expected complete recovery when productType identifies hardware: %s", b)
+	}
+	if rec.Value.HRV.RelativeToBaseline != "no_adverse_deviation" ||
+		rec.Value.RHR.RelativeToBaseline != "no_adverse_deviation" ||
+		rec.Value.Sleep.RelativeToBaseline != "below_baseline" {
+		t.Fatalf("unexpected projected component states: hrv=%+v rhr=%+v sleep=%+v", rec.Value.HRV, rec.Value.RHR, rec.Value.Sleep)
+	}
+}

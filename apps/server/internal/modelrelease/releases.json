@@ -20,7 +20,7 @@
         "version": "v2",
         "schema": "rai.training_load/2",
         "inputSchema": "rai.training_load.input/2",
-        "configHash": "cae7a95450dbc483c918e53899274e255d96ad041115ebc158b5e1ec28569af5",
+        "configHash": "b3bd1d9e6159ee28d8dc678f9efcfe055e73345b6898dc5db8b28547d76a481d",
         "sourcePolicy": "recorded-running;reference-v2;stable-source-key/v2.1",
         "consumerSchema": "rai.training_load/2"
       },
@@ -32,7 +32,7 @@
         "inputSchema": "rai.load_state.input/2",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "load_state",
-        "configHash": "3f933f08998a64f9e3e1738aedb1065448e6fad02329cf874898922ddcd8d195",
+        "configHash": "ffcaef9fbf717f252509e3c635aee08e8f23b70d991c66d7bf48541f4acea10b",
         "sourcePolicy": "recorded-running;reference-v2;stable-source-key/v2.1",
         "consumerSchema": "rai.load_state/2"
       },
@@ -82,8 +82,8 @@
         "inputSchema": "rai.readiness.input/4",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "training_readiness",
-        "configHash": "dbb89e3ea673f46da1e4a9e120fc797cc5189b83159052f40982301a3a92766d",
-        "sourcePolicy": "recorded-running;load-v2;recovery-v4-complete-or-estimated;decayed-unknown/v4.2",
+        "configHash": "baf5432f014b530821307c780cc144aab9a1eda75ddabe6f8e69b05b872341d0",
+        "sourcePolicy": "recorded-running;load-v2;recovery-v4-complete-or-estimated;imputed-load-accumulation-only/v4.3",
         "consumerSchema": "rai.readiness.training/4"
       },
       "diagnostics": [
@@ -155,8 +155,8 @@
         "schema": "rai.session_recovery/1",
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "session_recovery",
-        "configHash": "0752b14b8e0f66ead591ce6f208a63e3bc96ec967321f68e33f26607bf1a4ce6",
-        "sourcePolicy": "recorded-running;pre-workout-baseline",
+        "configHash": "297d4e89c7807ed87c64dfc96cfd147ae9fa07035c28a94eb3518f3b417385e2",
+        "sourcePolicy": "recorded-running;pre-workout-baseline;imputed-load-accumulation-only/v2",
         "consumerSchema": "rai.session_recovery/1"
       },
       "loadFocus": {
@@ -176,7 +176,7 @@
         "version": "v1",
         "schema": "rai.training_effect/1",
         "configHash": "f4fd818e5865d8bec1214223cb4d21ad44f5759a2703e396f8e9d8f5cc6aa7ff",
-        "sourcePolicy": "recorded-running;hr-reference-at-event;pre-workout-running-fitness-previous-day-evidence-cutoff;pre-workout-training-level;workout-detail-only/v2",
+        "sourcePolicy": "recorded-running;hr-reference-at-event;pre-workout-running-fitness-previous-day-evidence-cutoff;pre-workout-known-load-training-level;workout-detail-only/v3",
         "consumerSchema": "rai.training_effect/1"
       },
       "lactateThreshold": {
@@ -202,7 +202,7 @@
         "consumerSchema": "rai.workout_pace_analysis/1"
       }
     },
-    "loadConfigHash": "2e886eb42725db6698839142415750e836974150d11dbc15e1e3714f51601a98",
+    "loadConfigHash": "72db49fded6082e0c0805bba50bd6cce7d290d7e4163908c8f54410e2ac67bd9",
     "abilityConfigHash": "d05568f0c3571c03d0eddf7d2229810d2f020b5de4a54f6bccdd14a694d31fe6",
     "recoveryConfig": {
       "UnknownContextFactor": 0.7,
@@ -243,7 +243,7 @@
     },
     "readinessConfig": {
       "timezone": "UTC",
-      "policy": "min-phys-session-weekly;continuous82;unknown.15-days-decays-at-read;range<=10;estimated-no-score-cap;session-fatigue/v4.2",
+      "policy": "min-phys-session-weekly;continuous82;impute-unknown-load;imputed-acute>.15-estimated;range<=10;estimated-no-score-cap;session-fatigue/v4.3",
       "tauLoadUs": 129600000000,
       "lookbackUs": 15552000000000,
       "baselineDays": 42,
@@ -331,7 +331,7 @@
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "physiological_recovery",
         "configHash": "5b729e2967312b8ffa76fd42a0d0b53030b0eee2c01389d2f2eded4a43c981de",
-        "sourcePolicy": "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;fact-refs-count-hash/v4.1",
+        "sourcePolicy": "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;product-type-device-context;fact-refs-count-hash/v4.2",
         "consumerSchema": "rai.recovery.physiological/4"
       },
       "readiness": {

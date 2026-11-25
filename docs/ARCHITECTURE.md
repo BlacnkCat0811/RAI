@@ -191,6 +191,7 @@ RAI VO2、外部 VO2、生理恢复 v4、训练准备度 v4、课次恢复 v1、
   产物形状写入 manifest（`fact-refs-count-hash`），所以是新栈。带完整列表的旧栈产物仍可解码，重新编码后与原内容哈希一致。
   替代来源通过 `components.*.inputBasis` 区分 `recent_mean`、`observed`、`user_entered`、`default_baseline`，
   `meanSamples` 记录实际次数，原始实测值仍为 `observed`，无实测为 null；iOS 展示来源文字。
+  读路径 `ProjectRecoveryV3` 按模型死区口径派生三项 `relativeToBaseline`（HRV/静息心率有个人基线且 `adverseZ > 1` 标为 `below_baseline`/`above_baseline`，睡眠有观测且 `目标 - 使用值 > 0.5h` 标为 `below_baseline`，其余正常为 `no_adverse_deviation`，无基线/冷启动/默认基准/冲突/过期保持 `unknown`）并同步 `explanation.supportingFacts`；来源上下文完整性（`ContextIncomplete`）同时认可 `sourceRevision.productType` 与 `device.model` 作为硬件标识（`product-type-device-context/v4.2`），避免 Apple Watch 睡眠与静息心率因 `sample.device == nil` 被长期降级为 `estimated`。
   墓碑仍排除事实、进入输入哈希和审计，仅评估日相关删除降低置信度。结果只在评估日内有效，次日重新发布，
   不因历史观测较旧就把今天的估计当成昨天的过期产物。准备度公式和课次基线门槛见前文；
   恢复 v4 解除的是健康数据缺失门槛，首批跑步缺课次负荷基线时仍可能暂不出准备度。
@@ -629,8 +630,8 @@ StackID 匹配。只保留两项：当前构建的栈和上一版（回滚目标
 
 | 内容 | StackID |
 |---|---|
-| 恢复 v4 产物以条数＋哈希代替事实引用列表；manifest 配置哈希改为从模型参数派生，保留读取和回滚 | `rai-v2-b54705e89504a0ce` |
-| 未知负荷插补只用于累加（ATL/CTL 与课次疲劳）、准备度 v4.3 不再被未知负荷阻断、课次恢复 policy v2 | `rai-v2-ae430e62986fcf8b`（`modelmanifest.StackID()`） |
+| 未知负荷插补只用于累加（ATL/CTL 与课次疲劳）、准备度 v4.3 不再被未知负荷阻断、课次恢复 policy v2（保留读取和回滚） | `rai-v2-ae430e62986fcf8b` |
+| 恢复 v4 来源硬件识别认可 `sourceRevision.productType`（`product-type-device-context/v4.2`） | `rai-v2-e3f717fb406fc560`（`modelmanifest.StackID()`） |
 
 manifest 各组件的 `configHash`：模型包把参数放在结构体或具名常量里的，取该包从这些值算出的哈希（跑力、训练效果、
 乳酸阈、会话恢复、负荷焦点直接用包哈希；恢复 v4、准备度 v4 用去掉时区的默认 Config；特征、负荷、负荷状态、外部 VO2
