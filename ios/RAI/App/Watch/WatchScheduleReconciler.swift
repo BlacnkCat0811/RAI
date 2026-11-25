@@ -165,22 +165,40 @@ struct WatchScheduleLedger: Codable, Equatable, Sendable {
     var completed: [UUID]
   }
   var entries: [Entry] = []
-  /// Plan day → sessions concluded completed that day.
+  /// Plan day → sessions unconditionally completed that day.
   var completedSessions: [String: [String]] = [:]
+  /// Plan day → sessions excluded by the free-run threshold that day. Kept off
+  /// while locked; cleared if a later unlocked pass finds a lengthened target
+  /// is no longer met.
+  var thresholdSessions: [String: [String]] = [:]
 
   init() {}
-  private enum CodingKeys: String, CodingKey { case entries, completedSessions }
+  private enum CodingKeys: String, CodingKey { case entries, completedSessions, thresholdSessions }
   init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
     // Absent in ledgers written before completions were recorded.
     completedSessions = try c.decodeIfPresent([String: [String]].self, forKey: .completedSessions) ?? [:]
+    thresholdSessions = try c.decodeIfPresent([String: [String]].self, forKey: .thresholdSessions) ?? [:]
   }
 
   mutating func recordCompleted(_ session: String, date: String) {
     if !(completedSessions[date]?.contains(session) ?? false) { completedSessions[date, default: []].append(session) }
   }
+  mutating func recordThreshold(_ session: String, date: String) {
+    if !(thresholdSessions[date]?.contains(session) ?? false) { thresholdSessions[date, default: []].append(session) }
+  }
+  mutating func clearThreshold(_ session: String, date: String) {
+    thresholdSessions[date]?.removeAll { $0 == session }
+    if thresholdSessions[date]?.isEmpty == true { thresholdSessions.removeValue(forKey: date) }
+  }
   func completedSessions(on date: String) -> Set<String> { Set(completedSessions[date] ?? []) }
+  func thresholdSessions(on date: String) -> Set<String> { Set(thresholdSessions[date] ?? []) }
+  var allCompletedSessions: [String: Set<String>] {
+    var out = completedSessions.mapValues(Set.init)
+    for (day, ids) in thresholdSessions { out[day, default: []].formUnion(ids) }
+    return out
+  }
 
   mutating func issue(_ planID: UUID, session: String, date: String) {
     if let i = entries.firstIndex(where: { $0.date == date && $0.sessionID == session }) {
@@ -199,6 +217,7 @@ struct WatchScheduleLedger: Codable, Equatable, Sendable {
   mutating func prune(before day: String) {
     entries.removeAll { $0.date < day }
     completedSessions = completedSessions.filter { $0.key >= day }
+    thresholdSessions = thresholdSessions.filter { $0.key >= day }
   }
   /// Session → plans issued on `date`.
   func issued(on date: String) -> [String: Set<UUID>] {

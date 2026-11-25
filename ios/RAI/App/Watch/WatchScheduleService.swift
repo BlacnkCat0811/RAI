@@ -96,15 +96,19 @@ final class WatchScheduleService {
     planFresh = false
     desired = nil
     status = nil
+    activePass?.cancel()
     retryTask?.cancel()
     retries = 0
     planTimeZone = nil
     enabled = new.map { defaults.bool(forKey: key($0, "enabled")) } ?? false
-    completedSessions = new.map { loadLedger($0).completedSessions.mapValues(Set.init) } ?? [:]
-    if let old, wasEnabled {
+    completedSessions = new.map { loadLedger($0).allCompletedSessions } ?? [:]
+    if let old, wasEnabled || pendingLocalClear == old {
       // A pass still running for the old session stops before it saves.
       clearLocalState(old)
-      pendingClear = true
+      if pendingLocalClear == old { pendingLocalClear = nil }
+      if wasEnabled { pendingClear = true }
+    }
+    if pendingClear || (old != nil && enabled) {
       Task { await request(.refresh) }
     }
   }
@@ -168,6 +172,7 @@ final class WatchScheduleService {
     guard let ns = namespace else { return }
     enabled = false
     defaults.set(false, forKey: key(ns, "enabled"))
+    activePass?.cancel()
     retryTask?.cancel()
     retries = 0
     pendingClear = true
@@ -213,17 +218,22 @@ final class WatchScheduleService {
     resumed.forEach { $0.resume() }
   }
 
-  /// Empties the watch; with sync still off, also the session's local state.
+  /// Empties the watch; with sync still off (or the session already left),
+  /// also that session's local state.
   private func clearWatch() async {
     pendingClear = false
     let local = pendingLocalClear
     pendingLocalClear = nil
     if scheduler.isSupported, await scheduler.authorization() == .authorized { await scheduler.removeAllWorkouts() }
-    if let local, local == namespace, !enabled {
-      clearLocalState(local)
-      completedSessions = [:]
-      desired = nil
-      status = nil
+    if let local {
+      if local != namespace {
+        clearLocalState(local)
+      } else if !enabled {
+        clearLocalState(local)
+        completedSessions = [:]
+        desired = nil
+        status = nil
+      }
     }
   }
 
@@ -265,7 +275,8 @@ final class WatchScheduleService {
     let input = WatchScheduleInput(
       plan: plan, localRuns: local, serverRuns: serverRuns, finishedSessionIDs: finished,
       completedPlanIDs: ledger.completedPlanIDs, issuedPlanIDs: ledger.issued(on: today),
-      completedSessionIDs: ledger.completedSessions(on: today), now: now, timeZone: zone, enabled: enabled)
+      completedSessionIDs: ledger.completedSessions(on: today), thresholdSessionIDs: ledger.thresholdSessions(on: today),
+      now: now, timeZone: zone, enabled: enabled)
     let result = await WatchScheduleReconciler.reconcile(scheduler) { watchCompleted in
       var i = input
       i.completedPlanIDs.formUnion(watchCompleted)
@@ -274,14 +285,21 @@ final class WatchScheduleService {
     // A session switch or sync turned off meanwhile: the clear owns the state.
     guard namespace == ns, enabled else { return }
     ledger.complete(result.completedPlanIDs)
-    if let d = result.desired, result.status == .synced || result.status == .unconfirmed {
-      ledger.issue(d.planID, session: d.sessionID, date: d.date)
+    if let d = result.desired {
+      ledger.clearThreshold(d.sessionID, date: d.date)
+      if result.status == .synced || result.status == .unconfirmed {
+        ledger.issue(d.planID, session: d.sessionID, date: d.date)
+      }
     }
     if let x = result.decision?.excluded, x.reason.records {
-      ledger.recordCompleted(x.sessionID, date: x.date)
+      if x.reason == .thresholdReached {
+        ledger.recordThreshold(x.sessionID, date: x.date)
+      } else {
+        ledger.recordCompleted(x.sessionID, date: x.date)
+      }
     }
     saveLedger(ledger, ns)
-    completedSessions = ledger.completedSessions.mapValues(Set.init)
+    completedSessions = ledger.allCompletedSessions
     desired = result.status == .synced ? result.desired : nil
     status = result.status
     if result.status == .invalid { Self.log.error("watch_schedule stage=reconcile code=invalid_workout") }

@@ -60,9 +60,14 @@ public struct WatchScheduleInput: Sendable {
   public var completedPlanIDs: Set<UUID>
   /// Session → every watch plan ID issued for it today (the device ledger).
   public var issuedPlanIDs: [String: Set<UUID>]
-  /// Sessions the ledger already records as completed today: never put back,
+  /// Sessions the ledger unconditionally records as completed today (done on
+  /// the server, finished in the App, or run from the watch): never put back,
   /// whatever this pass can or cannot read.
   public var completedSessionIDs: Set<String>
+  /// Sessions a previous pass excluded because running reached the threshold.
+  /// Kept off while HealthKit cannot be read (`localRuns == nil`, locked);
+  /// re-checked once runs can be read so lengthening the session works.
+  public var thresholdSessionIDs: Set<String>
   public var now: Date
   /// Falls back to the plan's time zone, then to the device's.
   public var timeZone: TimeZone?
@@ -70,7 +75,8 @@ public struct WatchScheduleInput: Sendable {
   public init(
     plan: JSON, localRuns: [WatchRunSummary]? = [], serverRuns: [WatchRunSummary] = [],
     finishedSessionIDs: Set<String> = [], completedPlanIDs: Set<UUID> = [], issuedPlanIDs: [String: Set<UUID>] = [:],
-    completedSessionIDs: Set<String> = [], now: Date, timeZone: TimeZone? = nil, enabled: Bool = true
+    completedSessionIDs: Set<String> = [], thresholdSessionIDs: Set<String> = [],
+    now: Date, timeZone: TimeZone? = nil, enabled: Bool = true
   ) {
     self.plan = plan
     self.localRuns = localRuns
@@ -79,6 +85,7 @@ public struct WatchScheduleInput: Sendable {
     self.completedPlanIDs = completedPlanIDs
     self.issuedPlanIDs = issuedPlanIDs
     self.completedSessionIDs = completedSessionIDs
+    self.thresholdSessionIDs = thresholdSessionIDs
     self.now = now
     self.timeZone = timeZone
     self.enabled = enabled
@@ -199,6 +206,7 @@ public enum WatchSchedulePlanner {
     if primary.outcome == "done" { return excluded(.outcomeDone) }
     if primary.outcome == "missed" { return excluded(.outcomeMissed) }
     if input.completedSessionIDs.contains(primary.id) { return excluded(.recorded) }
+    if input.localRuns == nil, input.thresholdSessionIDs.contains(primary.id) { return excluded(.recorded) }
     if input.finishedSessionIDs.contains(primary.id) { return excluded(.finishedInApp) }
     let workout = primary.watchWorkout
     var issued = input.issuedPlanIDs[primary.id] ?? []

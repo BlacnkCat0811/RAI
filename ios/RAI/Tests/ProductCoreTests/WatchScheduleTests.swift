@@ -243,6 +243,14 @@ import Testing
     #expect(WatchSchedulePlanner.desired(unread)?.sessionID == "t")
     // A recorded session of another day does not affect today's.
     #expect(WatchSchedulePlanner.desired(WatchScheduleInput(plan: Self.standard, completedSessionIDs: ["n"], now: Self.morning))?.sessionID == "t")
+    // A free-run threshold exclusion stays off while locked, and re-checks the
+    // threshold once runs can be read (so lengthening the session works).
+    let lockedThreshold = WatchScheduleInput(plan: Self.standard, localRuns: nil, thresholdSessionIDs: ["t"], now: Self.morning)
+    #expect(WatchSchedulePlanner.evaluate(lockedThreshold).excluded?.reason == .recorded)
+    let lengthened = Self.plan([Self.session("t", date: "2026-11-25", watch: Self.watch(Self.todayPlanID, minRunS: 2700), duration: 5400)])
+    let run = WatchRunSummary(id: "a", start: Self.at("2026-11-25T00:30:00Z"), durationS: 1400, distanceM: 4000)
+    let unlocked = WatchScheduleInput(plan: lengthened, localRuns: [run], thresholdSessionIDs: ["t"], now: Self.morning)
+    #expect(WatchSchedulePlanner.desired(unlocked)?.sessionID == "t")
   }
 
   @Test func effectiveTodayFallsBackToThePlanClockOnlyWhenTheOverviewFailed() throws {

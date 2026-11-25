@@ -380,6 +380,87 @@ final class Gate: @unchecked Sendable {
     XCTAssertNotNil(windowFile())
   }
 
+  func testDisableCancelsSlowFetchAndSessionSwitchCleansUpInFlightDisable() async throws {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let fetchGate = Mutex(false)
+    let s = WatchScheduleService(
+      scheduler: mock, defaults: UserDefaults(suiteName: suite)!, directory: directory,
+      runs: { _ in world.runs.withLock { $0 } },
+      fetchPlan: {
+        if fetchGate.withLock({ $0 }) {
+          try? await Task.sleep(for: .seconds(30))
+          if Task.isCancelled { return nil }
+        }
+        return world.plan.withLock { $0 }
+      },
+      clock: { world.now.withLock { $0 } }, backgroundTasks: false)
+    s.bind(namespace: "ns")
+    _ = await s.enable()
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.today])
+
+    // A slow wake fetch is aborted as soon as sync is turned off.
+    fetchGate.withLock { $0 = true }
+    let wake = Task { await s.request(.dailyWake) }
+    for _ in 0..<100 where !s.running { try await Task.sleep(for: .milliseconds(10)) }
+    let start = ContinuousClock.now
+    await s.disable()
+    await wake.value
+    XCTAssertLessThan(ContinuousClock.now - start, .seconds(2))
+    XCTAssertTrue(mock.entries.isEmpty)
+    XCTAssertNil(windowFile("ns"))
+    fetchGate.withLock { $0 = false }
+
+    // Leaving the session while `disable()` is waiting on authorization still
+    // cleans the old session's files and reconciles an already-enabled target.
+    s.bind(namespace: "other")
+    world.plan.withLock { $0 = Self.plan(today: Self.repriced) }
+    _ = await s.enable()
+    s.bind(namespace: "ns")
+    for _ in 0..<100 where s.running { try await Task.sleep(for: .milliseconds(10)) }
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    _ = await s.enable()
+    XCTAssertNotNil(windowFile("ns"))
+    mock.gate.close()
+    let off = Task { await s.disable() }
+    for _ in 0..<100 where mock.gate.waiters == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    world.plan.withLock { $0 = Self.plan(today: Self.repriced) }
+    s.bind(namespace: "other")
+    XCTAssertTrue(s.enabled)
+    mock.gate.open()
+    await off.value
+    for _ in 0..<100 where s.running || mock.entries.map(\.plan.id) != [Self.repriced] {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    XCTAssertNil(windowFile("ns"), "the left session's window file must be removed")
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.repriced])
+  }
+
+  func testLengtheningAThresholdCompletedSessionReschedulesWhenUnlocked() async {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = await enabled(mock, world)
+    let start = ISO8601DateFormatter().date(from: "2026-11-24T23:30:00Z")!
+    world.runs.withLock { $0 = [WatchRunSummary(id: "a", start: start, durationS: 1400, distanceM: 4000)] }
+    await s.request(.workoutSynced)
+    XCTAssertTrue(mock.entries.isEmpty)
+    XCTAssertTrue(s.isCompleted("t", on: "2026-11-25"))
+    // The user lengthens today's session so its threshold rises to 2700 s.
+    let longer = try! JSON.decode(Data(#"""
+      {"planID":"p","active":true,"timezone":"Asia/Shanghai",
+       "effective":{"planID":"p","timezone":"Asia/Shanghai","asOf":"2026-11-25","effectiveVersionID":"e2",
+       "sessions":[{"sessionID":"t","slot":0,"date":"2026-11-25","type":"EASY","origin":"generated","status":"scheduled",
+       "modifiedByUser":true,"durationS":5400,"distanceM":0,"effort":3,"notes":"","reasonCodes":[],
+       "watchWorkout":{"planID":"\#(Self.repriced.uuidString.lowercased())","displayName":"RAI 轻松跑 · 90分钟",
+       "activity":"running","location":"outdoor","blocks":[{"iterations":1,"steps":[{"kind":"work","displayName":"轻松跑",
+       "goal":{"type":"time","seconds":5400}}]}],"completion":{"minRunS":2700}}}]}}
+      """#.utf8))
+    s.update(plan: longer, workouts: [], finishedSessionIDs: [], namespace: "ns")
+    await s.request(.manual)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.repriced])
+    XCTAssertFalse(s.isCompleted("t", on: "2026-11-25"))
+  }
+
   func testAnotherSessionsModelIsIgnored() async {
     let mock = MockWatchWorkoutScheduler(), world = World()
     world.plan.withLock { $0 = Self.plan(today: Self.today) }
