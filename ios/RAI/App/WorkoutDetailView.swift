@@ -944,6 +944,7 @@ enum DetailFreshnessBanner {
 
 struct WorkoutRouteMap: View {
   let route: WorkoutRoute
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
   @State private var interactive = false
   @State private var cameraPosition: MapCameraPosition
 
@@ -1053,6 +1054,7 @@ struct WorkoutRouteMap: View {
       .mapStyle(.standard(elevation: .flat, pointsOfInterest: .all, showsTraffic: false))
       .mapControlVisibility(.hidden)
       .environment(\.colorScheme, .light)
+      .opacity(reduceTransparency ? 1 : 0.6)
       .allowsHitTesting(interactive)
       if !interactive {
         Button { interactive = true } label: {
