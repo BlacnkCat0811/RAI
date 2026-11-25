@@ -18,11 +18,16 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
     var writes = 0
   }
   let state = Mutex(State())
+  /// While closed, `authorization()` suspends until it is opened.
+  let gate = Gate()
   var isSupported: Bool { state.withLock { $0.supported } }
   var maxCount: Int { 15 }
   var entries: [ScheduledWorkoutPlan] { state.withLock { $0.entries } }
   var writes: Int { state.withLock { $0.writes } }
-  func authorization() async -> WatchScheduleAuthorization { state.withLock { $0.auth } }
+  func authorization() async -> WatchScheduleAuthorization {
+    await gate.pass()
+    return state.withLock { $0.auth }
+  }
   func requestAuthorization() async -> WatchScheduleAuthorization {
     state.withLock {
       $0.auth = $0.grant
@@ -64,6 +69,34 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
   }
 }
 
+/// A test gate: `pass()` returns at once while open and waits while closed.
+final class Gate: @unchecked Sendable {
+  private struct S {
+    var closed = false
+    var waiting: [CheckedContinuation<Void, Never>] = []
+  }
+  private let s = Mutex(S())
+  var waiters: Int { s.withLock { $0.waiting.count } }
+  func close() { s.withLock { $0.closed = true } }
+  func open() {
+    let resumed = s.withLock { st -> [CheckedContinuation<Void, Never>] in
+      st.closed = false
+      defer { st.waiting = [] }
+      return st.waiting
+    }
+    resumed.forEach { $0.resume() }
+  }
+  func pass() async {
+    await withCheckedContinuation { c in
+      let wait = s.withLock { st -> Bool in
+        if st.closed { st.waiting.append(c) }
+        return st.closed
+      }
+      if !wait { c.resume() }
+    }
+  }
+}
+
 @MainActor final class WatchScheduleTests: XCTestCase {
   static let today = UUID(uuidString: "11111111-1111-5111-8111-111111111111")!
   static let repriced = UUID(uuidString: "22222222-2222-5222-8222-222222222222")!
@@ -96,7 +129,8 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
   /// Shared, mutable test inputs the service reads through its closures.
   final class World: @unchecked Sendable {
     let plan = Mutex<JSON?>(nil)
-    let runs = Mutex<[WatchRunSummary]>([])
+    /// nil: HealthKit unreadable (locked device).
+    let runs = Mutex<[WatchRunSummary]?>([])
     let now = Mutex(ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z")!)  // 08:00 Shanghai
     func at(_ iso: String) { now.withLock { $0 = ISO8601DateFormatter().date(from: iso)! } }
   }
@@ -165,7 +199,9 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
     mock.markComplete(Self.today)
     await s.request(.workoutSynced)
     XCTAssertTrue(mock.entries.isEmpty)
-    XCTAssertEqual(s.status, .rest)
+    XCTAssertEqual(s.status, .completed)
+    XCTAssertEqual(s.statusText, "今日训练已完成，已从手表移除")
+    XCTAssertTrue(s.isCompleted("t", on: "2026-11-25"))
     // The watch no longer reports it; the ledger still knows.
     await s.request(.foreground)
     await s.request(.dailyWake)
@@ -180,7 +216,7 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
     world.runs.withLock { $0 = [WatchRunSummary(id: "a", start: start, durationS: 180, distanceM: 500)] }
     await s.request(.workoutSynced)
     XCTAssertEqual(mock.entries.map(\.plan.id), [Self.today])
-    world.runs.withLock { $0.append(WatchRunSummary(id: "b", start: start.addingTimeInterval(600), durationS: 1200, distanceM: 3500)) }
+    world.runs.withLock { $0?.append(WatchRunSummary(id: "b", start: start.addingTimeInterval(600), durationS: 1200, distanceM: 3500)) }
     await s.request(.workoutSynced)
     XCTAssertTrue(mock.entries.isEmpty)
   }
@@ -276,6 +312,108 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
     XCTAssertFalse(s.enabled, "the new session starts with sync off")
   }
 
+  func windowFile(_ ns: String = "ns") -> WatchScheduleService.Window? {
+    guard let data = try? Data(contentsOf: directory.appendingPathComponent(ns + ".json")) else { return nil }
+    return try? JSONDecoder().decode(WatchScheduleService.Window.self, from: data)
+  }
+
+  func testColdStartWakeKeepsTheWindowFilesCompletions() async {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = await enabled(mock, world)
+    XCTAssertEqual(mock.entries.count, 1)
+    // Finished in the App: the product model hands it over and the window
+    // file records it.
+    s.update(plan: Self.plan(today: Self.today), workouts: [], finishedSessionIDs: ["t"], namespace: "ns")
+    await s.request(.manual)
+    XCTAssertTrue(mock.entries.isEmpty)
+    XCTAssertEqual(windowFile()?.finished, ["t"])
+    // Drop the ledger so only the window file can keep the session off, then
+    // cold-start on a wake: the server answers, no product model exists.
+    UserDefaults(suiteName: suite)!.removeObject(forKey: "rai.watchSchedule.ns.ledger")
+    let cold = service(mock, world)
+    cold.bind(namespace: "ns")
+    await cold.request(.dailyWake)
+    XCTAssertTrue(mock.entries.isEmpty, "a session finished in the App must not come back")
+    XCTAssertEqual(windowFile()?.finished, ["t"], "the fetched plan must not overwrite the window's completions")
+  }
+
+  func testALockedWakeNeverReschedulesACompletedSession() async {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = await enabled(mock, world)
+    // A free run reaches the threshold: the workout leaves the watch.
+    let start = ISO8601DateFormatter().date(from: "2026-11-24T23:30:00Z")!
+    world.runs.withLock { $0 = [WatchRunSummary(id: "a", start: start, durationS: 1400, distanceM: 4000)] }
+    await s.request(.workoutSynced)
+    XCTAssertTrue(mock.entries.isEmpty)
+    XCTAssertEqual(s.status, .completed)
+    // Later, locked and cold: HealthKit unreadable, no synced runs known.
+    world.runs.withLock { $0 = nil }
+    let cold = service(mock, world)
+    cold.bind(namespace: "ns")
+    XCTAssertTrue(cold.isCompleted("t", on: "2026-11-25"), "the ledger's completion is known before any pass")
+    await cold.request(.dailyWake)
+    XCTAssertTrue(mock.entries.isEmpty, "the ledger keeps the completed session off")
+    XCTAssertEqual(cold.status, .completed)
+  }
+
+  func testTurningSyncBackOnWhileTurningOffKeepsTheNewState() async throws {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = await enabled(mock, world)
+    mock.gate.close()
+    let off = Task { await s.disable() }
+    for _ in 0..<100 where mock.gate.waiters == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertEqual(mock.gate.waiters, 1, "the clear waits on authorization")
+    XCTAssertFalse(s.enabled)
+    let on = Task { await s.enable() }
+    for _ in 0..<100 where !s.enabled { try await Task.sleep(for: .milliseconds(10)) }
+    mock.gate.open()
+    await off.value
+    let ok = await on.value
+    XCTAssertTrue(ok)
+    XCTAssertTrue(s.enabled)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.today])
+    XCTAssertEqual(s.status, .synced)
+    XCTAssertEqual(s.planIDs(session: "t"), [Self.today], "the ledger survives")
+    XCTAssertNotNil(windowFile())
+  }
+
+  func testAnotherSessionsModelIsIgnored() async {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = await enabled(mock, world)
+    s.update(plan: Self.plan(today: Self.repriced), workouts: [], finishedSessionIDs: [], namespace: "old")
+    await s.request(.manual)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.today])
+    s.update(plan: Self.plan(today: Self.repriced), workouts: [], finishedSessionIDs: [], namespace: "ns")
+    await s.request(.manual)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.repriced])
+  }
+
+  func testStatusSeparatesRestCompletedAndMissingProjection() async {
+    let mock = MockWatchWorkoutScheduler(), world = World()
+    // Today has a session but no watch structure (older server).
+    let full = Self.plan(today: Self.today)
+    var top = full.fields, eff = full["effective"].fields
+    eff["sessions"] = .array(full["effective"]["sessions"].list.map { session in
+      var f = session.fields
+      f["watchWorkout"] = nil
+      return .object(f)
+    })
+    top["effective"] = .object(eff)
+    world.plan.withLock { $0 = .object(top) }
+    let s = await enabled(mock, world)
+    XCTAssertEqual(s.status, .noProjection)
+    XCTAssertEqual(s.statusText, "服务器暂未提供今日手表训练（需更新服务器）")
+    XCTAssertFalse(s.isCompleted("t", on: "2026-11-25"))
+    world.plan.withLock { $0 = Self.plan(today: nil) }
+    await s.request(.dailyWake)
+    XCTAssertEqual(s.status, .rest)
+    XCTAssertEqual(s.statusText, "今日休息，手表无待办课表")
+  }
+
   func testLedgerAndWindow() {
     var ledger = WatchScheduleLedger()
     ledger.issue(Self.today, session: "t", date: "2026-11-25")
@@ -285,8 +423,19 @@ final class MockWatchWorkoutScheduler: WatchWorkoutScheduling, @unchecked Sendab
     ledger.complete([Self.repriced, UUID()])
     XCTAssertEqual(ledger.issued(on: "2026-11-25"), ["t": [Self.today, Self.repriced]])
     XCTAssertEqual(ledger.completedPlanIDs, [Self.repriced])
+    ledger.recordCompleted("t", date: "2026-11-25")
+    ledger.recordCompleted("t", date: "2026-11-25")
+    ledger.recordCompleted("n", date: "2026-11-21")
+    XCTAssertEqual(ledger.completedSessions(on: "2026-11-25"), ["t"])
+    XCTAssertEqual(ledger.completedSessions["2026-11-25"], ["t"])
     ledger.prune(before: "2026-11-22")
     XCTAssertEqual(ledger.planIDs(session: "n"), [])
+    XCTAssertEqual(ledger.completedSessions(on: "2026-11-21"), [])
+    // A ledger written before completions were recorded still decodes.
+    let legacy = try! JSONDecoder().decode(WatchScheduleLedger.self, from: Data(#"{"entries":[]}"#.utf8))
+    XCTAssertEqual(legacy, WatchScheduleLedger())
+    let roundTrip = try! JSONDecoder().decode(WatchScheduleLedger.self, from: JSONEncoder().encode(ledger))
+    XCTAssertEqual(roundTrip, ledger)
     XCTAssertEqual(ledger.planIDs(session: "t"), [Self.today, Self.repriced])
 
     let now = ISO8601DateFormatter().date(from: "2026-11-25T00:00:00Z")!

@@ -20,11 +20,14 @@ enum WatchWorkoutPublisher {
     guard workout.activity == "running" else { throw Failure.unsupportedActivity }
     guard !workout.blocks.isEmpty, workout.blocks.allSatisfy({ !$0.steps.isEmpty }) else { throw Failure.emptyWorkout }
     let location: HKWorkoutSessionLocationType = workout.location == "indoor" ? .indoor : .outdoor
+    var dropped = false
     func step(_ s: ProductCore.WatchStep) -> WorkoutStep {
       let g = goal(s.goal)
       // An alert WorkoutKit does not support for this activity is dropped
       // rather than failing the whole workout.
-      let a = alert(s).flatMap { CustomWorkout.supportsAlert($0, activity: .running, location: location) ? $0 : nil }
+      let wanted = alert(s)
+      let a = wanted.flatMap { CustomWorkout.supportsAlert($0, activity: .running, location: location) ? $0 : nil }
+      if wanted != nil && a == nil { dropped = true }
       return WorkoutStep(goal: g, alert: a, displayName: s.displayName)
     }
     let custom = CustomWorkout(
@@ -40,6 +43,8 @@ enum WatchWorkoutPublisher {
     guard goals.allSatisfy({ CustomWorkout.supportsGoal($0, activity: .running, location: location) }) else {
       throw Failure.unsupportedGoal
     }
+    // Once per plan; no alert values.
+    if dropped { WatchScheduleService.log.info("watch_schedule stage=publish code=alert_dropped") }
     return WorkoutPlan(.custom(custom), id: id)
   }
 

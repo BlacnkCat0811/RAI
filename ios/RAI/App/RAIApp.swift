@@ -965,7 +965,12 @@ final class SyncModel {
     /// re-created whenever read access has been requested.
     private func installObservers() async {
         guard let coordinator, UserDefaults.standard.bool(forKey: "healthAuthorizationRequested") else { return }
-        try? await coordinator.observeDaily { [weak self] in await self?.dailyWake() }
+        // The observer's completion waits for the watch pass, so its
+        // background time covers the reconcile, not only the scan's start.
+        try? await coordinator.observeDaily { [weak self] in
+            await self?.dailyWake()
+            await self?.watchSchedule.request(.dailyWake)
+        }
         guard !workoutObserverInstalled else { return }
         do {
             try await coordinator.observeWorkouts { [weak self] in
@@ -1179,9 +1184,8 @@ final class SyncModel {
     func dailyWake() {
         guard store != nil else { return }
         scanHealthChanges(newWake: true)
-        // Morning sleep/HRV wake: read the new day's plan and swap the watch
-        // workout even if the App is never opened.
-        Task { await watchSchedule.request(.dailyWake) }
+        // The observer then reconciles the watch with the new day's plan
+        // (morning sleep/HRV wake), even if the App is never opened.
     }
     /// The next foreground scan: the earliest daily/VO2 opportunity (a pending
     /// page's nextAttempt, i.e. the server's Retry-After, or a due discovery),

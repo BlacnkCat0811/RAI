@@ -76,7 +76,8 @@ public struct ProductSnapshot: Sendable {
     return code
   }
   public var todaySession: ProductSession? {
-    sessions.first { $0.date == today && $0.type != "REST" } ?? sessions.first { $0.date == today }
+    let today = effectiveToday()
+    return sessions.first { $0.date == today && $0.type != "REST" } ?? sessions.first { $0.date == today }
   }
   public func metric(_ name: String) -> Double? {
     // The server owns algorithm versions; the home page only needs a usable value.
@@ -380,6 +381,9 @@ public actor ProductJournal {
     var command: ProductCommand?
     var modelInput: ProductCommand?
     var executions: [String] = []
+    /// Session → plan day of every session completed or skipped in the App,
+    /// for the last week (absent in older files).
+    var finishedSessions: [String: String]?
   }
   private let file: URL
   private var state: State
@@ -424,7 +428,27 @@ public actor ProductJournal {
     next.command = nil
     let id = result.string("executionID")
     if !id.isEmpty && !next.executions.contains(id) { next.executions.append(id) }
+    let session = result.string("sessionID"), day = result["snapshot"].string("date")
+    if ["completed", "skipped"].contains(result.string("status")), !session.isEmpty, !day.isEmpty {
+      var finished = next.finishedSessions ?? [:]
+      finished[session] = day
+      let cutoff = Self.day(day, addingDays: -7)
+      next.finishedSessions = finished.filter { $0.value >= cutoff }
+    }
     try persist(next)
+  }
+  /// Sessions completed or skipped in the App during the last week. Unlike
+  /// the latest execution, starting another session does not lose them.
+  public func finishedSessionIDs() -> Set<String> { Set((state.finishedSessions ?? [:]).keys) }
+  private static func day(_ day: String, addingDays n: Int) -> String {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "UTC")!
+    let parts = day.split(separator: "-").compactMap { Int($0) }
+    guard parts.count == 3, let date = cal.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+      let shifted = cal.date(byAdding: .day, value: n, to: date)
+    else { return "" }
+    let c = cal.dateComponents([.year, .month, .day], from: shifted)
+    return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
   }
   public func discardRejected() throws {
     var next = state

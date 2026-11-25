@@ -284,8 +284,8 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   `status=scheduled`、非休息、`outcome` 不是 `done`／`missed`、日期不早于 `asOf`（v3 计划无 `asOf`，全部可排课次）的课次带可选
   `watchWorkout`（`planID/displayName/activity/location/warmup/blocks/cooldown/completion`）。分段按 `steps` 展开：首个 `warmup` 与末个
   `cooldown` 为热身／放松，`work` 为单段，`repeat` 为 `重复 × [快段, 慢跑恢复]`；无步骤时为单段（比赛优先距离，其余优先时长）。
-  每步至多一个提醒，配速（`speedRange`，m/s，`average`）优先，缺失时回退 `heartRateRange`（bpm）：恢复跑只给心率；轻松／长距离
-  配速带 `[0.97, 1.08]×配速`；节奏 ±3%、间歇快段 ±2.5%、比赛 ±3%（不回退心率）；加速跑的快段、热身、恢复与放松不挂提醒（轻松段除外）；
+  每步至多一个提醒，配速（`speedRange`，m/s，`average`）优先，缺失时回退 `heartRateRange`（bpm）：恢复跑默认只给心率，用户修改过且带配速时按轻松跑配速带；轻松／长距离
+  配速带 `[0.97, 1.08]×配速`；节奏 ±3%、间歇快段 ±2.5%、比赛 ±3%（不回退心率）；加速跑的快段、热身、恢复与放松不挂提醒（轻松段除外）；加速跑与专项长跑改时长后步骤被清空，标题与步骤名回退为课型名；
   专项长跑中段按 `goalStatus.racePaceSPerKM` ±3%；手动课按自填配速 ±3% 或心率，能力测试课不挂提醒。`completion.minRunS|minRunM`
   为计划 `DoneRatio`（0.5）乘时长或距离，手动新增课省略。`planID` 为 `(计划, 课次, 日期, 结构)` 的确定性 UUID。该字段只在响应时派生，
   不入库、不改变版本哈希；`/effective/{version}`、`/audit`、`/detail`、`/history` 不带。

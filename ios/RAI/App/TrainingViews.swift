@@ -15,7 +15,8 @@ struct TrainingView: View {
   private static let dateSpacing: CGFloat = 6
   var dates: [String] { Array(Set(model.data.sessions.map(\.date))).sorted() }
   var selected: String {
-    date.isEmpty ? (dates.contains(model.data.today) ? model.data.today : dates.first ?? "") : date
+    let today = model.data.effectiveToday()
+    return date.isEmpty ? (dates.contains(today) ? today : dates.first ?? "") : date
   }
   var body: some View {
     ScrollView {
@@ -54,6 +55,7 @@ struct TrainingView: View {
         }
         if model.data.plan != .null {
           WatchScheduleRow()
+          let today = model.data.effectiveToday()
           ScrollViewReader { proxy in
           ScrollView(.horizontal) {
             // Exactly seven whole cells per screen, snapping cell by cell, so no
@@ -61,7 +63,7 @@ struct TrainingView: View {
             HStack(spacing: Self.dateSpacing) {
               ForEach(dates, id: \.self) { day in
                 let isSelected = day == selected
-                let isToday = day == model.data.today
+                let isToday = day == today
                 Button {
                   date = day
                   UISelectionFeedbackGenerator().selectionChanged()
@@ -351,7 +353,13 @@ struct WatchScheduleRow: View {
   @State private var busy = false
   var body: some View {
     if watch.namespace != nil {
-      if !watch.enabled {
+      if !watch.enabled && !watch.supported {
+        // No paired watch that takes custom workouts (always on Simulator):
+        // say so up front instead of after a tap.
+        Button {} label: {
+          RAIRowLabel(title: "同步课表到 Apple Watch", icon: "applewatch", detail: "当前设备未配对支持自定义训练的 Apple Watch")
+        }.buttonStyle(RAIPressStyle()).disabled(true).accessibilityIdentifier("training.watch.enable")
+      } else if !watch.enabled {
         Button {
           busy = true
           Task {
@@ -400,7 +408,7 @@ struct WatchSessionLine: View {
           Button("重新同步") { Task { await watch.request(.manual) } }
             .buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("session.watch.resync")
         }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
-      } else if !today.isEmpty, session.date > today, session.watchWorkout != nil {
+      } else if !today.isEmpty, session.date > today, session.hasWatchWorkout {
         Label("将在训练当天自动下发到 Apple Watch", systemImage: "applewatch").font(.caption)
           .foregroundStyle(RAIColors.secondary).accessibilityIdentifier("session.watch.pending")
       }
@@ -529,8 +537,8 @@ struct SessionDetail: View {
           }
         }.padding(24).frame(maxWidth: .infinity, minHeight: 215, alignment: .leading)
           .raiGlass(.prominent, radius: RAIRadius.sheetHero)
-        WatchSessionLine(session: current, today: model.data.today)
-        if model.data.canStart(current) {
+        WatchSessionLine(session: current, today: model.data.effectiveToday())
+        if model.canStart(current) {
           RAIPrimaryButton(title: "开始训练", icon: "play.fill") {
             Task {
               if await model.start(current, effective: model.data.effective) { execution = true }

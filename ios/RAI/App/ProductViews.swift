@@ -28,6 +28,11 @@ struct ProductTabs: View {
     }.tint(RAIColors.primary)
       .task { await model.refresh() }
       .onChange(of: sync.connectionRevision) { _, _ in model = ProductModel(); Task { await model.refresh() } }
+      // Midnight with the App open: today's card, date strip and start
+      // button move to the new day.
+      .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+        Task { await model.refresh() }
+      }
       .onChange(of: phase) { _, value in
         if value == .active { Task { await model.sceneBecameActive(lastUploadAt: sync.lastUploadAt) } }
       }
@@ -61,7 +66,7 @@ struct HomeView: View {
             Button {
               selectedSession = session
             } label: {
-              TodayTrainingStrip(session: session, startable: model.data.canStart(session))
+              TodayTrainingStrip(session: session, startable: model.canStart(session))
             }.buttonStyle(RAIPressStyle()).matchedTransitionSource(id: session.id, in: hero)
               .accessibilityIdentifier("home.hero")
           } else if model.data.plan == .null {

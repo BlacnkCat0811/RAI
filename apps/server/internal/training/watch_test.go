@@ -204,6 +204,44 @@ func TestWatchWorkoutSingleSessions(t *testing.T) {
 		t.Fatalf("unstructured tempo: %+v", w)
 	}
 
+	// A user-edited recovery pace is kept through the loose easy band; an
+	// unedited one (even with a frozen Z1 pace) stays on heart rate.
+	rec := genSession("RECOVERY", "recovery", 1800, nil)
+	rec.TargetHR, rec.PaceSPerKM = Ptr(130.0), Ptr(400.0)
+	w = mustBuild(t, rec, nil)
+	if st := w.Blocks[0].Steps[0]; st.SpeedRange != nil || st.HeartRateRange == nil {
+		t.Fatalf("generated recovery keeps heart rate: %+v", st)
+	}
+	rec.Modified = true
+	w = mustBuild(t, rec, nil)
+	if r := w.Blocks[0].Steps[0].SpeedRange; r == nil || !near(r.Low, round3(1000/(400*1.08))) || !near(r.High, round3(1000/(400*.97))) {
+		t.Fatalf("edited recovery pace band: %+v", w.Blocks[0].Steps[0])
+	}
+	rec.PaceSPerKM = nil
+	w = mustBuild(t, rec, nil)
+	if st := w.Blocks[0].Steps[0]; st.SpeedRange != nil || st.HeartRateRange == nil || st.HeartRateRange.Low != 118 {
+		t.Fatalf("edited recovery without pace keeps heart rate: %+v", st)
+	}
+
+	// Strides and race-pace long runs lose their structure on a duration
+	// override; the title and step name fall back to the session type.
+	for _, c := range []struct {
+		typ, focus, title, step string
+		steps                   []Step
+	}{
+		{"EASY", "strides", "RAI 轻松跑 · 50分钟", "轻松跑", stridesSteps(2700)},
+		{"LONG", "long_race_pace", "RAI 长距离跑 · 50分钟", "长距离跑", []Step{{Kind: "warmup", DurationS: 1800, Effort: 3}, {Kind: "work", DurationS: 2400, Effort: 6}, {Kind: "cooldown", DurationS: 1200, Effort: 3}}},
+	} {
+		x := genSession(c.typ, c.focus, 2700, c.steps)
+		if err := ApplyField(&x, "durationS", json.RawMessage(`3000`)); err != nil {
+			t.Fatal(err)
+		}
+		w = mustBuild(t, x, nil)
+		if w.DisplayName != c.title || len(w.Blocks) != 1 || w.Blocks[0].Steps[0].DisplayName != c.step {
+			t.Fatalf("%s after duration override: %q / %+v", c.focus, w.DisplayName, w.Blocks[0].Steps[0])
+		}
+	}
+
 	if _, ok := BuildWatchWorkout("plan", Session{Type: "EASY", Status: "scheduled", Date: "2026-11-26"}, nil); ok {
 		t.Fatal("a session without a goal must not map")
 	}

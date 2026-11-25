@@ -168,6 +168,10 @@ final class ProductModel {
   var pendingModelInput: ProductCommand?
   var execution: JSON = .null
   var executionIDs: [String] = []
+  /// Sessions completed or skipped in the App during the last week (journal).
+  var finishedSessionIDs: Set<String> = []
+  /// The sync session this model's journal belongs to; watch pushes carry it.
+  @ObservationIgnored private var productNamespace: String?
   var audit: JSON = .null
   var auditNext: Int64 = 0
   var auditLoading = false
@@ -342,6 +346,8 @@ final class ProductModel {
     pending = await store.pending()
     pendingModelInput = await store.pendingModelInput()
     executionIDs = await store.executionIDs()
+    finishedSessionIDs = await store.finishedSessionIDs()
+    productNamespace = namespace
     if let id = executionIDs.last {
       execution = (try? await productAPI.get("/v2/training/executions/" + id)) ?? .null
     }
@@ -965,6 +971,7 @@ final class ProductModel {
       try await journal.finish(command, result: result)
       pending = nil
       executionIDs = await journal.executionIDs()
+      finishedSessionIDs = await journal.finishedSessionIDs()
       if !result.string("executionID").isEmpty { execution = result }
       if !result.string("effectiveVersionID").isEmpty && result["sessions"] != .null
         && (result.number("version") ?? 0) >= (data.effective.number("version") ?? 0)
@@ -1010,12 +1017,23 @@ final class ProductModel {
     #if DEBUG
     if localAcceptanceNamespace != nil { return }
     #endif
+    guard let namespace = productNamespace else { return }
     if let failure = data.failures["plan"], failure != "training_not_found" { return }
-    var finished: Set<String> = []
+    var finished = finishedSessionIDs
     if ["completed", "skipped"].contains(execution.string("status")), !execution.string("sessionID").isEmpty {
       finished.insert(execution.string("sessionID"))
     }
-    SyncModel.shared.watchSchedule.update(plan: data.plan, workouts: data.workouts, finishedSessionIDs: finished)
+    SyncModel.shared.watchSchedule.update(
+      plan: data.plan, workouts: data.workouts, finishedSessionIDs: finished, namespace: namespace)
+  }
+  /// Whether "start training" applies: the server's view (outcome, date,
+  /// synced runs), the sessions finished in the App, and the watch ledger's
+  /// completions (a run from the watch card, or one not uploaded yet).
+  func canStart(_ session: ProductSession) -> Bool {
+    if finishedSessionIDs.contains(session.id) { return false }
+    if ["completed", "skipped"].contains(execution.string("status")), execution.string("sessionID") == session.id { return false }
+    if SyncModel.shared.watchSchedule.isCompleted(session.id, on: session.date) { return false }
+    return data.canStart(session)
   }
   private var writeResumeTask: Task<Void, Never>?
   /// Unacknowledged writes are resent by themselves: on every refresh (app

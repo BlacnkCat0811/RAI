@@ -52,8 +52,12 @@ struct WatchReconcileResult: Sendable, Equatable {
     case notAuthorized, denied
     /// Today's workout is on the watch, confirmed by reading it back.
     case synced
-    /// Nothing should be on the watch, and nothing is.
+    /// Nothing should be on the watch, and nothing is: no session today.
     case rest
+    /// Today's session is completed and off the watch.
+    case completed
+    /// Today has a session but the server sent no watch structure for it.
+    case noProjection
     /// The read-back differs from the desired state.
     case unconfirmed
     /// Today's workout cannot be expressed as a WorkoutKit workout.
@@ -61,6 +65,8 @@ struct WatchReconcileResult: Sendable, Equatable {
   }
   var status: Status
   var desired: DesiredWatchWorkout?
+  /// The planner's verdict; nil when the pass stopped before asking it.
+  var decision: WatchScheduleDecision?
   /// Plans the watch reported complete in this pass.
   var completedPlanIDs: Set<UUID> = []
   /// Schedule writes this pass made (0 for an unchanged watch).
@@ -80,10 +86,10 @@ enum WatchScheduleReconciler {
     entries.count == 1 && entries[0].plan.id == target.planID && sameDay(entries[0].date, target) && !entries[0].complete
   }
 
-  /// One pass. `desired` receives the plans the watch reports complete, so a
+  /// One pass. `decide` receives the plans the watch reports complete, so a
   /// workout run from the watch is never removed and then scheduled again.
   static func reconcile(
-    _ scheduler: any WatchWorkoutScheduling, desired: @Sendable (Set<UUID>) -> DesiredWatchWorkout?
+    _ scheduler: any WatchWorkoutScheduling, decide: @Sendable (Set<UUID>) -> WatchScheduleDecision
   ) async -> WatchReconcileResult {
     guard scheduler.isSupported else { return WatchReconcileResult(status: .unsupported) }
     switch await scheduler.authorization() {
@@ -94,16 +100,24 @@ enum WatchScheduleReconciler {
     let actual = await scheduler.scheduledWorkouts()
     let completed = Set(actual.filter(\.complete).map(\.plan.id))
     var writes = 0
-    guard let target = desired(completed) else {
+    let decision = decide(completed)
+    guard let target = decision.desired else {
       if !actual.isEmpty {
         await scheduler.removeAllWorkouts()
         writes += 1
       }
       let after = writes == 0 ? actual : await scheduler.scheduledWorkouts()
-      return WatchReconcileResult(status: after.isEmpty ? .rest : .unconfirmed, completedPlanIDs: completed, writes: writes)
+      let empty: WatchReconcileResult.Status
+      switch decision.excluded?.reason {
+      case .noProjection?: empty = .noProjection
+      case let r? where r.completed: empty = .completed
+      default: empty = .rest
+      }
+      return WatchReconcileResult(
+        status: after.isEmpty ? empty : .unconfirmed, decision: decision, completedPlanIDs: completed, writes: writes)
     }
     if matches(actual, target) {
-      return WatchReconcileResult(status: .synced, desired: target, completedPlanIDs: completed)
+      return WatchReconcileResult(status: .synced, desired: target, decision: decision, completedPlanIDs: completed)
     }
     // Remove everything that is not today's target: completed, other days,
     // replaced prescriptions, duplicates. Each entry is removed with its own
@@ -119,7 +133,7 @@ enum WatchScheduleReconciler {
     }
     if !kept {
       guard let plan = try? WatchWorkoutPublisher.plan(target.workout, id: target.planID) else {
-        return WatchReconcileResult(status: .invalid, desired: target, completedPlanIDs: completed, writes: writes)
+        return WatchReconcileResult(status: .invalid, desired: target, decision: decision, completedPlanIDs: completed, writes: writes)
       }
       if scheduler.maxCount > 0 {
         await scheduler.schedule(plan, at: components(target))
@@ -128,7 +142,8 @@ enum WatchScheduleReconciler {
     }
     let after = await scheduler.scheduledWorkouts()
     return WatchReconcileResult(
-      status: matches(after, target) ? .synced : .unconfirmed, desired: target, completedPlanIDs: completed, writes: writes)
+      status: matches(after, target) ? .synced : .unconfirmed, desired: target, decision: decision, completedPlanIDs: completed,
+      writes: writes)
   }
 }
 
@@ -137,6 +152,11 @@ enum WatchScheduleReconciler {
 /// a workout from the watch, so a completed session is never scheduled again,
 /// also after the server re-prices it under a new plan ID. Plan IDs, dates
 /// and session IDs only; no health values.
+///
+/// It also records, by plan day, every session a pass concluded completed
+/// (done on the server, finished in the App, run from the watch, threshold
+/// reached), so a later pass that cannot read this device's runs (locked) or
+/// starts cold never puts it back.
 struct WatchScheduleLedger: Codable, Equatable, Sendable {
   struct Entry: Codable, Equatable, Sendable {
     var date: String
@@ -145,6 +165,22 @@ struct WatchScheduleLedger: Codable, Equatable, Sendable {
     var completed: [UUID]
   }
   var entries: [Entry] = []
+  /// Plan day → sessions concluded completed that day.
+  var completedSessions: [String: [String]] = [:]
+
+  init() {}
+  private enum CodingKeys: String, CodingKey { case entries, completedSessions }
+  init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    entries = try c.decodeIfPresent([Entry].self, forKey: .entries) ?? []
+    // Absent in ledgers written before completions were recorded.
+    completedSessions = try c.decodeIfPresent([String: [String]].self, forKey: .completedSessions) ?? [:]
+  }
+
+  mutating func recordCompleted(_ session: String, date: String) {
+    if !(completedSessions[date]?.contains(session) ?? false) { completedSessions[date, default: []].append(session) }
+  }
+  func completedSessions(on date: String) -> Set<String> { Set(completedSessions[date] ?? []) }
 
   mutating func issue(_ planID: UUID, session: String, date: String) {
     if let i = entries.firstIndex(where: { $0.date == date && $0.sessionID == session }) {
@@ -160,7 +196,10 @@ struct WatchScheduleLedger: Codable, Equatable, Sendable {
       }
     }
   }
-  mutating func prune(before day: String) { entries.removeAll { $0.date < day } }
+  mutating func prune(before day: String) {
+    entries.removeAll { $0.date < day }
+    completedSessions = completedSessions.filter { $0.key >= day }
+  }
   /// Session → plans issued on `date`.
   func issued(on date: String) -> [String: Set<UUID>] {
     entries.filter { $0.date == date }.reduce(into: [:]) { $0[$1.sessionID, default: []].formUnion($1.planIDs) }

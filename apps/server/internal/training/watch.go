@@ -316,6 +316,13 @@ func watchAlert(s Session, cat, role string, goal *GoalStatus) watchAlertSpec {
 	switch cat {
 	case "recovery":
 		if main {
+			// A user-edited recovery run keeps its pace through the easy band
+			// (loose on purpose); a generated one runs by heart rate. Modified
+			// cannot tell an edited pace from an edited duration, and older
+			// frozen contexts carry a Z1 pace, so a tight band is never used.
+			if _, ok := validPace(s.PaceSPerKM); ok && s.Modified {
+				return easyAlert(s)
+			}
 			return watchAlertSpec{hr: hrBand(s.TargetHR, p.RecoveryHR)}
 		}
 	case "easy":
@@ -405,8 +412,18 @@ var watchTypeTitle = map[string]string{
 	"EASY": "轻松跑", "LONG": "长距离跑", "TEMPO": "节奏跑", "INTERVAL": "间歇训练", "RECOVERY": "恢复跑", "RACE": "比赛",
 }
 
+// watchTitleFocus is the focus that still describes the session. A duration
+// override clears the steps but keeps the focus; strides and race-pace long
+// runs without their structure are then plain easy and long runs.
+func watchTitleFocus(s Session) string {
+	if len(s.Steps) == 0 && (s.Focus == "strides" || s.Focus == "long_race_pace") {
+		return ""
+	}
+	return s.Focus
+}
+
 func watchTitle(s Session) string {
-	t, ok := watchFocusTitle[s.Focus]
+	t, ok := watchFocusTitle[watchTitleFocus(s)]
 	if !ok {
 		t = watchTypeTitle[s.Type]
 	}
@@ -455,7 +472,7 @@ func watchStepName(s Session, cat, role string) string {
 	case "repeat_recovery":
 		return "慢跑恢复"
 	}
-	if t, ok := watchFocusTitle[s.Focus]; ok {
+	if t, ok := watchFocusTitle[watchTitleFocus(s)]; ok {
 		return t
 	}
 	if t, ok := watchTypeTitle[s.Type]; ok {

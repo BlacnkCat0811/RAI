@@ -197,6 +197,80 @@ import Testing
     #expect(by["done"]!.runnable && by["past"]!.runnable && !by["skipped"]!.runnable)
   }
 
+  @Test func evaluateNamesWhyTodayStaysOffTheWatch() {
+    typealias R = WatchScheduleDecision.Reason
+    func reason(_ input: WatchScheduleInput) -> R? { WatchSchedulePlanner.evaluate(input).excluded?.reason }
+    let base = WatchScheduleInput(plan: Self.standard, now: Self.morning)
+    let decision = WatchSchedulePlanner.evaluate(base)
+    #expect(decision.desired?.sessionID == "t" && decision.primarySessionID == "t" && decision.excluded == nil)
+    let done = Self.plan([Self.session("t", date: "2026-11-25", outcome: "done")])
+    #expect(reason(WatchScheduleInput(plan: done, now: Self.morning)) == .outcomeDone)
+    let missed = Self.plan([Self.session("t", date: "2026-11-25", outcome: "missed", watch: Self.watch(Self.todayPlanID))])
+    #expect(reason(WatchScheduleInput(plan: missed, now: Self.morning)) == .outcomeMissed)
+    var i = base
+    i.finishedSessionIDs = ["t"]
+    #expect(reason(i) == .finishedInApp)
+    i = base
+    i.completedPlanIDs = [Self.todayPlanID]
+    #expect(reason(i) == .watchCompleted)
+    i = base
+    i.localRuns = [WatchRunSummary(id: "w", planID: Self.todayPlanID, start: Self.at("2026-11-25T00:30:00Z"), durationS: 120, distanceM: 300)]
+    #expect(reason(i) == .ranFromWatch)
+    i = base
+    i.serverRuns = [WatchRunSummary(id: "s", start: Self.at("2026-11-25T00:30:00Z"), durationS: 1400, distanceM: 4000)]
+    #expect(reason(i) == .thresholdReached)
+    let bare = Self.plan([Self.session("x", date: "2026-11-25")])
+    let noProjection = WatchSchedulePlanner.evaluate(WatchScheduleInput(plan: bare, now: Self.morning))
+    #expect(noProjection.excluded == .init(sessionID: "x", date: "2026-11-25", reason: .noProjection))
+    let rest = WatchSchedulePlanner.evaluate(WatchScheduleInput(plan: Self.plan([Self.session("r", date: "2026-11-25", type: "REST")]), now: Self.morning))
+    #expect(rest == WatchScheduleDecision())
+    // Only conclusions reached this pass are recorded; a recorded one counts as completed.
+    let recorded = [R.outcomeDone, .finishedInApp, .watchCompleted, .ranFromWatch, .thresholdReached].map { $0.records }
+    let notRecorded = [R.recorded, .outcomeMissed, .noProjection].map { $0.records }
+    #expect(!recorded.contains(false) && !notRecorded.contains(true))
+    #expect(R.recorded.completed && !R.noProjection.completed && !R.outcomeMissed.completed)
+  }
+
+  @Test func aRecordedSessionNeverComesBackWhateverThePassCanRead() {
+    // Locked device: no local runs, no synced runs, nothing on the watch. The
+    // ledger alone keeps the session off.
+    let locked = WatchScheduleInput(plan: Self.standard, localRuns: nil, completedSessionIDs: ["t"], now: Self.morning)
+    let decision = WatchSchedulePlanner.evaluate(locked)
+    #expect(decision.desired == nil && decision.excluded?.reason == .recorded)
+    // Without the ledger entry an unreadable device decides like an empty one.
+    var unread = locked
+    unread.completedSessionIDs = []
+    #expect(WatchSchedulePlanner.desired(unread)?.sessionID == "t")
+    // A recorded session of another day does not affect today's.
+    #expect(WatchSchedulePlanner.desired(WatchScheduleInput(plan: Self.standard, completedSessionIDs: ["n"], now: Self.morning))?.sessionID == "t")
+  }
+
+  @Test func effectiveTodayFallsBackToThePlanClockOnlyWhenTheOverviewFailed() throws {
+    var snapshot = ProductSnapshot()
+    snapshot.plan = Self.standard
+    snapshot.overview = .object(["today": .string("2026-11-25")])
+    let nextMorning = Self.at("2026-11-26T00:00:00Z")  // 08:00 on the 26th in Shanghai
+    #expect(snapshot.effectiveToday(now: nextMorning) == "2026-11-25", "a good overview is the server's word")
+    snapshot.failures["overview"] = "connection_unavailable"
+    #expect(snapshot.effectiveToday(now: nextMorning) == "2026-11-26")
+    #expect(snapshot.effectiveToday(now: Self.morning) == "2026-11-25", "the clock never moves today backwards")
+    let n = try #require(snapshot.sessions.first { $0.id == "n" })
+    let t = try #require(snapshot.sessions.first { $0.id == "t" })
+    #expect(snapshot.canStart(n, now: nextMorning) && !snapshot.canStart(t, now: nextMorning))
+    snapshot.overview = .null
+    snapshot.failures = [:]
+    #expect(snapshot.effectiveToday(now: nextMorning) == "2026-11-26", "no overview at all")
+    snapshot.plan = .null
+    #expect(snapshot.effectiveToday(now: nextMorning) == "")
+  }
+
+  @Test func renderAccessorsReadTheProjectionWithoutDecoding() throws {
+    let sessions = Self.standard["effective"]["sessions"].list.map(ProductSession.init)
+    #expect(!sessions[0].hasWatchWorkout && sessions[0].watchCompletion == nil)
+    #expect(sessions[1].hasWatchWorkout && sessions[1].watchCompletion == WatchCompletion(minRunS: 1350))
+    #expect(sessions[1].watchCompletion == sessions[1].watchWorkout?.completion)
+  }
+
   @Test func snapshotUsesTodaysSyncedRuns() throws {
     var snapshot = ProductSnapshot()
     snapshot.plan = Self.standard

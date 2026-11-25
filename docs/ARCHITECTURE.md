@@ -590,17 +590,27 @@ RAI VO2、外部 VO2、生理恢复 v4、训练准备度 v4、课次恢复 v1、
 - **旧计划心率**：`training_plan/v3` 在 schema4 适配器下读取 `hr_reference/v3`（complete／estimated）给心率目标，与 v4 一致。
 - **Apple Watch 课表同步**：
   - 服务端（`training/watch.go`，纯函数）只在当前计划类响应里为可排课次派生 `watchWorkout`，不入库、不改版本哈希。分段按 `steps` 展开，
-    每步至多一个配速或心率提醒，`completion` 为计划 `DoneRatio` 乘时长或距离（手动新增课省略），`planID` 是 `(计划, 课次, 日期, 结构)` 的确定性 UUID。
+    每步至多一个配速或心率提醒（恢复跑默认心率，用户改过且带配速时按轻松跑配速带），`completion` 为计划 `DoneRatio` 乘时长或距离（手动新增课省略），
+    `planID` 是 `(计划, 课次, 日期, 结构)` 的确定性 UUID。加速跑与专项长跑改时长后步骤被清空，标题与步骤名回退为课型名。
   - iOS：`ProductCore.WatchSchedulePlanner` 按计划时区选出今天唯一的主课（手动新增 > 手动修改 > 生成），已完成、App 内完成或跳过、
-    从手表课表开跑（本课次任一已下发计划 ID 被手表标记完成或出现在本机跑步记录上）、或当日跑量达到 `completion` 时为空。
+    从手表课表开跑（本课次任一已下发计划 ID 被手表标记完成或出现在本机跑步记录上）、或当日跑量达到 `completion` 时为空；
+    `evaluate` 同时给出排除原因（已完成／App 内完成／手表完成／从手表开跑／达到门槛／台账已记／错过／服务端未下发结构）。
     `App/Watch/WatchScheduleReconciler` 是唯一调用 `WorkoutScheduler` 的地方：读手表日程 → 交给规划器 → 删掉非目标项 → 写入今日课 → 回读。
     写接口不报错，状态只取回读结果，不一致时按 30 秒／2 分钟／10 分钟重试。
   - `WatchScheduleService` 由 `SyncModel` 持有，在刷新与写操作后、手表跑步同步（HealthKit 观察者，上传之前）、晨间日常健康唤醒、
     跨午夜、回到前台、会话切换时对账；后台唤醒自己读 `/v2/training/plans/current`，离线读 Application Support 里的手表窗口文件
-    （昨天到 8 天后的课次与当天已同步跑步）。开关、状态与课次台账（计划 ID 与日期，保留 3 天）按同步会话存在 `UserDefaults`。
-    关闭开关或离开会话时清空手表上的 RAI 课表。没有后台刷新任务：零点只在 App 前台时立即换日。
-  - 界面：训练页显示开关与回读状态（`training.watch.*`），课次详情显示已下发或将在当天下发（`session.watch.*`）。
-    「开始训练」按 `ProductSession.canStart`（已完成、已过期或达到完成门槛时隐藏），`runnable` 语义不变。
+    （昨天到 8 天后的课次、当天已同步跑步与 App 内完成的课次）。冷启动先读窗口文件再拉计划，拉到的计划不会用空值覆盖窗口里的跑步与完成记录。
+    开关、状态与课次台账按同步会话存在 `UserDefaults`，台账保留 3 天：已下发的计划 ID、手表报告完成的计划 ID，以及每一轮得出的完赛结论
+    （按计划日期记课次 ID）。已记入台账的课次不再下发，所以锁屏时 HealthKit 不可读（`WatchRunReader` 返回 nil，与“没有跑步”区分）
+    或冷启动缺少本机数据时，已完成的课也不会被重新推上手表。关闭开关或离开会话时，清空手表放在同一个串行循环里执行，
+    不会删掉随后重新开启时下发的课；旧会话的 `ProductModel` 推送按会话命名空间过滤。后台任务在超时回调里同步取消当前一轮并结束，
+    晨间唤醒的观察者回调会等对账完成。没有后台刷新任务：零点只在 App 前台时立即换日（`ProductTabs` 同时刷新首页与训练页）。
+    重试耗尽、结构无法转换、提醒被降级与 HealthKit 不可读只写 `os.Logger`（`watch.schedule`，仅阶段名与错误码）。
+  - 界面：训练页显示开关与回读状态（`training.watch.*`；未配对支持的手表时直接显示说明且不可点），状态区分今日休息、今日已完成、
+    服务器未提供手表结构；课次详情显示已下发或将在当天下发（`session.watch.*`）。「开始训练」按 `ProductModel.canStart`：
+    `ProductSnapshot.canStart`（已完成、已过期或已同步跑量达到门槛时隐藏）之外，App 内完成或跳过的课次（`ProductJournal`
+    保留一周，开始其他课次不会丢失）与手表台账里当天已完赛的课次也隐藏；`runnable` 语义不变。“今天”取 `effectiveToday`：
+    `overview` 缺失或读取失败而计划时区已到次日时用设备时钟，否则以服务端为准。
 - **未做**：没有单独的 `training_feedback/v2`（v4 直接按跑步记录判断完成，执行反馈仍是 v1）；手表课表同步尚未真机验收；参数未经真实数据标定。
 - **独立真机验收入口**（仅 Debug）：`device.py training` 复用 `TrainingView` 与生产训练 API，
   使用私有配置绑定本机数据集、独立 ProductJournal 与缓存；正常会话、Keychain 凭证和其缓存不作为回退。

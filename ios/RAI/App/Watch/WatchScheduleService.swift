@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import OSLog
 import ProductCore
 import SyncCore
 import UIKit
@@ -13,6 +14,12 @@ import WorkoutKit
 /// on wakes, and offline from a small window file in Application Support
 /// (the home snapshot lives in Caches, which the system may purge). Settings
 /// and the ledger are per sync session.
+///
+/// A cold start reads the window file before anything else, so a plan
+/// fetched on a background wake never overwrites the synced runs and App
+/// completions the file holds. Clearing the watch (sync off, session left)
+/// runs inside the same serial loop as the passes, so it can never remove a
+/// workout a later pass has just scheduled.
 @MainActor @Observable
 final class WatchScheduleService {
   enum Reason: String, Sendable {
@@ -25,18 +32,31 @@ final class WatchScheduleService {
   private(set) var desired: DesiredWatchWorkout?
   private(set) var running = false
   private(set) var planTimeZone: TimeZone?
+  /// Plan day → sessions the ledger records as completed (persisted).
+  private(set) var completedSessions: [String: Set<String>] = [:]
   var supported: Bool { scheduler.isSupported }
 
   private let scheduler: any WatchWorkoutScheduling
   private let defaults: UserDefaults
   private let directory: URL?
-  private let runs: @Sendable (Date) async -> [WatchRunSummary]
+  private let runs: @Sendable (Date) async -> [WatchRunSummary]?
   private let fetchPlan: @Sendable () async -> JSON?
   private let clock: @Sendable () -> Date
   private let backgroundTasks: Bool
   private var plan: JSON = .null
   private var serverRuns: [WatchRunSummary] = []
   private var finished: Set<String> = []
+  /// The window file has been read into memory (once per session binding).
+  private var hydrated = false
+  /// `plan` came from the server or the product model this binding, not
+  /// only from the window file.
+  private var planFresh = false
+  /// The watch must be emptied before the next pass.
+  private var pendingClear = false
+  /// Session whose local state goes with that clear, if sync is still off.
+  private var pendingLocalClear: String?
+  private var activePass: Task<Void, Never>?
+  private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
   private var needsRerun = false
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var retryTask: Task<Void, Never>?
@@ -47,7 +67,7 @@ final class WatchScheduleService {
     scheduler: any WatchWorkoutScheduling = SystemWatchScheduler(),
     defaults: UserDefaults = .standard,
     directory: URL? = WatchScheduleService.defaultDirectory(),
-    runs: @escaping @Sendable (Date) async -> [WatchRunSummary] = { await WatchRunReader.runs(since: $0) },
+    runs: @escaping @Sendable (Date) async -> [WatchRunSummary]? = { await WatchRunReader.runs(since: $0) },
     fetchPlan: @escaping @Sendable () async -> JSON? = { await WatchScheduleService.fetchCurrentPlan() },
     clock: @escaping @Sendable () -> Date = { Date() },
     backgroundTasks: Bool = true
@@ -72,32 +92,42 @@ final class WatchScheduleService {
     plan = .null
     serverRuns = []
     finished = []
+    hydrated = false
+    planFresh = false
     desired = nil
     status = nil
     retryTask?.cancel()
     retries = 0
     planTimeZone = nil
     enabled = new.map { defaults.bool(forKey: key($0, "enabled")) } ?? false
+    completedSessions = new.map { loadLedger($0).completedSessions.mapValues(Set.init) } ?? [:]
     if let old, wasEnabled {
+      // A pass still running for the old session stops before it saves.
       clearLocalState(old)
-      Task {
-        await idle()
-        if await scheduler.authorization() == .authorized { await scheduler.removeAllWorkouts() }
-        if enabled { await request(.refresh) }
-      }
+      pendingClear = true
+      Task { await request(.refresh) }
     }
   }
 
   // MARK: Inputs
 
-  /// The product model's latest plan and synced runs (foreground).
-  func update(plan newPlan: JSON, workouts: [ProductWorkout], finishedSessionIDs: Set<String>) {
-    guard namespace != nil else { return }
+  /// The product model's latest plan and synced runs (foreground). A model
+  /// of another sync session (its refresh outlived a session switch) is
+  /// ignored.
+  func update(plan newPlan: JSON, workouts: [ProductWorkout], finishedSessionIDs: Set<String>, namespace source: String) {
+    guard let ns = namespace, ns == source else { return }
     adopt(newPlan)
     serverRuns = WatchRunSummary.synced(workouts)
     finished = finishedSessionIDs
+    hydrated = true
+    planFresh = true
     if enabled { saveWindow() }
     Task { await request(.planChanged) }
+  }
+
+  /// Whether the ledger records the session as completed on its plan day.
+  func isCompleted(_ sessionID: String, on date: String) -> Bool {
+    completedSessions[date]?.contains(sessionID) ?? false
   }
 
   /// Every plan issued for a session on any retained day (field tests).
@@ -131,18 +161,22 @@ final class WatchScheduleService {
     return true
   }
 
-  /// Turns sync off and empties the watch of RAI workouts.
+  /// Turns sync off and empties the watch of RAI workouts. Sync turned back
+  /// on meanwhile wins: the clear then runs before that pass and leaves its
+  /// state alone.
   func disable() async {
     guard let ns = namespace else { return }
     enabled = false
     defaults.set(false, forKey: key(ns, "enabled"))
     retryTask?.cancel()
     retries = 0
-    await idle()
-    if scheduler.isSupported, await scheduler.authorization() == .authorized { await scheduler.removeAllWorkouts() }
-    clearLocalState(ns)
-    desired = nil
-    status = nil
+    pendingClear = true
+    pendingLocalClear = ns
+    await request(.refresh)
+    if !enabled, namespace == ns {
+      desired = nil
+      status = nil
+    }
   }
 
   // MARK: Reconcile
@@ -150,42 +184,72 @@ final class WatchScheduleService {
   /// Runs a pass now, or once more after the pass in flight. Returns when the
   /// watch has been reconciled (or sync is off).
   func request(_ reason: Reason) async {
-    guard namespace != nil, enabled else { return }
+    // A pending clear runs even with no session left (signed out).
+    guard pendingClear || (namespace != nil && enabled) else { return }
     if running {
       needsRerun = true
       await idle()
       return
     }
     running = true
-    let background = backgroundTasks ? beginBackground() : .invalid
+    if backgroundTasks { beginBackgroundIfNeeded() }
+    defer { endBackgroundIfNeeded() }
     var reason = reason
     repeat {
       needsRerun = false
-      await pass(reason)
+      if pendingClear { await clearWatch() }
+      if enabled {
+        let r = reason
+        let task = Task { await self.pass(r) }
+        activePass = task
+        await task.value
+        activePass = nil
+      }
       reason = .refresh
-    } while needsRerun && enabled
+    } while (needsRerun && enabled) || pendingClear
     running = false
     let resumed = waiters
     waiters = []
     resumed.forEach { $0.resume() }
-    if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+  }
+
+  /// Empties the watch; with sync still off, also the session's local state.
+  private func clearWatch() async {
+    pendingClear = false
+    let local = pendingLocalClear
+    pendingLocalClear = nil
+    if scheduler.isSupported, await scheduler.authorization() == .authorized { await scheduler.removeAllWorkouts() }
+    if let local, local == namespace, !enabled {
+      clearLocalState(local)
+      completedSessions = [:]
+      desired = nil
+      status = nil
+    }
   }
 
   private func pass(_ reason: Reason) async {
     guard let ns = namespace else { return }
-    // A wake or a new day reads the server's current plan; offline, the
-    // window file stands in.
-    if reason == .dailyWake || reason == .dayChanged || plan == .null {
+    // Cold start: the window file first, so a plan fetched below never
+    // replaces its synced runs and App completions with empty ones.
+    if !hydrated {
+      hydrated = true
+      if let window = loadWindow(ns) {
+        if plan == .null { adopt(window.plan) }
+        if serverRuns.isEmpty { serverRuns = window.serverRuns.map(\.summary) }
+        if finished.isEmpty { finished = Set(window.finished) }
+      }
+    }
+    // A wake, a new day or a cold start reads the server's current plan;
+    // offline, the window file stands in.
+    if reason == .dailyWake || reason == .dayChanged || !planFresh {
       if let fresh = await fetchPlan(), namespace == ns {
         adopt(fresh)
+        planFresh = true
         saveWindow()
       }
     }
-    if plan == .null, let window = loadWindow(ns) {
-      adopt(window.plan)
-      serverRuns = window.serverRuns.map(\.summary)
-      finished = Set(window.finished)
-    }
+    // Out of background time: leave the watch as it is for the next trigger.
+    guard !Task.isCancelled, namespace == ns, enabled else { return }
     let zone = WatchSchedulePlanner.timeZone(plan: plan)
     let now = clock()
     let cal = WatchSchedulePlanner.calendar(zone)
@@ -193,28 +257,41 @@ final class WatchScheduleService {
     var ledger = loadLedger(ns)
     ledger.prune(before: WatchSchedulePlanner.day(cal.date(byAdding: .day, value: -3, to: now) ?? now, in: zone))
     let since = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: now)) ?? now
+    // nil: HealthKit is unreadable (locked). The ledger still keeps every
+    // completed session off; nothing is concluded from the missing runs.
     let local = await runs(since)
+    if local == nil { Self.log.info("watch_schedule stage=local_runs code=unavailable") }
+    guard !Task.isCancelled, namespace == ns, enabled else { return }
     let input = WatchScheduleInput(
       plan: plan, localRuns: local, serverRuns: serverRuns, finishedSessionIDs: finished,
-      completedPlanIDs: ledger.completedPlanIDs, issuedPlanIDs: ledger.issued(on: today), now: now, timeZone: zone,
-      enabled: enabled)
+      completedPlanIDs: ledger.completedPlanIDs, issuedPlanIDs: ledger.issued(on: today),
+      completedSessionIDs: ledger.completedSessions(on: today), now: now, timeZone: zone, enabled: enabled)
     let result = await WatchScheduleReconciler.reconcile(scheduler) { watchCompleted in
       var i = input
       i.completedPlanIDs.formUnion(watchCompleted)
-      return WatchSchedulePlanner.desired(i)
+      return WatchSchedulePlanner.evaluate(i)
     }
-    guard namespace == ns else { return }
+    // A session switch or sync turned off meanwhile: the clear owns the state.
+    guard namespace == ns, enabled else { return }
     ledger.complete(result.completedPlanIDs)
     if let d = result.desired, result.status == .synced || result.status == .unconfirmed {
       ledger.issue(d.planID, session: d.sessionID, date: d.date)
     }
+    if let x = result.decision?.excluded, x.reason.records {
+      ledger.recordCompleted(x.sessionID, date: x.date)
+    }
     saveLedger(ledger, ns)
+    completedSessions = ledger.completedSessions.mapValues(Set.init)
     desired = result.status == .synced ? result.desired : nil
     status = result.status
+    if result.status == .invalid { Self.log.error("watch_schedule stage=reconcile code=invalid_workout") }
     defaults.set(result.status.rawValue, forKey: key(ns, "status"))
     defaults.set(now, forKey: key(ns, "statusAt"))
     scheduleRetry(after: result.status)
   }
+
+  /// Stage names and codes only: no paces, heart rates, session or workout IDs.
+  nonisolated static let log = Logger(subsystem: "com.rai.v2.ios", category: "watch.schedule")
 
   private func scheduleRetry(after status: WatchReconcileResult.Status) {
     retryTask?.cancel()
@@ -222,7 +299,10 @@ final class WatchScheduleService {
       retries = 0
       return
     }
-    guard retries < Self.retryDelays.count else { return }
+    guard retries < Self.retryDelays.count else {
+      Self.log.error("watch_schedule stage=retry code=unconfirmed_exhausted")
+      return
+    }
     let delay = Self.retryDelays[retries]
     retries += 1
     retryTask = Task { [weak self] in
@@ -242,14 +322,22 @@ final class WatchScheduleService {
     planTimeZone = newPlan == .null ? nil : WatchSchedulePlanner.timeZone(plan: newPlan)
   }
 
-  private func beginBackground() -> UIBackgroundTaskIdentifier {
-    guard UIApplication.shared.applicationState != .active else { return .invalid }
-    var id: UIBackgroundTaskIdentifier = .invalid
-    id = UIApplication.shared.beginBackgroundTask(withName: "rai.watch-schedule") {
-      // Time is up: the next trigger reconciles again.
-      MainActor.assumeIsolated { UIApplication.shared.endBackgroundTask(id) }
+  private func beginBackgroundIfNeeded() {
+    guard backgroundTaskID == .invalid, UIApplication.shared.applicationState != .active else { return }
+    backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "rai.watch-schedule") { [weak self] in
+      // Time is up: stop the pass and end the task before this handler
+      // returns (the system calls it on the main thread). The next trigger
+      // reconciles again.
+      MainActor.assumeIsolated {
+        self?.activePass?.cancel()
+        self?.endBackgroundIfNeeded()
+      }
     }
-    return id
+  }
+  private func endBackgroundIfNeeded() {
+    guard backgroundTaskID != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(backgroundTaskID)
+    backgroundTaskID = .invalid
   }
 
   // MARK: Presentation
@@ -262,7 +350,9 @@ final class WatchScheduleService {
     case .notAuthorized: base = "尚未允许 RAI 安排手表训练"
     case .denied: base = "授权已关闭，可在系统「设置」中重新允许"
     case .synced: base = "Apple Watch 已同步今日训练"
-    case .rest: base = "今日休息或已完成，手表无待办课表"
+    case .rest: base = "今日休息，手表无待办课表"
+    case .completed: base = "今日训练已完成，已从手表移除"
+    case .noProjection: base = "服务器暂未提供今日手表训练（需更新服务器）"
     case .unconfirmed: base = "同步未确认，稍后自动重试"
     case .invalid: base = "今日训练无法转换为手表训练"
     case nil: base = enabled ? "正在同步到 Apple Watch…" : nil
@@ -362,16 +452,19 @@ final class WatchScheduleService {
   }
 }
 
-/// Read-only: this device's runs since `start`, with the WorkoutKit plan each
-/// was started from. Plan IDs stay on the device.
+/// Read-only: this device's runs since `start`, newest first, with the
+/// WorkoutKit plan each was started from. Plan IDs stay on the device. nil
+/// when the store cannot be read (it is encrypted while the device is
+/// locked), which is not the same as no runs.
 enum WatchRunReader {
-  static func runs(since start: Date) async -> [WatchRunSummary] {
+  static func runs(since start: Date) async -> [WatchRunSummary]? {
     guard HKHealthStore.isHealthDataAvailable(), UserDefaults.standard.bool(forKey: "healthAuthorizationRequested") else { return [] }
     let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
       HKQuery.predicateForWorkouts(with: .running), HKQuery.predicateForSamples(withStart: start, end: nil),
     ])
-    let query = HKSampleQueryDescriptor(predicates: [.workout(predicate)], sortDescriptors: [SortDescriptor(\HKWorkout.startDate)], limit: 50)
-    guard let workouts = try? await query.result(for: HKHealthStore()) else { return [] }
+    let query = HKSampleQueryDescriptor(
+      predicates: [.workout(predicate)], sortDescriptors: [SortDescriptor(\HKWorkout.startDate, order: .reverse)], limit: 50)
+    guard let workouts = try? await query.result(for: HKHealthStore()) else { return nil }
     var out: [WatchRunSummary] = []
     for w in workouts {
       let plan = try? await w.workoutPlan?.id

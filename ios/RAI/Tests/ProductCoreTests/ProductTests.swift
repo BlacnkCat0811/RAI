@@ -162,6 +162,35 @@ struct ProductTests {
     #expect(await final.pending() == nil)
     #expect(await final.executionIDs() == ["synthetic-execution"])
   }
+  @Test func journalKeepsAWeekOfFinishedSessions() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    // A journal written before finishedSessions existed still opens.
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data(#"{"binding":"synthetic-dataset","executions":["e0"]}"#.utf8)
+      .write(to: dir.appendingPathComponent("product-commands.json"))
+    let store = try ProductJournal(directory: dir)
+    #expect(await store.executionIDs() == ["e0"])
+    #expect(await store.finishedSessionIDs().isEmpty)
+    func finish(_ execution: String, session: String, date: String, status: String) async throws {
+      let cmd = ProductCommand(path: "/v2/training/executions/\(execution)/changes", body: .object(["commandID": .string(Wire.id())]))
+      try await store.stage(cmd)
+      try await store.finish(cmd, result: .object([
+        "executionID": .string(execution), "sessionID": .string(session), "status": .string(status),
+        "snapshot": .object(["sessionID": .string(session), "date": .string(date)]),
+      ]))
+    }
+    try await finish("e1", session: "old", date: "2026-11-17", status: "completed")
+    try await finish("e2", session: "skip", date: "2026-11-24", status: "skipped")
+    try await finish("e3", session: "started", date: "2026-11-25", status: "started")
+    #expect(await store.finishedSessionIDs() == ["old", "skip"])
+    // A later start on another session keeps the finished ones; anything older
+    // than a week before the newest record is dropped.
+    try await finish("e4", session: "today", date: "2026-11-25", status: "completed")
+    let reopened = try ProductJournal(directory: dir)
+    #expect(await reopened.finishedSessionIDs() == ["skip", "today"])
+    #expect(await reopened.executionIDs() == ["e0", "e1", "e2", "e3", "e4"])
+  }
   @Test func journalBindMigratesLegacyBaseURLPrefixForSameDataset() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

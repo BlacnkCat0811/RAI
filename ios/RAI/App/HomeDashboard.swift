@@ -819,8 +819,8 @@ enum HomeRouteShape {
 
 struct TodayTrainingStrip: View {
   let session: ProductSession
-  /// `ProductSnapshot.canStart`: false once the session is done, missed or
-  /// past, so a finished day shows no play button.
+  /// `ProductModel.canStart`: false once the session is done, missed, past
+  /// or finished on this device, so a finished day shows no play button.
   let startable: Bool
   var body: some View {
     HStack(spacing: 14) {
