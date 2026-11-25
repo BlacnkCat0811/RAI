@@ -467,10 +467,3 @@ type HRReference struct {
 	EffectiveFrom string   `json:"effectiveFrom"`
 	MeasuredAt    string   `json:"measuredAt"`
 }
-
-// ObservedMaxHR is a suggestion only: the highest 30 s median HR of the last
-// year, shown for the user to confirm as an HR reference.
-type ObservedMaxHR struct {
-	Value float64 `json:"value"`
-	Date  string  `json:"date"`
-}

@@ -86,7 +86,7 @@ struct WorkoutDetail: View {
           segmentsOrSplits(detail: detail, series: series)
           if let dynamics = series?.dynamics { dynamicsPanel(dynamics) }
           qualityPanel(detail)
-          runFitnessPanel(detail.runFitness)
+          runFitnessPanel(detail.runFitness, detail: detail)
           effortPanel(detail.runFitness?.single.effortKind)
           if let override = detail.override { overridePanel(override) }
         }.raiPagePadding()
@@ -117,7 +117,7 @@ struct WorkoutDetail: View {
   /// This run's single-run fitness: score or range, analysed minutes, evidence
   /// type and conditions, compared with the same-policy baseline from before
   /// the run. Never presented as a marathon time this run could achieve.
-  @ViewBuilder private func runFitnessPanel(_ fitness: WorkoutRunFitness?) -> some View {
+  @ViewBuilder private func runFitnessPanel(_ fitness: WorkoutRunFitness?, detail: WorkoutDetailResponse) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       CardHeading(title: "单次跑力", icon: "gauge.with.dots.needle.67percent")
       if let fitness {
@@ -157,12 +157,23 @@ struct WorkoutDetail: View {
         if let retention = single.retention {
           Text("长跑后段效率保持 \(num(retention.retention * 100, digits: 1))%").font(.caption2).foregroundStyle(RAIColors.secondary)
         }
-        if let suggestion = single.hrMaxSuggestion {
-          Text("这次跑步持续 15 秒以上心率达到 \(Int(suggestion)) bpm，高于当前最大心率设置；可在「我的 → 静息与最大心率」确认是否更新。")
+        if let suggestion = detail.hrMaxHint {
+          // The server compares the peak with the reference used for this run,
+          // which may be lower than today's setting; the hint drops a peak
+          // that rounds to that value or cannot be saved (>= 220 bpm).
+          let used = detail.heartRateReference?.maxHR.value.map { "（\(Int($0.rounded())) bpm）" } ?? ""
+          let start = detail.workout.startDate
+          let recent = Date().timeIntervalSince(start) <= 365 * 86_400
+          Text("这次跑步持续 15 秒以上心率达到 \(Int(suggestion.rounded())) bpm，高于这次计算使用的最大心率\(used)。"
+            + (recent ? "可在心率设置中确认是否更新。" : "超过一年的记录不作为最大心率建议。"))
             .font(.caption2).foregroundStyle(RAIColors.graphite)
-          NavigationLink("查看心率建议") { HeartRateSettingsView(model: model) }
+          if recent {
+            NavigationLink("查看心率建议") {
+              HeartRateSettingsView(model: model, entry: HRSuggestionEntry(value: suggestion, workoutID: detail.workout.workoutID, startedAt: start))
+            }
             .buttonStyle(RAISecondaryButtonStyle())
             .accessibilityIdentifier("workout.hr-suggestions")
+          }
         }
       } else {
         Text("这次跑步没有跑力结果。").font(.caption).foregroundStyle(RAIColors.secondary)

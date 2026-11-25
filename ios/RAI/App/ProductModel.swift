@@ -577,21 +577,15 @@ final class ProductModel {
         samples: Int(item["samples"].integer ?? 0))
     }
   }
-  /// Suggestion only: the highest 30 s HR of the last year, or nil.
-  func loadObservedMaxHR() async -> JSON? {
-    guard let api,
-      let response = try? await api.get("/v2/analysis/parameters"),
-      case .object = response["observedMaxHR"]
-    else { return nil }
-    return response["observedMaxHR"]
-  }
-  func loadHRSettingsV3() async -> (JSON?, Bool) {
-    guard let api else { return (nil, false) }
+  /// HR settings, whether the server accepts `hr_reference/3`, and the
+  /// dataset's business time zone (the calendar settings take effect in).
+  func loadHRSettingsV3() async -> (JSON?, Bool, TimeZone?) {
+    guard let api else { return (nil, false, nil) }
     do {
       let hello = try await api.get("/v2/handshake")
       let supported = hello["capabilities"]["hrReferenceInputSchemas"].list.contains { $0.text == "rai.hr_reference/3" }
-      return (try await api.get("/v2/analysis/parameters"), supported)
-    } catch { return (nil, false) }
+      return (try await api.get("/v2/analysis/parameters"), supported, TimeZone(identifier: hello.string("timezone")))
+    } catch { return (nil, false, nil) }
   }
   /// The HR reference effective now (`hr_reference/2`), or nil.
   func loadHRReference() async -> JSON? {

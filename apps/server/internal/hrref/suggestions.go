@@ -8,6 +8,14 @@ import (
 
 const SuggestionPolicy = "rai.hr_suggestions/1"
 
+type MaxSuggestion struct {
+	Value         float64 `json:"value"`
+	Date          string  `json:"date"`
+	ObservedAt    string  `json:"observedAt,omitempty"`
+	WorkoutID     string  `json:"workoutID,omitempty"`
+	PolicyVersion string  `json:"policyVersion"`
+}
+
 type RestingSuggestion struct {
 	Value          float64   `json:"value"`
 	SampleDays     int       `json:"sampleDays"`

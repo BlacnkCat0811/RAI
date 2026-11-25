@@ -124,12 +124,25 @@ struct WorkoutDetailTests {
     #expect(freshness.seriesState("pace") == "not_seen_yet")
     #expect(WorkoutSeriesBundle.empty.pace.points.isEmpty)
   }
+  @Test func hrMaxHintOnlyForAValidPeakAboveTheUsedMaximum() {
+    #expect(WorkoutDetailResponse.hrMaxHint(peak: 194, usedMax: 190) == 194)
+    #expect(WorkoutDetailResponse.hrMaxHint(peak: 194, usedMax: nil) == 194)
+    // Rounding to the displayed value must not read "190, above 190".
+    #expect(WorkoutDetailResponse.hrMaxHint(peak: 190, usedMax: 189.6) == nil)
+    // 220 bpm cannot be saved, so it is never offered.
+    #expect(WorkoutDetailResponse.hrMaxHint(peak: 220, usedMax: 190) == nil)
+    #expect(WorkoutDetailResponse.hrMaxHint(peak: nil, usedMax: 190) == nil)
+    #expect(WorkoutDetailResponse.hrMaxHint(peak: .nan, usedMax: 190) == nil)
+  }
   @Test func modelQualificationExplainsWhyARunIsNotUsed() throws {
     // Older servers still send the retired runningAbility qualification; it is ignored.
     let json = #"{"runningAbility":{"status":"ineligible","reasonCodes":["effort_unconfirmed"]},"trainingLoad":{"status":"conditional","reasonCodes":[]}}"#
     let q = try JSONDecoder().decode(WorkoutModelQualification.self, from: Data(json.utf8))
     #expect(WorkoutQualificationText.trainingLoad(q.trainingLoad) == "负荷：估算")
     #expect(WorkoutQualificationText.trainingLoad(WorkoutQualification(status: "pending", reasonCodes: [])) == "负荷：计算中")
+    // Reference reason codes become short labels; unknown codes are never shown raw.
+    let estimated = WorkoutQualification(status: "conditional", reasonCodes: ["historical_assumption", "legacy_date_semantics", "rhr_manual_review_due", "hrmax_review_due", "future_code"])
+    #expect(WorkoutQualificationText.trainingLoad(estimated) == "负荷：估算（历史设置、旧设置、参考待复核）")
   }
 
   @Test func decodesTrainingEffectCompletePartialAndUnknown() throws {

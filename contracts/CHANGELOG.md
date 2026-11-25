@@ -1,3 +1,8 @@
+## 2026-11-25 — 最大心率建议结构化与参考状态分级 / OpenAPI 1.31.0
+
+- `GET /v2/analysis/parameters` 的 `observedMaxHR` 由宽松对象改为 `MaxHRSuggestion`：`value`、`date`（数据集本地日，原为 UTC 日）、`observedAt`（运动开始时间）、`workoutID`、`policyVersion=rai.hr_suggestions/1`，或为 `null`。口径改为持续 15 秒以上的最高心率（`peakHR15`，缺失时退回连续 30 秒中位数），与详情页 `hrMaxSuggestion` 一致；只读当前特征缓存与 active 栈同代数结果，并与设置读取同一只读快照。
+- 新模型栈起心率参考状态分级：训练开始前已记录的个人最大心率设置为 `complete`；事后补录或实测晚于训练为 `estimated` + `historical_assumption`（实测晚于训练的值不再被丢弃）；最大心率不再误报 `rhr_measurement_date_unknown`。写入合同不变，客户端采用建议时可按已有字段提交 `basis=measured` + `measuredAt`。
+
 ## 2026-11-25 — 训练课次 Apple Watch 结构 / OpenAPI 1.30.0
 
 - 当前计划类响应（建计划、`plans/current`、`plans/{id}`、`changes`、`overrides`、`effective`）中，已安排、未完成（`outcome` 不是 `done`／`missed`）、日期不早于 `asOf` 的跑步课次新增可选 `watchWorkout`：分段按课次 `steps` 展开（无步骤时单段），每步至多一个配速或心率提醒，`completion` 给出未从手表课表开跑时算作完成的当日跑量（计划的 `DoneRatio`，手动新增课省略），`planID` 随处方、日期或结构变化而变。只在响应中派生，不入库；历史、版本与审计响应不含该字段。新增 `WatchWorkout` 等组件，是能力测试指南 `watchWorkout` 的超集。

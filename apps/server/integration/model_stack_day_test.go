@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"rai/server/internal/hrref"
 	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	rd "rai/server/internal/readiness"
@@ -269,14 +270,17 @@ func TestModelStackDayIsolatesWorkoutsAndKeepsSourceAcrossUpdates(t *testing.T) 
 	if len(epochs) != 3 || epochs[runs[0].id] == "" || epochs[runs[0].id] != epochs[runs[2].id] {
 		t.Fatalf("source epochs split across a software update: %v", epochs)
 	}
-	// Settings readers: the effective reference, the observed 30 s maximum
-	// (a suggestion only) and the VO2 source list.
+	// Settings readers: the effective reference, the observed sustained 15 s
+	// peak (a suggestion only, from the same snapshot as the settings) and the
+	// VO2 source list.
 	ref, err := f.s.CurrentHRReference(ctx, f.p)
 	if err != nil || ref == nil || ref.MaxHR != 190 || ref.RestingHR == nil || *ref.RestingHR != 50 {
 		t.Fatalf("current HR reference: %+v %v", ref, err)
 	}
-	observed, err := f.s.ObservedMaxHR(ctx, f.p)
-	if err != nil || observed == nil || observed.Value != 150 {
+	settings, err := f.s.HRSettings(ctx, f.p)
+	observed := settings.ObservedMax
+	if err != nil || observed == nil || observed.Value != 150 || observed.PolicyVersion != hrref.SuggestionPolicy ||
+		observed.ObservedAt == "" || observed.WorkoutID == "" || len(observed.Date) != 10 {
 		t.Fatalf("observed max HR: %+v %v", observed, err)
 	}
 	sources, err := f.s.VO2Sources(ctx, f.p)

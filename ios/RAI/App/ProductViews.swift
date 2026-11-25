@@ -245,7 +245,7 @@ struct SetupCard: View {
     }.padding(RAISpacing.cardPaddingLarge).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.prominent)
       .task(id: connected) {
         guard connected, let model else { hasMaxHR = false; return }
-        let (response, _) = await model.loadHRSettingsV3()
+        let (response, _, _) = await model.loadHRSettingsV3()
         let maxHR = response?["savedHRSettings"]["maxHR"].number("value") ?? response?["hrReference"].number("maxHR")
         hasMaxHR = maxHR != nil
       }
@@ -970,6 +970,7 @@ struct ProfileView: View {
   @Bindable var sync: SyncModel
   @State private var modelInput: ModelInputKind?
   @State private var hasHeartRateSuggestion = false
+  @State private var needsHeartRateConfirmation = false
   @AppStorage(ExperimentalMetrics.key) private var showExperimental = false
 
   var body: some View {
@@ -1030,11 +1031,20 @@ struct ProfileView: View {
     .accessibilityIdentifier("screen.profile")
     .sheet(item: $modelInput) { ModelInputSheet(model: model, kind: $0).raiSheet() }
     .task(id: model.statisticsRevision) {
-      let (response, supported) = await model.loadHRSettingsV3()
-      guard let response, supported else { hasHeartRateSuggestion = false; return }
+      let (response, supported, _) = await model.loadHRSettingsV3()
+      guard let response, supported else { hasHeartRateSuggestion = false; needsHeartRateConfirmation = false; return }
+      let resolved = response["resolvedHRReference"]
+      needsHeartRateConfirmation = HRSettingDraft.isLegacy(resolved["maxHR"]) || HRSettingDraft.isLegacy(resolved["restingHR"])
       let saved = response["savedHRSettings"]
       let maximum = saved["maxHR"].number("value") ?? response["hrReference"].number("maxHR")
-      let resting = saved["restingHR"]["manualValue"].number("value") ?? response["hrReference"].number("restingHR")
+      // Only a fixed (manual) resting value can be suggested an update; an
+      // automatic backup value is not what the calculation uses.
+      let resting: Double?
+      if case .object = saved["restingHR"] {
+        resting = saved["restingHR"].string("mode") == "manual" ? saved["restingHR"]["manualValue"].number("value") : nil
+      } else {
+        resting = response["hrReference"].number("restingHR")
+      }
       hasHeartRateSuggestion = HRSettingDraft.maximumSuggestion(response["observedMaxHR"], current: maximum) != nil
         || HRSettingDraft.restingSuggestion(response["observedRestingHR"], current: resting, maximum: maximum) != nil
     }
@@ -1080,7 +1090,13 @@ struct ProfileView: View {
         HeartRateSettingsView(model: model)
       } label: {
         ProfileGlassRow(title: "静息与最大心率", icon: "heart") {
-          if hasHeartRateSuggestion {
+          if needsHeartRateConfirmation {
+            Label("旧版心率设置，点此确认", systemImage: "checkmark.seal")
+              .font(.caption.weight(.medium))
+              .foregroundStyle(RAIColors.graphite)
+              .fixedSize(horizontal: false, vertical: true)
+              .accessibilityIdentifier("profile.hr-legacy-confirm")
+          } else if hasHeartRateSuggestion {
             Label("发现新的心率建议，点此确认", systemImage: "sparkles")
               .font(.caption.weight(.medium))
               .foregroundStyle(RAIColors.graphite)

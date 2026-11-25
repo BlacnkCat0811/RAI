@@ -17,7 +17,6 @@ type analysisParametersReader interface {
 
 type hrReferenceReader interface {
 	CurrentHRReference(context.Context, syncing.Principal) (*modelinput.HRReference, error)
-	ObservedMaxHR(context.Context, syncing.Principal) (*modelinput.ObservedMaxHR, error)
 }
 
 type hrSettingsReader interface {
@@ -43,11 +42,6 @@ func (a *API) analysisParameters(w http.ResponseWriter, r *http.Request, p synci
 			return err
 		}
 		out["hrReference"] = ref
-		observed, err := hr.ObservedMaxHR(r.Context(), p)
-		if err != nil {
-			return err
-		}
-		out["observedMaxHR"] = observed
 	}
 	if reader, ok := a.store.(hrSettingsReader); ok {
 		settings, err := reader.HRSettings(r.Context(), p)
@@ -56,7 +50,9 @@ func (a *API) analysisParameters(w http.ResponseWriter, r *http.Request, p synci
 		}
 		out["savedHRSettings"] = settings.Saved
 		out["resolvedHRReference"] = settings.Resolved
+		// Suggestions come from the same read-only snapshot as the settings.
 		out["observedRestingHR"] = settings.ObservedResting
+		out["observedMaxHR"] = settings.ObservedMax
 	}
 	respond(w, 200, out)
 	return nil

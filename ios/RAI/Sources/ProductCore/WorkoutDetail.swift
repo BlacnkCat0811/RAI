@@ -44,6 +44,19 @@ public struct WorkoutDetailResponse: Codable, Sendable {
   }
 }
 
+extension WorkoutDetailResponse {
+  /// The run's 15 s peak worth showing as an HRmax hint: a valid setting
+  /// (30–219 bpm) that, as displayed, is above the HRmax this run used.
+  public var hrMaxHint: Double? {
+    Self.hrMaxHint(peak: runFitness?.single.hrMaxSuggestion, usedMax: heartRateReference?.maxHR.value)
+  }
+  public static func hrMaxHint(peak: Double?, usedMax: Double?) -> Double? {
+    guard let peak, peak.isFinite, peak >= 30, peak < 220 else { return nil }
+    if let usedMax, usedMax.isFinite, peak.rounded() <= usedMax.rounded() { return nil }
+    return peak
+  }
+}
+
 public struct WorkoutZoneCoverageSummary: Sendable {
   public let label: String
   /// An unavailable classification is not a measured zero coverage.
@@ -107,7 +120,8 @@ public enum WorkoutQualificationText {
     let status = ["eligible": "完整心率", "conditional": "估算", "ineligible": "未知", "pending": "计算中"][q.status] ?? "未知"
     return line("负荷", status, q.reasonCodes)
   }
-  public static func reason(_ code: String) -> String {
+  /// Short label for a reason code; unknown codes are not shown raw.
+  public static func reason(_ code: String) -> String? {
     [
       "missing_hr": "缺少心率", "hr_missing": "缺少心率", "hr_coverage_low": "心率覆盖不足", "active_time_uncertain": "运动时间不确定",
       "speed_gap": "速度数据断档", "route_accuracy_low": "路线精度低", "grade_unknown": "坡度未知", "distance_mismatch": "距离不一致",
@@ -116,10 +130,14 @@ public enum WorkoutQualificationText {
       "parameter_conflict": "心率参数冲突", "invalid_observation": "数据异常", "signal_outlier": "信号异常",
       "unsupported_input": "不支持的数据", "effort_unconfirmed": "未确认为全力", "cross_workout_evidence_required": "需要其他训练印证",
       "indoor_unsupported": "室内跑不计入", "steady_support_low": "稳定配速段不足",
-    ][code] ?? code
+      "historical_assumption": "历史设置", "hrmax_first_reference_backfilled": "早于首条最大心率设置", "legacy_date_semantics": "旧设置",
+      "rhr_sparse_baseline": "静息数据稀疏", "rhr_manual_fallback": "静息备用值", "rhr_measurement_date_unknown": "静息为固定值",
+      "hrmax_review_due": "参考待复核", "rhr_manual_review_due": "参考待复核", "hr_reference_estimated": "心率参考为估计",
+    ][code]
   }
   static func line(_ name: String, _ status: String, _ reasons: [String]) -> String {
-    let why = reasons.map(reason)
+    var seen = Set<String>()
+    let why = reasons.compactMap(reason).filter { seen.insert($0).inserted }
     return name + "：" + status + (why.isEmpty ? "" : "（" + why.joined(separator: "、") + "）")
   }
 }

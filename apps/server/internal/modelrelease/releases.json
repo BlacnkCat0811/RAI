@@ -71,7 +71,7 @@
         "jobKind": "analysis.model_stack_v2",
         "artifactKey": "physiological_recovery",
         "configHash": "5b729e2967312b8ffa76fd42a0d0b53030b0eee2c01389d2f2eded4a43c981de",
-        "sourcePolicy": "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;fact-refs-count-hash/v4.1",
+        "sourcePolicy": "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;product-type-device-context;fact-refs-count-hash/v4.2",
         "consumerSchema": "rai.recovery.physiological/4"
       },
       "readiness": {
@@ -280,7 +280,7 @@
         "version": "v2",
         "schema": "rai.training_load/2",
         "inputSchema": "rai.training_load.input/2",
-        "configHash": "b3bd1d9e6159ee28d8dc678f9efcfe055e73345b6898dc5db8b28547d76a481d",
+        "configHash": "eb5e9451af0fd69b76745d79181abf6eaa9a96c2404353e259134da5ffc1d186",
         "sourcePolicy": "recorded-running;reference-v2;stable-source-key/v2.1",
         "consumerSchema": "rai.training_load/2"
       },

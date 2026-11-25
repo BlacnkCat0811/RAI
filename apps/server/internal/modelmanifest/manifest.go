@@ -160,7 +160,7 @@ func Current() Manifest {
 	m.ConsumerVersions = []string{"ios/4", "training-adapter/4", "http/v2"}
 	m.AbilityEstimate = nil
 	m.Features.ConfigHash = derived("features:normalized-workout/v1;structure-ten-second-native5s-grade03/v1;"+wf.RunFitnessPolicy()+";"+wf.EffortPolicy, wf.DefaultPolicy().Hash())
-	m.Load.ConfigHash = derived("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order/v4.4", tl.ConfigHashV2())
+	m.Load.ConfigHash = derived("load:tiers.98-30s/.80-180s;hrr-clamp-0-1;summary.35;ratio1;horizon180;reference-v2;overlap-knownness;workout-isolated;hrref-latest-effective-no-expiry;rhr-baseline-pre-start-incl-run-day;no-pace-approximation;hrref-policy-v3-manual-persistent-sparse3-dates;first-hrmax-backfill-estimated;history-own-end-day-workout-load;resting-observation-source-and-event-order;hrref-prospective-max-complete-measured-after-run-estimated/v4.5", tl.ConfigHashV2())
 	m.LoadState.ConfigHash = derived("load-state:tau7;tau42;horizon180;finite-tail-certified;imputed-load-accumulation-only/v2.2", tl.ConfigHashV2())
 	m.SessionRecovery.ConfigHash = sr.ConfigHash()
 	m.SessionRecovery.SourcePolicy = "recorded-running;pre-workout-baseline;imputed-load-accumulation-only/v2"

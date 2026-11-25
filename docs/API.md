@@ -99,7 +99,7 @@
   - 运动列表的 `metrics` 只含 active stack 的 `workout_load`（单位 `RAI_AU`，`details.qualityTier`/`method`）；尚未产出结果时 `analysisStatus=pending`；当前事实代次的单条输入分析失败时为 `failed`，已发布为 `published`；没有负荷且早于模型栈重算范围（365 天）的跑步为 `outside_analysis_window`，不会再记录负荷，详情同样返回该值。失败不会作为等待状态展示，也不覆盖原始记录；成功重新分析会清除失败状态
   - 训练回执的 `analysisStatus=queued` 表示 v2 日模型栈已失效待算，`analysisJobIDs` 为空
   - `/running-fitness/evidence` 的可选 `usedForFit=true` 标记实际进入拟合的比赛或测试。
-  - `/parameters` 返回 `parameters`（旧 TRIMP 参数）、`hrReference`（当前生效的 `hr_reference`，用户本人录入值）与 `observedMaxHR`（近一年 30 秒心率中位数最大值，仅作建议）
+  - `/parameters` 返回 `parameters`（旧 TRIMP 参数）、`hrReference`（当前生效的 `hr_reference`，用户本人录入值）与 `observedMaxHR`（近一年跑步持续 15 秒心率峰值候选，含 `value`、`date`、`observedAt`、`workoutID`、`policyVersion=rai.hr_suggestions/1`，仅作建议）
   - `/vo2max-sources` 按稳定来源归组近 365 天最新的最多 2000 条 VO₂ 事实。每组返回最近一条事实的 `sourceEpoch`，用于提交来源选择。
     没有显式选择时，外部 VO₂ 模型自动使用最近记录的 Apple 来源（原因码 `source_auto_selected`）。同一时刻有多个来源时需要显式选择。
   - `/athlete/diagnostics` 返回 active 模型栈的 `rai.athlete_diagnostics/1`，包含已发布的耐久性、有氧效率、临界速度和负荷回稳诊断。
@@ -323,12 +323,20 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   解析证据，不写设置、不排分析任务。读取只使用已完成、未删除、非手填的 HealthKit 静息心率样本，按稳定来源
   分组，每个本地日最多一个；28 天内至少 14 天、近 7 天至少 3 天、最近观测不超过 3 天，至少 80% 的日值
   距中位数不超过 5 bpm，近 7 天中位数与整体相差不超过 3 bpm；取整体中位数并四舍五入。
-  这些是待校准的产品推荐门槛，不改变模型基线规则。App 仅在与填写值相差至少 3 bpm 时提示。
+  这些是待校准的产品推荐门槛，不改变模型基线规则。App 仅在静息为固定值（`manual`）且与填写值相差至少 3 bpm 时提示，
+  并优先推荐改回自动；自动模式下不提示，只显示 `resolvedHRReference.restingHR` 的实际来源。
+- `/parameters.observedMaxHR`（OpenAPI 1.31.0 起为 `MaxHRSuggestion`）：近 365 天跑步中持续 15 秒以上的最高心率
+  （`peakHR15`，缺失时退回连续 30 秒中位数），与详情页 `hrMaxSuggestion` 同口径；读取当前特征合同、当前事实代数的
+  `workout_feature_cache`，未命中时只读 active 栈同代数的结果，不读其他栈（无 active 栈时只读特征缓存）；取整后不在 30–219 bpm 的峰值直接跳过，
+  不遮挡其他训练。包含 `value`（取整 bpm）、`date`（数据集
+  本地日）、`observedAt`（运动开始时间，UTC）、`workoutID`、`policyVersion=rai.hr_suggestions/1`，或为 `null`。
+  与 `savedHRSettings`、`observedRestingHR` 来自同一只读快照，不写设置、不排任务。
 - App 心率表单仅填写最大／静息心率，不再展示年龄、测量日期、依据、模式或适用日期控件。
-  新值按 `basis=user_setting` 保存，不捏造 `measuredAt`；外层 `effectiveFrom` 自动取保存当天零点。
+  手填新值按 `basis=user_setting` 保存，不捏造 `measuredAt`；采用最大心率建议且保存时数值未改时，按
+  `basis=measured`、`method=wearable_estimate`、`measuredAt=observedAt` 保存。外层 `effectiveFrom` 取握手
+  `timezone`（数据集时区）的保存当天零点。当前生效的是旧 `/2` 设置时，App 允许原值确认保存为不带日期的 `/3` 设置。
   静息值填写后使用 `manual`；清空并保存显式切回 `automatic`、`manualValue:null`。
-  未改数值保留原证据；推荐只填入草稿，经保存确认才提交，采用的新值标记 `wearable_estimate`。
-  最大心率建议沿用连续 30 秒支持窗口的中位数候选，仅提示高于当前填写值的数值。
+  未改数值保留原证据；推荐只填入草稿，经保存确认才提交。最大心率建议仅提示高于当前填写值的数值。
 - 解析对象包含 `schemaVersion`、`policyVersion`、`stackID`、`targetAtUs`、`evaluatedAtUs`、
   `inputHash`；`maxHR`／`restingHR` 各自包含 `value`（可空）、`source`、`basis`、`status`、
   `referenceID`（若有）、`effectiveFrom`、`measuredAt`（可空）、`recordedAt`、`ageDays`（日期未知时空）、
@@ -339,6 +347,11 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   `rhr_manual_fallback`、`rhr_observations_insufficient`、`legacy_date_semantics`、`historical_assumption`、
   `hrmax_first_reference_backfilled`（跑步早于第一条最大心率设置，用该设置评估，状态 `estimated`）。
   最大心率缺失和真实参考冲突仍独立返回。原因码是状态解释，不产生 0 分或默认健康值。
+- 状态判定（新栈 `rai-v2-686b3533f9072976` 起，策略串仍为 `rai.hr_reference.policy/3`，以 `stackID` 区分）：
+  最大心率 `user_setting` 在训练晚于服务端记录时间时为 `complete`（日期未知不再降级，也不再误报 `rhr_` 原因码）；
+  训练早于记录时间，或任一组件的实测时刻晚于训练时，为 `estimated` + `historical_assumption`（实测晚于训练的值
+  仍参与计算、不再丢弃，证据保留真实 `measuredAt`）；`age_estimated`、首条回填、旧 `/2` 设置仍为 `estimated`。
+  静息心率规则不变：固定值（`user_setting`）、稀疏基线、备用值、超过 90 天均为 `estimated`，标准 28 天基线为 `complete`。
 - `trainingLoad`／`trainingEffect` 继续遵守缺失为 `null` 的规则，新增参考质量与原因的传递，
   不覆盖采样质量；有氧与无氧独立返回状态。旧栈中缺少解析对象不得由 App 猜测原因。
   `/parameters` 和 `/detail` 都是读取路径，不因读取创建分析任务或改写输入。

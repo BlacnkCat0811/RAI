@@ -104,6 +104,10 @@ func hrSettingsTx(ctx context.Context, tx pgx.Tx, p syncing.Principal, now time.
 	if err != nil {
 		return out, err
 	}
+	out.ObservedMax, err = observedMaxHRTx(ctx, tx, p.DatasetID, stack, now, loc)
+	if err != nil {
+		return out, err
+	}
 	// Suggestions are independent of the active calculation stack. Old stacks
 	// still have no v3 calculation evidence; do not claim they use it.
 	if !modelrelease.UsesHRSettings(stack) {

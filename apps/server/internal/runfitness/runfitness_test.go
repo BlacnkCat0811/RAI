@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -585,5 +586,35 @@ func TestLongDistanceFitUsesTheConfiguredGrid(t *testing.T) {
 		if _, err := Fit(p, obs); err == nil {
 			t.Fatalf("accepted step %g", step)
 		}
+	}
+}
+
+// A complete personal reference (for example a user-set HRmax saved before the
+// run) uses the ±10 bpm HRmax sensitivity; only an estimated reference widens
+// it to the age-estimated ±12 bpm and limits the run.
+func TestCompleteReferenceUsesMeasuredMaxSensitivity(t *testing.T) {
+	p := DefaultPolicy()
+	if p.MaxSensitivity != 10 || p.AgeMaxSensitive != 12 {
+		t.Fatalf("HRmax sensitivities changed: %v/%v", p.MaxSensitivity, p.AgeMaxSensitive)
+	}
+	f := features(9, 3, 145)
+	run := func(ref Reference) SingleResult {
+		return Single(SingleInput{WorkoutID: "w", Day: "2026-11-01", Features: f, Reference: &ref})
+	}
+	complete := run(Reference{MaxHR: 190, RestHR: 50, MaxBasis: "measured", RestBasis: "user", Hash: "c"})
+	estimated := run(Reference{MaxHR: 190, RestHR: 50, MaxBasis: "measured", RestBasis: "user", Hash: "e", Estimated: true})
+	age := run(Reference{MaxHR: 190, RestHR: 50, MaxBasis: "age_estimated", RestBasis: "user", Hash: "a"})
+	measured := single("m", "2026-11-01", f)
+	if complete.HR == nil || estimated.HR == nil || age.HR == nil || measured.HR == nil {
+		t.Fatal("expected HR results")
+	}
+	if complete.HR.ScoreRange != measured.HR.ScoreRange || complete.Status != "supported" || slices.Contains(complete.Reasons, "hr_reference_estimated") {
+		t.Fatalf("complete reference: %s %v %+v", complete.Status, complete.Reasons, complete.HR.ScoreRange)
+	}
+	if estimated.HR.ScoreRange != age.HR.ScoreRange || estimated.Status != "limited" || !slices.Contains(estimated.Reasons, "hr_reference_estimated") {
+		t.Fatalf("estimated reference: %s %v %+v", estimated.Status, estimated.Reasons, estimated.HR.ScoreRange)
+	}
+	if estimated.HR.ScoreRange.High-estimated.HR.ScoreRange.Low <= complete.HR.ScoreRange.High-complete.HR.ScoreRange.Low {
+		t.Fatalf("estimated range must be wider: %+v vs %+v", estimated.HR.ScoreRange, complete.HR.ScoreRange)
 	}
 }

@@ -219,6 +219,15 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 			// the result estimated.
 			ref.EffectiveFrom, ref.EffectiveThrough = in.WorkoutStart, nil
 			v.MeasuredAt = min(v.MeasuredAt, in.WorkoutStart)
+		} else if s.Basis == "measured" && s.MeasuredAt != nil && s.MeasuredAt.After(e.From) {
+			// A value measured after its effective start (for example a peak
+			// adopted later the same day) must not drop the Workouts in between.
+			// Every Workout the setting covers starts at or after e.From, so
+			// clamping to it keeps them all and gives them one identity (one
+			// VO2 dose reference) instead of one per Workout. The evidence keeps
+			// the real measurement time and marks earlier Workouts as a
+			// historical assumption.
+			v.MeasuredAt = e.From.UnixMicro()
 		}
 		if max {
 			ref.HRMax = v
@@ -237,7 +246,7 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 	in.References = refs
 	resolved, err := ResolveV3(V3Input{Input: in, Mode: mode})
 	e := &Evidence{Schema: InputSchemaV3, Policy: PolicyV3, StackID: stack, TargetAt: in.WorkoutStart, EvaluatedAt: in.AsOf}
-	component := func(v *Resolved, event *Event, s *Setting, source string) ComponentEvidence {
+	component := func(v *Resolved, event *Event, s *Setting, source string, isMax bool) ComponentEvidence {
 		c := ComponentEvidence{Source: source, Status: "unavailable", Reasons: []string{}}
 		if v == nil {
 			return c
@@ -262,22 +271,35 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 			c.EffectiveFrom = &event.From
 			c.RecordedAt = &event.Known
 			c.MeasuredAt = s.MeasuredAt
-			if c.MeasuredAt == nil {
+			// A personal HRmax setting saved before the Workout is a complete
+			// reference; its unknown measurement date is disclosed by the null
+			// measuredAt and the user_setting basis. A setting recorded after the
+			// Workout, or a measurement taken after it, is a historical assumption.
+			historical := (s.Basis == "user_setting" && target.Before(event.Known)) ||
+				(s.MeasuredAt != nil && s.MeasuredAt.After(target))
+			if c.MeasuredAt == nil && !isMax {
 				c.Reasons = append(c.Reasons, "rhr_measurement_date_unknown")
 				c.Status = "estimated"
 			}
-			if s.Basis == "user_setting" {
+			if historical {
 				c.Status = "estimated"
-				if s.MeasuredAt == nil || s.MeasuredAt.After(target) {
-					c.Reasons = append(c.Reasons, "historical_assumption")
-				}
+				c.Reasons = append(c.Reasons, "historical_assumption")
+			}
+			// A fixed resting value is always an estimate: resting HR drifts week
+			// to week, unlike the rolling automatic baseline.
+			if !isMax && s.Basis == "user_setting" {
+				c.Status = "estimated"
+			}
+			if s.Method == "age_estimated" {
+				c.Status = "estimated"
 			}
 			if event.Legacy {
 				c.Status = "estimated"
 				c.Reasons = append(c.Reasons, "legacy_date_semantics")
 			}
 		}
-		if c.MeasuredAt != nil {
+		// No age for a measurement taken after the Workout.
+		if c.MeasuredAt != nil && !c.MeasuredAt.After(target) {
 			age := int64(target.Sub(*c.MeasuredAt) / (24 * time.Hour))
 			c.AgeDays = &age
 		}
@@ -290,8 +312,8 @@ func ResolveSettings(events []Event, in Input, stack string) (Snapshot, *Evidenc
 	if r != nil {
 		rs = r.Patch.RestingHR.ManualValue
 	}
-	e.MaxHR = component(resolved.HRMax, m, ms, "manual")
-	e.RestingHR = component(resolved.RestingHR, r, rs, resolved.Source)
+	e.MaxHR = component(resolved.HRMax, m, ms, "manual", true)
+	e.RestingHR = component(resolved.RestingHR, r, rs, resolved.Source, false)
 	if e.MaxHR.Value == nil {
 		e.MaxHR.Source = "unavailable"
 		e.MaxHR.Reasons = append(e.MaxHR.Reasons, "hrmax_missing")
@@ -348,4 +370,5 @@ type SettingsResponse struct {
 	Saved           SavedSettings      `json:"savedHRSettings"`
 	Resolved        *Evidence          `json:"resolvedHRReference"`
 	ObservedResting *RestingSuggestion `json:"observedRestingHR"`
+	ObservedMax     *MaxSuggestion     `json:"observedMaxHR"`
 }

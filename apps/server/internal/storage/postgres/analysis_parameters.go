@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"rai/server/internal/analysis"
+	"rai/server/internal/hrref"
 	"rai/server/internal/modelinput"
 	"rai/server/internal/syncing"
 
@@ -86,23 +87,53 @@ func (s *Store) CurrentHRReference(ctx context.Context, p syncing.Principal) (*m
 	return hrReferenceAt(ctx, s.Pool, p.DatasetID, time.Now())
 }
 
-// ObservedMaxHR is the highest 30 s median heart rate of any running Workout
-// in the last 365 days, from the cached per-Workout features. It is only a
-// suggestion for the user to confirm; the models never use it directly.
-func (s *Store) ObservedMaxHR(ctx context.Context, p syncing.Principal) (*modelinput.ObservedMaxHR, error) {
-	if !syncing.ValidID(p.DatasetID) {
-		return nil, syncing.Fail(409, "dataset_unavailable")
-	}
+// observedMaxHRTx is the highest sustained 15 s peak heart rate (or 30 s median
+// fallback) of any running Workout in the last 365 days, from the current
+// feature cache (with a current-generation fallback to the active stack's
+// model_workout_results only). Only values that round into the valid setting
+// range [30, 220) bpm count. It is only a suggestion for the user to confirm;
+// models never use it directly.
+func observedMaxHRTx(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, dataset, stack string, now time.Time, loc *time.Location) (*hrref.MaxSuggestion, error) {
+	var id string
+	var start time.Time
 	var v *float64
-	var at *int64
-	err := s.Pool.QueryRow(ctx, `SELECT (r.feature->'heartRate'->>'robustMax30sMedian')::float8,(r.feature->'timing'->>'startUs')::bigint
- FROM model_workout_results r WHERE r.dataset_id=$1 AND r.feature->'heartRate'->>'robustMax30sMedian' IS NOT NULL
- AND (r.feature->'timing'->>'startUs')::bigint>$2 ORDER BY 1 DESC LIMIT 1`, p.DatasetID, time.Now().AddDate(-1, 0, 0).UnixMicro()).Scan(&v, &at)
-	if errors.Is(err, pgx.ErrNoRows) || v == nil || at == nil {
+	// The bounds are applied before LIMIT 1 so one out-of-range peak (one that
+	// rounds to 220 bpm) cannot hide the valid ones below it. Without an
+	// active stack only the stack-independent feature cache is read.
+	err := q.QueryRow(ctx, `SELECT w.workout_uuid::text,w.event_start,x.peak
+ FROM workouts w
+ LEFT JOIN dirty_scopes d ON d.dataset_id=w.dataset_id AND d.scope_key='workout:HKWorkoutTypeIdentifier:'||w.workout_uuid::text
+ LEFT JOIN workout_feature_cache f ON f.dataset_id=w.dataset_id AND f.workout_uuid=w.workout_uuid
+  AND f.feature_contract=$3 AND f.fact_generation=COALESCE(d.generation,0)
+ LEFT JOIN LATERAL (
+  SELECT p.feature FROM model_workout_results p
+  WHERE p.dataset_id=w.dataset_id AND p.workout_uuid=w.workout_uuid AND p.fact_generation=COALESCE(d.generation,0)
+   AND p.stack_id=$4
+  ORDER BY p.updated_at DESC LIMIT 1
+ ) r ON f.workout_uuid IS NULL
+ CROSS JOIN LATERAL (SELECT COALESCE((f.feature->'runFitness'->>'peakHR15')::float8,(f.feature->'heartRate'->>'robustMax30sMedian')::float8,
+          (r.feature->'runFitness'->>'peakHR15')::float8,(r.feature->'heartRate'->>'robustMax30sMedian')::float8) AS peak) x
+ WHERE w.dataset_id=$1 AND w.activity_type=37 AND w.event_start>$2
+  AND x.peak>=$5 AND x.peak<$6
+ ORDER BY x.peak DESC,w.event_start DESC,w.workout_uuid LIMIT 1`, dataset, now.AddDate(-1, 0, 0), featureContract(), stack,
+		hrref.MinBPM-0.5, hrref.MaxBPM-0.5).Scan(&id, &start, &v)
+	if errors.Is(err, pgx.ErrNoRows) || v == nil {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &modelinput.ObservedMaxHR{Value: math.Round(*v), Date: time.UnixMicro(*at).UTC().Format(time.DateOnly)}, nil
+	rounded := math.Round(*v)
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) || rounded < hrref.MinBPM || rounded >= hrref.MaxBPM {
+		return nil, nil
+	}
+	return &hrref.MaxSuggestion{
+		Value:         rounded,
+		Date:          start.In(loc).Format(time.DateOnly),
+		ObservedAt:    start.UTC().Truncate(time.Second).Format(time.RFC3339),
+		WorkoutID:     id,
+		PolicyVersion: hrref.SuggestionPolicy,
+	}, nil
 }
