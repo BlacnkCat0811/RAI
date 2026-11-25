@@ -199,9 +199,11 @@ struct FieldTestCenterView: View {
   private var actions: some View {
     VStack(alignment: .leading, spacing: 10) {
       if let intent = model.fieldTestIntent {
-        Text(intent.planID == nil
-          ? "已记下 \(intent.day) 的\(FieldTestProtocol.name(intent.protocol))。完成并同步后会自动识别这次跑步。"
-          : "已生成手表训练。在预览里添加到 Apple Watch，然后在手表“体能训练”里开始；完成并同步后会自动识别。")
+        Text(intent.planID != nil
+          ? "已生成手表训练。在预览里添加到 Apple Watch，然后在手表“体能训练”里开始；完成并同步后会自动识别。"
+          : intent.trainingSession != nil && SyncModel.shared.watchSchedule.enabled
+            ? "已安排在 \(intent.day)。测试当天会自动出现在 Apple Watch「体能训练」的日程中；完成并同步后会自动识别。"
+            : "已记下 \(intent.day) 的\(FieldTestProtocol.name(intent.protocol))。完成并同步后会自动识别这次跑步。")
           .font(.subheadline).fixedSize(horizontal: false, vertical: true)
         if let plan = intent.planID, let g = model.fieldTestGuides[intent.protocol] {
           Button("再次打开手表训练预览") { preview = WatchPreviewRequest(id: plan, workout: g.watchWorkout) }

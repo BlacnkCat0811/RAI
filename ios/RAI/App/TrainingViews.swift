@@ -53,6 +53,7 @@ struct TrainingView: View {
           }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass(.prominent)
         }
         if model.data.plan != .null {
+          WatchScheduleRow()
           ScrollViewReader { proxy in
           ScrollView(.horizontal) {
             // Exactly seven whole cells per screen, snapping cell by cell, so no
@@ -334,9 +335,76 @@ struct SessionCard: View {
       HStack {
         Text("自感用力 \(Int(session.raw.number("effort") ?? 0))")
         Spacer()
-        Text(statusText(session.raw.string("status")))
+        // With an outcome the tag above already says how the day went; a
+        // scheduled status there would contradict it.
+        if session.outcome.isEmpty || session.raw.string("status") != "scheduled" {
+          Text(statusText(session.raw.string("status")))
+        }
       }.font(.caption).foregroundStyle(RAIColors.secondary)
     }.frame(maxWidth: .infinity, alignment: .leading).padding(22).raiGlass().foregroundStyle(RAIColors.primary)
+  }
+}
+/// Apple Watch sync of the training plan: turn it on, see what the watch
+/// holds (read back from the watch, never assumed), sync now or turn it off.
+struct WatchScheduleRow: View {
+  private let watch = SyncModel.shared.watchSchedule
+  @State private var busy = false
+  var body: some View {
+    if watch.namespace != nil {
+      if !watch.enabled {
+        Button {
+          busy = true
+          Task {
+            await watch.enable()
+            busy = false
+          }
+        } label: {
+          RAIRowLabel(
+            title: "同步课表到 Apple Watch", icon: "applewatch",
+            detail: watch.statusText ?? "授权后自动下发当日训练，完赛、换课或次日自动从手表移除。")
+        }.buttonStyle(RAIPressStyle()).disabled(busy).accessibilityIdentifier("training.watch.enable")
+      } else {
+        HStack(spacing: 12) {
+          Image(systemName: "applewatch").font(.subheadline.weight(.semibold)).foregroundStyle(RAIColors.graphite)
+          Text(watch.statusText ?? "").font(.subheadline).foregroundStyle(RAIColors.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("training.watch.status")
+          Spacer(minLength: 0)
+          Menu {
+            Button("立即同步", systemImage: "arrow.triangle.2.circlepath") { Task { await watch.request(.manual) } }
+            Button("关闭自动同步", systemImage: "xmark.circle", role: .destructive) { Task { await watch.disable() } }
+          } label: {
+            Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(RAIColors.graphite)
+              .accessibilityLabel("Apple Watch 同步选项")
+          }.accessibilityIdentifier("training.watch.toggle")
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+      }
+    }
+  }
+}
+
+/// Session detail: whether this session is on the watch now or will be.
+struct WatchSessionLine: View {
+  let session: ProductSession
+  let today: String
+  private let watch = SyncModel.shared.watchSchedule
+  var body: some View {
+    if watch.enabled {
+      if watch.status == .synced, watch.desired?.sessionID == session.id {
+        VStack(alignment: .leading, spacing: 8) {
+          Label("已下发至 Apple Watch 体能训练", systemImage: "applewatch").font(.subheadline.weight(.semibold))
+            .foregroundStyle(RAIColors.primary).accessibilityIdentifier("session.watch.synced")
+          Text("直接在手表打开「体能训练」即可按分段开始，跑完自动同步并移除。").font(.caption)
+            .foregroundStyle(RAIColors.secondary).fixedSize(horizontal: false, vertical: true)
+          // Runs one reconcile; a session already judged done is never put back.
+          Button("重新同步") { Task { await watch.request(.manual) } }
+            .buttonStyle(RAISecondaryButtonStyle()).accessibilityIdentifier("session.watch.resync")
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
+      } else if !today.isEmpty, session.date > today, session.watchWorkout != nil {
+        Label("将在训练当天自动下发到 Apple Watch", systemImage: "applewatch").font(.caption)
+          .foregroundStyle(RAIColors.secondary).accessibilityIdentifier("session.watch.pending")
+      }
+    }
   }
 }
 func statusText(_ status: String) -> String {
@@ -461,7 +529,8 @@ struct SessionDetail: View {
           }
         }.padding(24).frame(maxWidth: .infinity, minHeight: 215, alignment: .leading)
           .raiGlass(.prominent, radius: RAIRadius.sheetHero)
-        if current.runnable {
+        WatchSessionLine(session: current, today: model.data.today)
+        if model.data.canStart(current) {
           RAIPrimaryButton(title: "开始训练", icon: "play.fill") {
             Task {
               if await model.start(current, effective: model.data.effective) { execution = true }

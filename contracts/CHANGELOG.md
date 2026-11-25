@@ -1,3 +1,7 @@
+## 2026-11-25 — 训练课次 Apple Watch 结构 / OpenAPI 1.30.0
+
+- 当前计划类响应（建计划、`plans/current`、`plans/{id}`、`changes`、`overrides`、`effective`）中，已安排、未完成（`outcome` 不是 `done`／`missed`）、日期不早于 `asOf` 的跑步课次新增可选 `watchWorkout`：分段按课次 `steps` 展开（无步骤时单段），每步至多一个配速或心率提醒，`completion` 给出未从手表课表开跑时算作完成的当日跑量（计划的 `DoneRatio`，手动新增课省略），`planID` 随处方、日期或结构变化而变。只在响应中派生，不入库；历史、版本与审计响应不含该字段。新增 `WatchWorkout` 等组件，是能力测试指南 `watchWorkout` 的超集。
+
 ## 2026-11-25 — 顶层说明对齐自动同步 / OpenAPI 1.29.1
 
 - 仅更新 `info.description`：Workout 由客户端在启动、回到前台和 HealthKit 变化时自动上传（早传的记录稍后补传一份），按条落盘待传字节、重试复用同一字节与身份，内容类拒绝后丢弃旧字节重新读取；客户端读取批量状态端点发现服务器的后续解析拒绝；摄取、日常健康与 VO₂ 共用每设备上传请求预算。接口、字段与行为均未变。

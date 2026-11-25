@@ -137,6 +137,7 @@ func (a *API) training(w http.ResponseWriter, r *http.Request, p syncing.Princip
 	if err != nil {
 		return err
 	}
+	out = decorateCurrentTraining(out)
 	budget := training.SnapshotBudget
 	if r.Pattern == "GET /v2/training/plans/{id}/history/versions" || r.Pattern == "GET /v2/training/plans/{id}/effective/{version}/audit" || r.Pattern == "GET /v2/training/plans/{id}/effective/{version}/detail" {
 		budget = training.PageBudget
@@ -152,4 +153,26 @@ func (a *API) training(w http.ResponseWriter, r *http.Request, p syncing.Princip
 	w.WriteHeader(200)
 	_, _ = w.Write(append(b, '\n'))
 	return nil
+}
+
+// decorateCurrentTraining adds the Apple Watch projection to current-plan
+// responses (create, read, change, override, current Effective). History,
+// audit and version reads are typed differently and stay as stored.
+func decorateCurrentTraining(out any) any {
+	switch v := out.(type) {
+	case training.Plan:
+		training.DecoratePlanWatchWorkouts(&v)
+		return v
+	case *training.Effective:
+		if v == nil {
+			return v
+		}
+		eff := *v
+		training.DecorateEffectiveWatchWorkouts(&eff)
+		return &eff
+	case training.Effective:
+		training.DecorateEffectiveWatchWorkouts(&v)
+		return v
+	}
+	return out
 }

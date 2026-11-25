@@ -819,6 +819,9 @@ enum HomeRouteShape {
 
 struct TodayTrainingStrip: View {
   let session: ProductSession
+  /// `ProductSnapshot.canStart`: false once the session is done, missed or
+  /// past, so a finished day shows no play button.
+  let startable: Bool
   var body: some View {
     HStack(spacing: 14) {
       Image(systemName: session.type == "REST" ? "bed.double.fill" : "figure.run")
@@ -831,7 +834,7 @@ struct TodayTrainingStrip: View {
         Text(prescription(session)).font(.caption).monospacedDigit().foregroundStyle(RAIColors.secondary).lineLimit(1)
       }
       Spacer(minLength: 0)
-      if session.runnable {
+      if startable {
         Image(systemName: "play.fill").font(.subheadline).foregroundStyle(RAIColors.onDark)
           .frame(width: 38, height: 38)
           .background { RAIDarkGlassSurface(shape: Circle()) }

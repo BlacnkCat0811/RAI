@@ -214,6 +214,9 @@ final class SyncModel {
     private(set) var transfers: BackgroundTransfers?
     var coordinator: SyncCoordinator?
     var store: OutboxStore?
+    /// Today's training session on Apple Watch. Lives here, not in a page, so
+    /// HealthKit background wakes reconcile the watch too.
+    let watchSchedule = WatchScheduleService()
     var task: Task<Void, Never>?
     #if DEBUG
     var localAcceptanceProduct: ProductModel?
@@ -262,6 +265,8 @@ final class SyncModel {
         self.coordinator = SyncCoordinator(store: store, sessionStore: sessions, sessionID: descriptor.sessionID)
         activeSessionID = descriptor.sessionID
         activeServerHost = descriptor.baseURL.host
+        // Leaving a session clears its workouts from the watch first.
+        watchSchedule.bind(namespace: descriptor.sessionID)
         connectionRevision += 1
         acceptedWorkoutsFile = directory.appendingPathComponent(Self.acceptedWorkoutsName)
         acceptedWorkouts = Self.readAcceptedWorkouts(acceptedWorkoutsFile)
@@ -964,6 +969,9 @@ final class SyncModel {
         guard !workoutObserverInstalled else { return }
         do {
             try await coordinator.observeWorkouts { [weak self] in
+                // A run just synced from the watch: take today's workout off
+                // the watch before the upload, without waiting for the server.
+                await self?.watchSchedule.request(.workoutSynced)
                 await self?.autoSyncWorkouts(fromBackground: UIApplication.shared.applicationState != .active)
             }
             workoutObserverInstalled = true
@@ -1171,6 +1179,9 @@ final class SyncModel {
     func dailyWake() {
         guard store != nil else { return }
         scanHealthChanges(newWake: true)
+        // Morning sleep/HRV wake: read the new day's plan and swap the watch
+        // workout even if the App is never opened.
+        Task { await watchSchedule.request(.dailyWake) }
     }
     /// The next foreground scan: the earliest daily/VO2 opportunity (a pending
     /// page's nextAttempt, i.e. the server's Retry-After, or a due discovery),
@@ -1255,8 +1266,15 @@ struct RAIApp: App {
                     model.scanHealthChanges(newWake: true)
                 }
                 .onChange(of: phase) { _, phase in
-                    if phase == .active { model.sceneBecameActive() }
-                    else if phase == .background { model.sceneEnteredBackground() }
+                    if phase == .active {
+                        model.sceneBecameActive()
+                        Task { await model.watchSchedule.request(.foreground) }
+                    } else if phase == .background { model.sceneEnteredBackground() }
+                }
+                // Midnight while the App is open: yesterday's workout leaves
+                // the watch and today's goes on, from the cached plan if offline.
+                .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+                    Task { @MainActor in await model.watchSchedule.request(.dayChanged) }
                 }
         }
     }

@@ -22,7 +22,7 @@
 ### 2. 产品与客户端边界（由 `scripts/check-product-boundaries.py` 强制）
 - 仅做原生 iOS 客户端，不增加 Web、独立 Watch 或桌面客户端。
 - HealthKit 严格只读（`requestAuthorization(toShare: [])`，禁止写入或删除健康数据）。
-- `WorkoutKit` 只允许出现在 `ios/RAI/App/Watch/`（系统预览推手表 + 读 `HKWorkout.workoutPlan`）；禁止 `WorkoutScheduler`、`UserNotifications`（推送通知）以及访问模型 `candidate` 通道。
+- `WorkoutKit` 与 `WorkoutScheduler`（训练课表日程，需用户单独授权）只允许出现在 `ios/RAI/App/Watch/`（门禁按子串检查，注释也算）；该目录负责能力测试预览、训练课表对账与读 `HKWorkout.workoutPlan`。禁止 `UserNotifications`（推送通知）以及访问模型 `candidate` 通道。
 - App 不自行复刻服务端模型算法；数据不足时留空并如实说明原因，不补 0。
 
 ### 3. 同步、事务与分析不变量

@@ -10,9 +10,12 @@
  A113C345D721F15D92300891 /* HeartRateSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A113C345D721F15D92300892 /* HeartRateSettingsView.swift */; };
 		FA1112223334445556668802 /* RunningFitnessLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556668801 /* RunningFitnessLayoutTests.swift */; };
 		FA1112223334445556668902 /* ProductRefreshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556668901 /* ProductRefreshTests.swift */; };
+		FA1112223334445556669002 /* WatchScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556669001 /* WatchScheduleTests.swift */; };
 		FA1112223334445556667702 /* RunningFitnessComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1112223334445556667701 /* RunningFitnessComponents.swift */; };
 		FB1112223334445556668032 /* WorkoutPlanMatcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668031 /* WorkoutPlanMatcher.swift */; };
 		FB1112223334445556668022 /* WatchWorkoutPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668021 /* WatchWorkoutPublisher.swift */; };
+		FB1112223334445556668052 /* WatchScheduleService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668051 /* WatchScheduleService.swift */; };
+		FB1112223334445556668042 /* WatchScheduleReconciler.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668041 /* WatchScheduleReconciler.swift */; };
 		FB1112223334445556668012 /* FitnessTestViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668011 /* FitnessTestViews.swift */; };
 		FB1112223334445556668002 /* FitnessTestModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB1112223334445556668001 /* FitnessTestModel.swift */; };
 		FB2223334445556667778812 /* HomeDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB2223334445556667778811 /* HomeDashboard.swift */; };
@@ -68,9 +71,12 @@
  A113C345D721F15D92300892 /* HeartRateSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeartRateSettingsView.swift; sourceTree = "<group>"; };
 		FA1112223334445556668801 /* RunningFitnessLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningFitnessLayoutTests.swift; sourceTree = "<group>"; };
 		FA1112223334445556668901 /* ProductRefreshTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProductRefreshTests.swift; sourceTree = "<group>"; };
+		FA1112223334445556669001 /* WatchScheduleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchScheduleTests.swift; sourceTree = "<group>"; };
 		FA1112223334445556667701 /* RunningFitnessComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunningFitnessComponents.swift; sourceTree = "<group>"; };
 		FB1112223334445556668031 /* WorkoutPlanMatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WorkoutPlanMatcher.swift; path = "Watch/WorkoutPlanMatcher.swift"; sourceTree = "<group>"; };
 		FB1112223334445556668021 /* WatchWorkoutPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchWorkoutPublisher.swift; path = "Watch/WatchWorkoutPublisher.swift"; sourceTree = "<group>"; };
+		FB1112223334445556668051 /* WatchScheduleService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchScheduleService.swift; path = "Watch/WatchScheduleService.swift"; sourceTree = "<group>"; };
+		FB1112223334445556668041 /* WatchScheduleReconciler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WatchScheduleReconciler.swift; path = "Watch/WatchScheduleReconciler.swift"; sourceTree = "<group>"; };
 		FB1112223334445556668011 /* FitnessTestViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FitnessTestViews.swift; path = FitnessTestViews.swift; sourceTree = "<group>"; };
 		FB1112223334445556668001 /* FitnessTestModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FitnessTestModel.swift; path = FitnessTestModel.swift; sourceTree = "<group>"; };
 		FB2223334445556667778811 /* HomeDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeDashboard.swift; sourceTree = "<group>"; };
@@ -135,6 +141,7 @@
 				4874173CD79CACDE6A74EE5A /* NormalizerTests.swift */,
 				FA1112223334445556668801 /* RunningFitnessLayoutTests.swift */,
 				FA1112223334445556668901 /* ProductRefreshTests.swift */,
+				FA1112223334445556669001 /* WatchScheduleTests.swift */,
 				A1B2C3D4E5F6071829304B5C /* SourcePolicyGateTests.swift */,
 				A1B2C3D4E5F6000000000032 /* RawStreamSyncEngineTests.swift */,
 				A1B2C3D4E5F60000000000A2 /* WorkoutUploadLiveTests.swift */,
@@ -192,6 +199,8 @@
 				FA1112223334445556667701 /* RunningFitnessComponents.swift */,
 				FB1112223334445556668031 /* WorkoutPlanMatcher.swift */,
 				FB1112223334445556668021 /* WatchWorkoutPublisher.swift */,
+				FB1112223334445556668051 /* WatchScheduleService.swift */,
+				FB1112223334445556668041 /* WatchScheduleReconciler.swift */,
 				FB1112223334445556668011 /* FitnessTestViews.swift */,
 				FB1112223334445556668001 /* FitnessTestModel.swift */,
 				FB2223334445556667778811 /* HomeDashboard.swift */,
@@ -351,6 +360,7 @@
 				9FFAD6DF6F9F069918ABB579 /* NormalizerTests.swift in Sources */,
 				FA1112223334445556668802 /* RunningFitnessLayoutTests.swift in Sources */,
 				FA1112223334445556668902 /* ProductRefreshTests.swift in Sources */,
+				FA1112223334445556669002 /* WatchScheduleTests.swift in Sources */,
 				B2C3D4E5F6071829304B5C6D /* SourcePolicyGateTests.swift in Sources */,
 				A1B2C3D4E5F6000000000031 /* RawStreamSyncEngineTests.swift in Sources */,
 				A1B2C3D4E5F60000000000A1 /* WorkoutUploadLiveTests.swift in Sources */,
@@ -384,6 +394,8 @@
 				FA1112223334445556667702 /* RunningFitnessComponents.swift in Sources */,
 				FB1112223334445556668032 /* WorkoutPlanMatcher.swift in Sources */,
 				FB1112223334445556668022 /* WatchWorkoutPublisher.swift in Sources */,
+				FB1112223334445556668052 /* WatchScheduleService.swift in Sources */,
+				FB1112223334445556668042 /* WatchScheduleReconciler.swift in Sources */,
 				FB1112223334445556668012 /* FitnessTestViews.swift in Sources */,
 				FB1112223334445556668002 /* FitnessTestModel.swift in Sources */,
 				FB2223334445556667778812 /* HomeDashboard.swift in Sources */,

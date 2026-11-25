@@ -230,12 +230,16 @@ extension ProductModel {
       let indoor: Bool? = if case .bool(let value) = w.raw["indoor"] { value } else { nil }
       return (w.id, Date(timeIntervalSince1970: s / 1e6), d, indoor)
     }
-    if let plan = intent.planID {
+    // The previewed field test has its own plan ID; a test scheduled in the
+    // training plan goes to the watch under the plan IDs in the watch ledger.
+    var plans = Set([intent.planID].compactMap { $0 })
+    if let session = intent.trainingSession { plans.formUnion(SyncModel.shared.watchSchedule.planIDs(session: session.sessionID)) }
+    if !plans.isEmpty {
       for run in runs where (intent.protocol == FieldTestProtocol.tt30 || run.seconds >= FieldTestProtocol.mainSeconds(intent.protocol))
         && FieldTestIntent.dayString(run.start, calendar: cal) >= intent.day && FieldTestIntent.dayString(run.start, calendar: cal) <= today
         && !intent.handledWorkoutIDs.contains(run.id.lowercased())
       {
-        let matched = await WorkoutPlanMatcher.planID(workoutID: run.id) == plan
+        let matched = await WorkoutPlanMatcher.planID(workoutID: run.id).map(plans.contains) == true
         guard !Task.isCancelled, fieldTestIntent == intent else { return }
         if matched {
           fieldTestCandidateID = run.id

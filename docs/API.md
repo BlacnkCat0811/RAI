@@ -280,6 +280,15 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   targetTimeS/predictedTimeS/gapRatio/assessment/racePaceSPerKM/completed/reasonCodes`）；课次新增 `focus`、`purpose`、
   `changedFrom`（`date/type/focus/durationS/reasonCode`）、`outcome`（用户添加或改期的强度课在有效版本上带当天的 `outcome`，其下的生成休息槽不再标 `extra`）。生成的跑步课 `durationS ≥ 1800`，`distanceM` 为按区间配速的估计；
   轻松跑与长距离也可带 `steps`。字段均为增量，v3 计划的响应不变
+- 手表结构（OpenAPI 1.30.0）：当前计划类响应（建计划、`plans/current`、`plans/{id}`、`changes`、`overrides`、`effective`）里，
+  `status=scheduled`、非休息、`outcome` 不是 `done`／`missed`、日期不早于 `asOf`（v3 计划无 `asOf`，全部可排课次）的课次带可选
+  `watchWorkout`（`planID/displayName/activity/location/warmup/blocks/cooldown/completion`）。分段按 `steps` 展开：首个 `warmup` 与末个
+  `cooldown` 为热身／放松，`work` 为单段，`repeat` 为 `重复 × [快段, 慢跑恢复]`；无步骤时为单段（比赛优先距离，其余优先时长）。
+  每步至多一个提醒，配速（`speedRange`，m/s，`average`）优先，缺失时回退 `heartRateRange`（bpm）：恢复跑只给心率；轻松／长距离
+  配速带 `[0.97, 1.08]×配速`；节奏 ±3%、间歇快段 ±2.5%、比赛 ±3%（不回退心率）；加速跑的快段、热身、恢复与放松不挂提醒（轻松段除外）；
+  专项长跑中段按 `goalStatus.racePaceSPerKM` ±3%；手动课按自填配速 ±3% 或心率，能力测试课不挂提醒。`completion.minRunS|minRunM`
+  为计划 `DoneRatio`（0.5）乘时长或距离，手动新增课省略。`planID` 为 `(计划, 课次, 日期, 结构)` 的确定性 UUID。该字段只在响应时派生，
+  不入库、不改变版本哈希；`/effective/{version}`、`/audit`、`/detail`、`/history` 不带。
 
 本机独立 Debug 验收的 `training` 入口调用上述相同训练接口，`daily` 调用既有 daily-facts/VO2 同步接口；
 不增加 API 路径。工具报告只导出状态和计数，日常同步轮次结束不构成所有流回溯完成的证明。

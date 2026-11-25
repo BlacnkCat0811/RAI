@@ -271,7 +271,8 @@ RAI VO2、外部 VO2、生理恢复 v4、训练准备度 v4、课次恢复 v1、
     测试中心可切换两种协议，也可“安排到训练计划”（既有 `add` 覆盖写入用户 TEMPO 课，意图关联计划和课次，取消测试提交 `delete` 覆盖）；确认页的主段由 `test-suggestion` 建议、步进时请服务端评估新起点，确认写既有
     `workout_effort` 标注。结果页每 15 秒重读测试历史，最多 4 分钟，也支持下拉刷新；只展示同一发布状态，心率未稳定时显示建议。
     训练生成器把手动强度课作为固定关键日，跨周避开相邻日的自动强度/长跑课，计入周预算；预算不足时减少未来自动课，保留用户课和历史。
-    手表预览后仍可切换手动后备路径。WorkoutKit 只出现在 `ios/RAI/App/Watch/`（产品边界门禁强制），不写手表日程、不写 HealthKit、不发通知。
+    手表预览后仍可切换手动后备路径。WorkoutKit 只出现在 `ios/RAI/App/Watch/`（产品边界门禁强制），不写 HealthKit、不发通知。
+    排进训练计划的测试课由训练课表手表同步下发（见训练一节），识别时同时比对手表台账里这节课下发过的计划 ID。
 - **乳酸阈值 v1（`internal/lactatethreshold`，`lactate_threshold` 产物，family `model_threshold_v1/lactate_threshold`）**：
   按《RAI-乳酸阈值自动更新模型设计与实施方案》v1.1 实现的纯 Go 模块，不 import 其他 RAI 包、不读时钟。日栈在跑力之后用
   同一批 Workout、同一来源与同一组成绩标注计算，与跑力同 generation 原子发布；产品读取要求两者 generation 相同且
@@ -587,7 +588,20 @@ RAI VO2、外部 VO2、生理恢复 v4、训练准备度 v4、课次恢复 v1、
 - **执行反馈**：使用 active 栈逐次结果。课表重新生成时，如距离、时长、负荷等反馈结果发生变化，追加一条修订。
   `source_evidence` 的写入键覆盖特征证据、反馈结果和上一条反馈的身份。同结果重试不生成重复项，恢复到早期结果时也能追加修订。
 - **旧计划心率**：`training_plan/v3` 在 schema4 适配器下读取 `hr_reference/v3`（complete／estimated）给心率目标，与 v4 一致。
-- **未做**：没有单独的 `training_feedback/v2`（v4 直接按跑步记录判断完成，执行反馈仍是 v1）；训练计划不排课到手表（WorkoutKit 目前只用于能力测试的手表预览）；参数未经真实数据标定。
+- **Apple Watch 课表同步**：
+  - 服务端（`training/watch.go`，纯函数）只在当前计划类响应里为可排课次派生 `watchWorkout`，不入库、不改版本哈希。分段按 `steps` 展开，
+    每步至多一个配速或心率提醒，`completion` 为计划 `DoneRatio` 乘时长或距离（手动新增课省略），`planID` 是 `(计划, 课次, 日期, 结构)` 的确定性 UUID。
+  - iOS：`ProductCore.WatchSchedulePlanner` 按计划时区选出今天唯一的主课（手动新增 > 手动修改 > 生成），已完成、App 内完成或跳过、
+    从手表课表开跑（本课次任一已下发计划 ID 被手表标记完成或出现在本机跑步记录上）、或当日跑量达到 `completion` 时为空。
+    `App/Watch/WatchScheduleReconciler` 是唯一调用 `WorkoutScheduler` 的地方：读手表日程 → 交给规划器 → 删掉非目标项 → 写入今日课 → 回读。
+    写接口不报错，状态只取回读结果，不一致时按 30 秒／2 分钟／10 分钟重试。
+  - `WatchScheduleService` 由 `SyncModel` 持有，在刷新与写操作后、手表跑步同步（HealthKit 观察者，上传之前）、晨间日常健康唤醒、
+    跨午夜、回到前台、会话切换时对账；后台唤醒自己读 `/v2/training/plans/current`，离线读 Application Support 里的手表窗口文件
+    （昨天到 8 天后的课次与当天已同步跑步）。开关、状态与课次台账（计划 ID 与日期，保留 3 天）按同步会话存在 `UserDefaults`。
+    关闭开关或离开会话时清空手表上的 RAI 课表。没有后台刷新任务：零点只在 App 前台时立即换日。
+  - 界面：训练页显示开关与回读状态（`training.watch.*`），课次详情显示已下发或将在当天下发（`session.watch.*`）。
+    「开始训练」按 `ProductSession.canStart`（已完成、已过期或达到完成门槛时隐藏），`runnable` 语义不变。
+- **未做**：没有单独的 `training_feedback/v2`（v4 直接按跑步记录判断完成，执行反馈仍是 v1）；手表课表同步尚未真机验收；参数未经真实数据标定。
 - **独立真机验收入口**（仅 Debug）：`device.py training` 复用 `TrainingView` 与生产训练 API，
   使用私有配置绑定本机数据集、独立 ProductJournal 与缓存；正常会话、Keychain 凭证和其缓存不作为回退。
   回前台刷新当前本机计划；报告仅含是否发布、代次状态及版本计数，并校验正常会话 manifest 未变。

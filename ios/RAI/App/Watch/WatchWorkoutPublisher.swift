@@ -4,33 +4,42 @@ import ProductCore
 import SwiftUI
 import WorkoutKit
 
-/// The Apple Watch hand-off layer, shared by field tests now and, later, by
-/// training-plan scheduling. This directory is the only place allowed to
+/// The Apple Watch hand-off layer. This directory is the only place allowed to
 /// import WorkoutKit (scripts/check-product-boundaries.py). It maps the
-/// server's neutral structure to WorkoutKit and shows the system workout
-/// preview, from which the user adds it to Apple Watch (on iPhone WorkoutKit
-/// hands workouts over through that sheet). It never schedules onto the watch calendar
-/// (that stays disallowed until the plan-scheduling design adds it with its own
-/// authorization) and never writes HealthKit.
+/// server's neutral structure to WorkoutKit. Field tests hand the workout over
+/// through the system preview sheet; training sessions go onto the watch's
+/// schedule through WatchScheduleReconciler. Neither path writes HealthKit.
 enum WatchWorkoutPublisher {
   enum Failure: Error, Equatable {
     case unsupportedActivity
     case emptyWorkout
+    case unsupportedGoal
   }
 
   static func plan(_ workout: ProductCore.WatchWorkout, id: UUID) throws -> WorkoutPlan {
     guard workout.activity == "running" else { throw Failure.unsupportedActivity }
     guard !workout.blocks.isEmpty, workout.blocks.allSatisfy({ !$0.steps.isEmpty }) else { throw Failure.emptyWorkout }
     let location: HKWorkoutSessionLocationType = workout.location == "indoor" ? .indoor : .outdoor
+    func step(_ s: ProductCore.WatchStep) -> WorkoutStep {
+      let g = goal(s.goal)
+      // An alert WorkoutKit does not support for this activity is dropped
+      // rather than failing the whole workout.
+      let a = alert(s).flatMap { CustomWorkout.supportsAlert($0, activity: .running, location: location) ? $0 : nil }
+      return WorkoutStep(goal: g, alert: a, displayName: s.displayName)
+    }
     let custom = CustomWorkout(
       activity: .running, location: location, displayName: workout.displayName,
-      warmup: workout.warmup.map { WorkoutStep(goal: goal($0.goal), alert: alert($0)) },
+      warmup: workout.warmup.map(step),
       blocks: workout.blocks.map { block in
         IntervalBlock(
-          steps: block.steps.map { IntervalStep($0.kind == "recovery" ? .recovery : .work, goal: goal($0.goal), alert: alert($0)) },
+          steps: block.steps.map { IntervalStep($0.kind == "recovery" ? .recovery : .work, step: step($0)) },
           iterations: max(1, block.iterations))
       },
-      cooldown: workout.cooldown.map { WorkoutStep(goal: goal($0.goal), alert: alert($0)) })
+      cooldown: workout.cooldown.map(step))
+    let goals = ([custom.warmup, custom.cooldown].compactMap { $0 } + custom.blocks.flatMap { $0.steps.map(\.step) }).map(\.goal)
+    guard goals.allSatisfy({ CustomWorkout.supportsGoal($0, activity: .running, location: location) }) else {
+      throw Failure.unsupportedGoal
+    }
     return WorkoutPlan(.custom(custom), id: id)
   }
 
@@ -43,6 +52,7 @@ enum WatchWorkoutPublisher {
     switch error as? Failure {
     case .unsupportedActivity: return "不支持的运动类型"
     case .emptyWorkout: return "训练结构为空"
+    case .unsupportedGoal: return "手表不支持这个训练目标"
     case nil: return "手表不可用或系统版本不支持"
     }
   }
@@ -56,12 +66,18 @@ enum WatchWorkoutPublisher {
     return .open
   }
 
-  private static func alert(_ step: ProductCore.WatchStep) -> (any WorkoutAlert)? {
-    guard let r = step.speedRange, r.low > 0, r.high >= r.low else { return nil }
-    let metric: WorkoutAlertMetric = step.speedMetric == "current" ? .current : .average
-    let low = Measurement(value: r.low, unit: UnitSpeed.metersPerSecond)
-    let high = Measurement(value: r.high, unit: UnitSpeed.metersPerSecond)
-    return SpeedRangeAlert(target: low...high, metric: metric)
+  /// One alert per step: the speed range, else the heart-rate range.
+  static func alert(_ step: ProductCore.WatchStep) -> (any WorkoutAlert)? {
+    if let r = step.speedRange, r.low > 0, r.high >= r.low {
+      let metric: WorkoutAlertMetric = step.speedMetric == "current" ? .current : .average
+      let low = Measurement(value: r.low, unit: UnitSpeed.metersPerSecond)
+      let high = Measurement(value: r.high, unit: UnitSpeed.metersPerSecond)
+      return SpeedRangeAlert(target: low...high, metric: metric)
+    }
+    if let r = step.heartRateRange, r.low > 0, r.high >= r.low {
+      return HeartRateRangeAlert.heartRate(r.low...r.high, unit: WorkoutAlertMetric.countPerMinute)
+    }
+    return nil
   }
 }
 

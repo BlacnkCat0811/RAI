@@ -132,6 +132,9 @@ type Session struct {
 	// partial, missed or extra (a run on a rest day). It is recomputed from
 	// facts each generation; the prescription itself stays frozen.
 	Outcome string `json:"outcome,omitempty"`
+	// WatchWorkout is a response-only projection (DecorateEffectiveWatchWorkouts)
+	// on current-plan routes; it is never generated, stored or hashed.
+	WatchWorkout *WatchWorkout `json:"watchWorkout,omitempty"`
 }
 
 // ChangedFrom records what a v4 adaptation replaced on this day.

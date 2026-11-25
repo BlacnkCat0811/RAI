@@ -57,6 +57,27 @@ public struct WatchStep: Codable, Equatable, Sendable {
   public var goal: WatchGoal
   public var speedRange: FitnessRange?
   public var speedMetric: String?
+  /// Step title (training sessions; iOS 18 WorkoutStep.displayName).
+  public var displayName: String?
+  /// bpm; only when the step has no speedRange (training sessions).
+  public var heartRateRange: FitnessRange?
+}
+
+/// Running on the session day that counts as done when the run was not
+/// started from the scheduled watch workout. The server derives it; the App
+/// only compares against it. Absent for user-added sessions.
+public struct WatchCompletion: Codable, Equatable, Sendable {
+  public var minRunS: Double?, minRunM: Double?
+  public init(minRunS: Double? = nil, minRunM: Double? = nil) {
+    self.minRunS = minRunS
+    self.minRunM = minRunM
+  }
+  /// True once the day's running reaches the threshold.
+  public func reached(seconds: Double, meters: Double) -> Bool {
+    if let s = minRunS, s > 0 { return seconds >= s }
+    if let m = minRunM, m > 0 { return meters >= m }
+    return false
+  }
 }
 
 public struct WatchBlock: Codable, Equatable, Sendable {
@@ -64,13 +85,16 @@ public struct WatchBlock: Codable, Equatable, Sendable {
   public var steps: [WatchStep]
 }
 
-/// Neutral guided-workout structure from the server. The App's Watch layer
-/// assigns the plan ID and maps it to WorkoutKit.
+/// Neutral guided-workout structure from the server. Training sessions carry
+/// their deterministic `planID` and `completion`; for a field-test guide both
+/// are absent and the App's Watch layer assigns the plan ID.
 public struct WatchWorkout: Codable, Equatable, Sendable {
+  public var planID: UUID?
   public var displayName: String, activity: String, location: String
   public var warmup: WatchStep?
   public var blocks: [WatchBlock]
   public var cooldown: WatchStep?
+  public var completion: WatchCompletion?
   public var totalSeconds: Double {
     let steps = [warmup, cooldown].compactMap { $0 } + blocks.flatMap { b in Array(repeating: b.steps, count: max(b.iterations, 0)).flatMap { $0 } }
     return steps.reduce(0) { $0 + ($1.goal.seconds ?? 0) }

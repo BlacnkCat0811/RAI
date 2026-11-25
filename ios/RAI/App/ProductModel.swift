@@ -484,6 +484,7 @@ final class ProductModel {
     }
     let stateStart = Date()
     data = loaded
+    pushWatchSchedule()
     statisticsRevision += 1
     log.info("state_publication_ms=\(Date().timeIntervalSince(stateStart)*1000,privacy:.public)")
     // Only real faults prompt a retry. "The product is not activated yet" is an
@@ -976,6 +977,7 @@ final class ProductModel {
       }
       log.info("command_ack_ms=\(Date().timeIntervalSince(start)*1000,privacy:.public)")
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      pushWatchSchedule()
       return true
     } catch let e as UploadError {
       conflict = e.status == 409
@@ -999,6 +1001,22 @@ final class ProductModel {
     return false
   }
   static let queuedWriteNotice = "网络不稳定，修改已保存在手机上，联网后会自动提交。"
+  /// Hands the plan to the watch schedule after every refresh and write, so an
+  /// edit, skip or move updates the watch at once. A plan that failed to load
+  /// is not passed on (it would read as "no plan" and empty the watch); a
+  /// confirmed missing plan is.
+  private func pushWatchSchedule() {
+    if previewOnly { return }
+    #if DEBUG
+    if localAcceptanceNamespace != nil { return }
+    #endif
+    if let failure = data.failures["plan"], failure != "training_not_found" { return }
+    var finished: Set<String> = []
+    if ["completed", "skipped"].contains(execution.string("status")), !execution.string("sessionID").isEmpty {
+      finished.insert(execution.string("sessionID"))
+    }
+    SyncModel.shared.watchSchedule.update(plan: data.plan, workouts: data.workouts, finishedSessionIDs: finished)
+  }
   private var writeResumeTask: Task<Void, Never>?
   /// Unacknowledged writes are resent by themselves: on every refresh (app
   /// launch and return to foreground) and after a short back-off following a

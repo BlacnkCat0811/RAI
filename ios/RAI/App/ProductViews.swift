@@ -61,7 +61,7 @@ struct HomeView: View {
             Button {
               selectedSession = session
             } label: {
-              TodayTrainingStrip(session: session)
+              TodayTrainingStrip(session: session, startable: model.data.canStart(session))
             }.buttonStyle(RAIPressStyle()).matchedTransitionSource(id: session.id, in: hero)
               .accessibilityIdentifier("home.hero")
           } else if model.data.plan == .null {
