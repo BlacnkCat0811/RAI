@@ -282,7 +282,7 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   `user_key_session_day`（强度课）或 `user_session_day`（其他课型，`training_plan/v4.6` 起）——不再标 `extra`）。生成的跑步课 `durationS ≥ 1800`，`distanceM` 为按区间配速的估计；
   轻松跑与长距离也可带 `steps`。字段均为增量，v3 计划的响应不变
 - 周摘要口径（`training_plan/v4.6`）：本周按计划执行时 `plannedS` 为本周课表（含手动课）时长之和；本周偏离计划进入重排后为
-  “已过去日子的计入量（实跑；与计划相差不超过 10 分钟且无漏跑时取计划量）+ 今天起的有效课时”，已被重排吸收的漏跑课不重复计入，
+  “已过去日子的计入量（按天：完成且与计划相差不超过 10 分钟的课按计划量、不足半节轻松跑的计划外短跑不计，其余按实跑；这些差额全周合计超过 10 分钟时全部按实跑）+ 今天起的有效课时”，已被重排吸收的漏跑课不重复计入，
   主动跳过／取消的课不计入。`targetS` 为本周至今计划量的最大值，仅在高于 `plannedS` 时出现；下周决策的完成率分母取
   `max(targetS, plannedS)`。新增原因码：`daily_schedule_rebalanced`（因漏跑、欠量、提前跑或用户改动重排剩余训练日，课次 `changedFrom` 与周 `reasonCodes`）、
   `user_session_day`、`user_session_budget`（为手动轻松／长距离／恢复课让出预算）、`user_session_exceeds_budget`（手动课超出周预算，计划级建议）。

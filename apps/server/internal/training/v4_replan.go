@@ -29,12 +29,15 @@ type weekFacts struct {
 	w, td, open int // open: the first day still to plan
 	// Closed days: the effective plan, what was run and what counts.
 	plannedClosed, actualClosed, credited float64
-	shortfall, extraDay, drift            bool
-	creditedRuns                          int
-	ranKey, newRun                        [7]bool
-	doneFocus                             []string
-	userQuality                           int
-	longDone, stridesDone                 bool
+	// band: the run minutes the dead band set aside (credited as planned or
+	// as nothing); beyond ExtraVolumeS in all the week counts what was run.
+	band                       float64
+	shortfall, extraDay, drift bool
+	creditedRuns               int
+	ranKey, newRun             [7]bool
+	doneFocus                  []string
+	userQuality                int
+	longDone, stridesDone      bool
 	// Sessions the user gave up (skipped, cancelled): not made up.
 	waivedS     float64
 	waivedRuns  int
@@ -244,17 +247,32 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 		pre := slices.Contains(week[d].Reasons, "plan_not_started")
 		f.plannedClosed += planned[d]
 		f.actualClosed += g.runS[i]
+		// What the day counts against the budget. A run within the dead
+		// band of its plan counts as planned and a short unplanned run as
+		// nothing, so that a few minutes more or less do not reshape the
+		// days ahead; missed, short and long-unplanned days count what was
+		// run.
 		switch {
 		case planned[d] > 0 && g.runS[i] < p.DoneRatio*planned[d]:
 			f.shortfall = true
+			f.credited += g.runS[i]
 		case planned[d] > 0:
 			f.creditedRuns++
+			if math.Abs(g.runS[i]-planned[d]) <= p.ExtraVolumeS {
+				f.credited += planned[d]
+				f.band += g.runS[i] - planned[d]
+			} else {
+				f.credited += g.runS[i]
+			}
 		case g.runN[i] > 0 && g.runS[i] >= p.DoneRatio*f.easyCap:
 			// An unplanned run of a meaningful length: it counts as one of
 			// the week's runs and is a new fatigue anchor.
 			f.creditedRuns++
 			f.extraDay = f.extraDay || !pre
 			f.newRun[d] = !isRun(tmpl[d].Type)
+			f.credited += g.runS[i]
+		default:
+			f.band += g.runS[i]
 		}
 		for _, x := range closed[d] {
 			ran := g.runN[i] > 0
@@ -282,10 +300,9 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 			f.drift = true
 		}
 	}
-	f.credited = f.actualClosed
-	if !f.shortfall && math.Abs(f.actualClosed-f.plannedClosed) <= p.ExtraVolumeS {
-		// Within the dead band the week keeps its own durations.
-		f.credited = f.plannedClosed
+	if math.Abs(f.band) > p.ExtraVolumeS {
+		// The small differences add up to more than the dead band.
+		f.credited = f.actualClosed
 	}
 	return f
 }

@@ -129,7 +129,8 @@ func TestV4DailyReplanLowWeek(t *testing.T) {
 	wantRuns(t, "missed twice", fri, lowFri, map[string]float64{lowFri: 43, lowSun: 43})
 
 	// Thursday run for 50 minutes: the evening generation keeps Thursday as
-	// it was planned (done, not extra); Sunday becomes 36 minutes.
+	// it was planned (done, not extra). Seven minutes over its plan lie in
+	// the dead band: Sunday stays 43 minutes (93 in all, within tolerance).
 	ran := in
 	ran.Workouts = append(append([]Workout(nil), in.Workouts...), run("thu", lowThu, 50))
 	ran = next(ran, thu, lowThu)
@@ -137,9 +138,9 @@ func TestV4DailyReplanLowWeek(t *testing.T) {
 	if s := byDate(evening, lowThu); s.Type != "EASY" || s.DurationS != 2580 || s.Outcome != "done" {
 		t.Fatalf("thursday after the run %+v", s)
 	}
-	wantRuns(t, "evening", evening, lowFri, map[string]float64{lowSun: 36})
+	wantRuns(t, "evening", evening, lowFri, map[string]float64{lowSun: 43})
 	friRan := mustGenerate(t, next(ran, evening, lowFri))
-	wantRuns(t, "after the run", friRan, lowFri, map[string]float64{lowSun: 36})
+	wantRuns(t, "after the run", friRan, lowFri, map[string]float64{lowSun: 43})
 	if w := week(friRan, "current"); w.PlannedS != 5160 {
 		t.Fatalf("planned %v", w.PlannedS)
 	}
@@ -621,5 +622,29 @@ func TestV4DeleteAndMoveKeepEffectiveClean(t *testing.T) {
 				t.Fatalf("week %+v", w)
 			}
 		}
+	}
+}
+
+// Once a week is replanned, a few minutes more or less on a planned run do
+// not reshape the days ahead; a difference beyond the dead band does.
+func TestV4ReplanDeadBandPerDay(t *testing.T) {
+	in := lowContext()
+	b := mustGenerate(t, in)
+	for _, d := range []string{lowTue, lowWed, lowThu} {
+		in = next(in, b, d)
+		b = mustGenerate(t, in)
+	}
+	wantRuns(t, "thursday", b, lowThu, map[string]float64{lowThu: 43, lowSun: 43})
+	for _, tc := range []struct {
+		minutes float64
+		sunday  float64
+	}{{38, 43}, {43, 43}, {48, 43}, {53, 43}, {55, 31}, {30, 43}} {
+		x := in
+		x.Workouts = append(append([]Workout(nil), in.Workouts...), run("thu", lowThu, tc.minutes))
+		x = next(x, b, lowFri)
+		got := mustGenerate(t, x)
+		// 30 minutes is 13 short: the run counts as run (56 left), and
+		// Sunday is held to the template's 43.
+		wantRuns(t, fmt.Sprintf("thursday %v min", tc.minutes), got, lowFri, map[string]float64{lowSun: tc.sunday})
 	}
 }
