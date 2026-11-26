@@ -28,7 +28,7 @@ enum UserFacingText {
   /// Two kinds of failure reach the user: the ones that fix themselves (try
   /// again later) and the ones that need an action. Everything else falls back
   /// to a generic line; the exact code stays in the diagnostics.
-  static func error(_ code: String) -> String {
+  static func error(_ code: String, fallback: String = "操作未完成，请稍后重试") -> String {
     if code.hasPrefix("keychain_") || code.hasPrefix("session_keychain_") { return "钥匙串读写失败" }
     if code.hasPrefix("network_") { return "网络不可用，稍后会自动重试" }
     if code.hasPrefix("unsupported_workout_metadata") || code.hasPrefix("nonfinite_workout_metadata")
@@ -91,7 +91,12 @@ enum UserFacingText {
       "training_quality_on_goal_day": "目标比赛当天不能安排手动强度课",
       "resolve_pending_command_first": "请先重新提交上一次修改",
       "training_not_found": "未找到训练计划",
-    ][base] ?? "操作未完成，请稍后重试"
+      "training_date_out_of_range": "所选日期不在当前计划的可调整范围内",
+      "invalid_training_config": "训练设置无效，请检查训练日和比赛日期（今天起两年内）",
+      "invalid_training_change": "训练设置修改无效",
+      "invalid_training_session": "课程内容无效，请检查时长、距离和强度",
+      "training_snapshot_limit": "计划内容已达容量上限，请删除部分备注或手动课后重试",
+    ][base] ?? fallback
     // A code can carry the values that failed (`unsupported_handshake:protocol=…`).
     // Keep the sentence short and put the detail in parentheses: it is what
     // tells an old server from a broken response.
@@ -998,7 +1003,7 @@ final class ProductModel {
           self.error = "修改未被接受，请重新打开 App 后再试。"
           return false
         }
-        error = "修改未被接受：\(UserFacingText.error(e.code))。请调整后重试。"
+        error = "修改未被接受：\(UserFacingText.error(e.code, fallback: "服务器未接受这次修改"))。请调整后重试。"
       } else {
         error = conflict ? "训练计划已更新。草稿已保留，请查看最新计划后再次确认。" : Self.queuedWriteNotice
         if !conflict { scheduleWriteResume() }

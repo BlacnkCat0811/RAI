@@ -62,6 +62,17 @@ import Testing
     #expect(AdaptivePlanConfig.problem(days: [2, 4], longDay: 7, goal: nil, today: "2026-11-16", baselineMinutes: nil) != nil)
     #expect(AdaptivePlanConfig.problem(days: [2, 7], longDay: 7, goal: .init(distanceM: 5000, date: "2026-11-01", targetTimeS: nil), today: "2026-11-16", baselineMinutes: nil) != nil)
     #expect(AdaptivePlanConfig.problem(days: [2, 7], longDay: 7, goal: .init(distanceM: 5000, date: "2026-12-01", targetTimeS: nil), today: "2026-11-16", baselineMinutes: 120) == nil)
+    // A past race date the plan already has does not block changing the days.
+    let past = AdaptivePlanConfig.Goal(distanceM: 5000, date: "2026-11-01", targetTimeS: nil)
+    #expect(AdaptivePlanConfig.problem(days: [2, 5, 7], longDay: 7, goal: past, today: "2026-11-16", baselineMinutes: nil, existingGoalDate: "2026-11-01") == nil)
+    #expect(AdaptivePlanConfig.problem(days: [2, 7], longDay: 7, goal: past, today: "2026-11-16", baselineMinutes: nil, existingGoalDate: "2026-10-25") == "比赛日期不能早于今天。")
+    // Two years ahead at most, for a new or changed date only.
+    #expect(AdaptivePlanConfig.horizon("2026-11-26") == "2028-11-26")
+    let edge = AdaptivePlanConfig.Goal(distanceM: 5000, date: "2028-11-26", targetTimeS: nil)
+    let beyond = AdaptivePlanConfig.Goal(distanceM: 5000, date: "2028-11-27", targetTimeS: nil)
+    #expect(AdaptivePlanConfig.problem(days: [2, 7], longDay: 7, goal: edge, today: "2026-11-26", baselineMinutes: nil) == nil)
+    #expect(AdaptivePlanConfig.problem(days: [2, 7], longDay: 7, goal: beyond, today: "2026-11-26", baselineMinutes: nil) == "比赛日期需在今天起两年内。")
+    #expect(AdaptivePlanConfig.problem(days: [2, 7], longDay: 7, goal: beyond, today: "2026-11-26", baselineMinutes: nil, existingGoalDate: "2028-11-27") == nil)
   }
 
   @Test func parsesRaceTimes() {

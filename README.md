@@ -140,7 +140,7 @@ cd apps/server && go run ./cmd/rai-backtest -in ../../.local/backtest/fit-export
 
 ## 部署
 
-发布模板在 `deploy/release/`（compose：postgres + api + worker + model-activate + admin），本机／NAS 自部署见
+发布模板在 `deploy/release/`（compose：postgres + api + worker + model-activate + admin；运维快照 `monitor` 需 `--profile tools`），本机／NAS 自部署见
 `deploy/local/README.md`。API 与 Worker 同一镜像；API 不自动迁移、不自动创建数据集。部署后在 CHANGELOG 加一行。
 
 模型在部署后自动激活：一次性服务 `model-activate`（owner 角色）在 Worker 健康后运行

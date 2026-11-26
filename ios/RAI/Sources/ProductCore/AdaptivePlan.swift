@@ -190,14 +190,35 @@ public enum AdaptivePlanConfig {
     return .object(c)
   }
   /// Problems the server would reject, in the user's words; nil when valid.
-  public static func problem(days: Set<Int>, longDay: Int, goal: Goal?, today: String, baselineMinutes: Double?) -> String? {
+  /// `existingGoalDate` is the goal date the plan already has: the server checks
+  /// "not before today" and the two-year horizon only for a new or changed date,
+  /// so a plan whose race is over can still change its training days.
+  public static func problem(
+    days: Set<Int>, longDay: Int, goal: Goal?, today: String, baselineMinutes: Double?, existingGoalDate: String? = nil
+  ) -> String? {
     if days.count < 2 { return "每周至少选择 2 个训练日。" }
     if !days.contains(longDay) { return "长距离日需要是训练日之一。" }
     if let goal {
-      if goal.date < today { return "比赛日期不能早于今天。" }
+      if goal.date != existingGoalDate {
+        if goal.date < today { return "比赛日期不能早于今天。" }
+        if let limit = horizon(today), goal.date > limit { return "比赛日期需在今天起两年内。" }
+      }
       if !(1000...42195).contains(goal.distanceM) { return "比赛距离需在 1–42.195 公里之间。" }
     }
     if let m = baselineMinutes, !(10...1200).contains(m) { return "每周跑步时长请填写 10–1200 分钟。" }
     return nil
+  }
+  /// The latest goal date the server accepts: today + 2 years (training.GoalHorizonYears).
+  public static func horizon(_ today: String) -> String? {
+    var cal = Calendar(identifier: .gregorian)
+    guard let utc = TimeZone(identifier: "UTC") else { return nil }
+    cal.timeZone = utc
+    let f = DateFormatter()
+    f.calendar = cal
+    f.timeZone = utc
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy-MM-dd"
+    guard let d = f.date(from: today), let limit = cal.date(byAdding: .year, value: 2, to: d) else { return nil }
+    return f.string(from: limit)
   }
 }

@@ -38,8 +38,9 @@ actor SyncCoordinator {
     private var supportsDailyHistory = false
     private var vo2Running = false
     private var vo2Capabilities: JSON = .null
-    /// Shared upload pacing for Workout ingests, Daily and VO2 (one server
-    /// upload lane per device), configured from each handshake.
+    /// Shared upload pacing for Daily and VO2 (the server's per-device upload
+    /// budget), configured from each handshake. Workout ingests skip that
+    /// budget on the server and are bounded by its per-device upload slots.
     private let pacer = UploadPacer()
 
     /// Observer work is local and bounded. Offline/pending pages keep their
@@ -423,9 +424,10 @@ actor SyncCoordinator {
             }
             built = prepared
             if let sessionStore, let sessionID { _ = try await sessionStore.requireActive(sessionID) }
-            // Workout ingests share the server's per-device upload lane with
-            // Daily and VO2, so they draw from the same pacer.
-            let receipt = try await WorkoutIngestDelivery(api: api).acceptWithRetry(prepared, directory: store.directory, pacer: pacer)
+            // Workout ingests do not spend the server's upload budget (they have
+            // their own per-device slots), so they do not draw from the Daily/VO2
+            // pacer; 429s and 5xx back off through acceptWithRetry.
+            let receipt = try await WorkoutIngestDelivery(api: api).acceptWithRetry(prepared, directory: store.directory)
             try await workoutUploads.complete(prepared, receipt: receipt.raw)
             transfers.discardCachedResult(prepared.identity)
             metrics.value("workout_sync_ms", Date().timeIntervalSince(started) * 1000)
@@ -435,6 +437,9 @@ actor SyncCoordinator {
             if Task.isCancelled { throw CancellationError() }
             if let built, let failure = error as? UploadError, WorkoutUploadJournal.refusesContent(failure) {
                 try? await workoutUploads.discard(built)
+                // The refused answer was stored under an identity that is now
+                // gone; the next build gets a new one.
+                transfers.discardCachedResult(built.identity)
             }
             return WorkoutUploadOutcome(workoutID: id, acceptedAt: nil, errorCode: Self.uploadCode(error))
         }

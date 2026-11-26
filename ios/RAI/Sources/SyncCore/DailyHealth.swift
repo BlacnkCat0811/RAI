@@ -44,6 +44,10 @@ public enum DailyHealth {
         return code.hasPrefix("network_") || [
             "device_rate_exceeded", "dataset_rate_exceeded", "device_upload_capacity_exceeded",
             "dataset_upload_capacity_exceeded", "upload_capacity_exceeded", "request_timeout", "request_cancelled",
+            // 503s from a busy database (a Workout import holding the dataset
+            // row, a slow statement): retried after Retry-After.
+            "temporarily_unavailable", "database_lock_timeout", "database_statement_timeout_or_cancel",
+            "database_transaction_timeout",
         ].contains(code)
     }
     /// Whether a delivery round has Daily work: a staged page, or a history

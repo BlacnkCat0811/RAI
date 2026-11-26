@@ -162,6 +162,10 @@ type executionRow struct {
 	Version     int64
 }
 
+// detailPrefetchSlots bounds the detail prefetches that outlive their request,
+// so quickly opening many Workouts does not hold pool connections for them.
+var detailPrefetchSlots = make(chan struct{}, 2)
+
 // withAnalysis adds the published model views only the detail page shows
 // (run fitness, feature artifact, qualification and HR references). The pace
 // review, which replays the 90-day running-fitness state, has its own read. Series and freshness reads skip
@@ -176,12 +180,19 @@ func (s *Store) loadWorkoutDetailData(ctx context.Context, p syncing.Principal, 
 		// The running-fitness step needs the raw snapshot after the facts:
 		// load both at once (see prefetchDetailRaw). The prefetch outlives the
 		// request (bounded) so a snapshot this request did not need still
-		// lands in the cache for the next opening.
-		go func() {
-			prefetch, cancel := context.WithTimeout(context.WithoutCancel(analysis.WithoutPhases(ctx)), 10*time.Second)
-			defer cancel()
-			s.prefetchDetailRaw(prefetch, p.DatasetID, id)
-		}()
+		// lands in the cache for the next opening. At most
+		// detailPrefetchSlots run at once; without a free slot the request
+		// loads the snapshot itself when it needs it.
+		select {
+		case detailPrefetchSlots <- struct{}{}:
+			go func() {
+				defer func() { <-detailPrefetchSlots }()
+				prefetch, cancel := context.WithTimeout(context.WithoutCancel(analysis.WithoutPhases(ctx)), 10*time.Second)
+				defer cancel()
+				s.prefetchDetailRaw(prefetch, p.DatasetID, id)
+			}()
+		default:
+		}
 	}
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {

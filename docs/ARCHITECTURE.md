@@ -6,7 +6,7 @@
 |---|---|
 | iOS | SwiftUI，iOS 18，5 个 Tab（首页 / 运动 / 训练 / 统计 / 我的）；运动模型分析由首页与统计进入。`ios/RAI/App` 界面与同步编排；`Sources/SyncCore` 同步协议与本地状态；`Sources/ProductCore` 产品读取与展示模型。只读 HealthKit。 |
 | 服务端 | Go 模块化单体（`apps/server`）。`api` 与 `worker` 同镜像。API 只做鉴权、原始字节入库和读取；Worker 解析原始载荷并运行分析任务。PostgreSQL 18，pgx/v5，sqlc。 |
-| 部署 | `deploy/release/compose.yaml`：postgres + api + worker + admin。 |
+| 部署 | `deploy/release/compose.yaml`：postgres + api + worker + model-activate（部署后一次性激活模型）+ admin；`monitor`（`profiles: [tools]`，按需运维快照）。 |
 
 ### 跑步分析结果与模型任务
 

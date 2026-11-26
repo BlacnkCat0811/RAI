@@ -790,6 +790,8 @@ enum SessionFieldFormat {
 struct SessionEditor: View {
   @Bindable var model: ProductModel
   let session: ProductSession?, operation: String, effective: JSON
+  /// The plan window a move or add must stay in (see `planWindow(_:)`).
+  private let window: ClosedRange<Date>?
   @Environment(\.dismiss) private var dismiss
   @State private var field = "distanceM"
   @State private var value = ""
@@ -813,8 +815,27 @@ struct SessionEditor: View {
     _field = State(initialValue: first)
     _value = State(initialValue: Self.displayValue(session, first))
     _type = State(initialValue: session?.type ?? "EASY")
-    _date = State(initialValue: session.flatMap { DateOnly.parse($0.date) } ?? Date())
+    let window = Self.planWindow(effective)
+    self.window = window
+    let initial = session.flatMap { DateOnly.parse($0.date) } ?? Date()
+    _date = State(initialValue: window.map { Self.clamp(initial, to: $0) } ?? initial)
     _observed = State(initialValue: effective.string("effectiveVersionID"))
+  }
+  /// Dates the server accepts for a move or an add: the rolling plan's window
+  /// (windowStart through the last session's day). nil for plans without one.
+  static func planWindow(_ effective: JSON) -> ClosedRange<Date>? {
+    guard let start = DateOnly.parse(effective.string("windowStart")),
+      let last = effective["sessions"].list.compactMap({ DateOnly.parse($0.string("date")) }).max(),
+      start <= last
+    else { return nil }
+    return start...last
+  }
+  static func clamp(_ date: Date, to range: ClosedRange<Date>) -> Date {
+    min(max(date, range.lowerBound), range.upperBound)
+  }
+  func shifted(by days: Int) -> Date {
+    let moved = Calendar.current.date(byAdding: .day, value: days, to: date) ?? date
+    return window.map { Self.clamp(moved, to: $0) } ?? moved
   }
   static func displayValue(_ session: ProductSession?, _ field: String) -> String {
     guard let session else { return "" }
@@ -862,17 +883,22 @@ struct SessionEditor: View {
           }
           if operation == "move" || operation == "add" {
             Section {
-              DatePicker("训练日期", selection: $date, displayedComponents: .date)
-                .accessibilityIdentifier("edit.date")
+              Group {
+                if let window {
+                  DatePicker("训练日期", selection: $date, in: window, displayedComponents: .date)
+                } else {
+                  DatePicker("训练日期", selection: $date, displayedComponents: .date)
+                }
+              }.accessibilityIdentifier("edit.date")
               if operation == "move" {
                 HStack {
-                  Button("前一天", systemImage: "chevron.left") {
-                    date = Calendar.current.date(byAdding: .day, value: -1, to: date) ?? date
-                  }.accessibilityIdentifier("edit.previousDay")
+                  Button("前一天", systemImage: "chevron.left") { date = shifted(by: -1) }
+                    .disabled(shifted(by: -1) == date)
+                    .accessibilityIdentifier("edit.previousDay")
                   Spacer()
-                  Button("后一天", systemImage: "chevron.right") {
-                    date = Calendar.current.date(byAdding: .day, value: 1, to: date) ?? date
-                  }.accessibilityIdentifier("edit.nextDay")
+                  Button("后一天", systemImage: "chevron.right") { date = shifted(by: 1) }
+                    .disabled(shifted(by: 1) == date)
+                    .accessibilityIdentifier("edit.nextDay")
                 }.buttonStyle(.borderless)
               }
             }.raiFormRow()
@@ -1111,6 +1137,9 @@ struct CreatePlanView: View {
   @State private var longDay = 7
   @State private var baseline = ""
   @State private var error: String?
+  /// The goal date the plan already has (editing): the server lets it stay
+  /// even after the race, so only a new or changed date is checked.
+  private var existingGoalDate: String?
   static let distances: [(String, Double)] = [("5 公里", 5000), ("10 公里", 10000), ("半马", 21097.5), ("全马", 42195), ("自定义", 0)]
   /// Seeds the form before the first frame: the current plan when editing.
   init(model: ProductModel, editing: Bool = false) {
@@ -1122,6 +1151,7 @@ struct CreatePlanView: View {
     _longDay = State(initialValue: Int(c.number("longRunDay") ?? 7))
     let g = c["goal"]
     if let d = DateOnly.parse(g.string("date")), let m = g.number("distanceM") {
+      existingGoalDate = g.string("date")
       _hasGoal = State(initialValue: true)
       _raceDate = State(initialValue: d)
       if Self.distances.contains(where: { $0.1 == m }) {
@@ -1141,6 +1171,24 @@ struct CreatePlanView: View {
     return cal.date(byAdding: .day, value: -((cal.component(.weekday, from: day) + 5) % 7), to: day) ?? day
   }
   var weekday: [String] { ["一", "二", "三", "四", "五", "六", "日"] }
+  /// The plan's today (server day, plan time zone), not the device clock;
+  /// the device day only before the overview has ever loaded (no plan yet).
+  var today: String {
+    let server = model.data.effectiveToday()
+    return server.isEmpty ? DateOnly.string(Date()) : server
+  }
+  /// Race dates the server accepts: today up to two years ahead; an unchanged
+  /// past goal date stays selectable so editing the days does not move it.
+  var raceRange: ClosedRange<Date> {
+    let now = DateOnly.parse(today) ?? Calendar.current.startOfDay(for: Date())
+    let lower = existingGoalDate.flatMap(DateOnly.parse).map { min($0, now) } ?? now
+    let upper = AdaptivePlanConfig.horizon(today).flatMap(DateOnly.parse) ?? now.addingTimeInterval(730 * 86400)
+    return lower...max(lower, upper)
+  }
+  var goalCompleted: Bool {
+    let plan = AdaptivePlan(plan: model.data.plan)
+    return editing && (plan.goal?.completed == true || plan.current?.phase == "post")
+  }
   var body: some View {
     NavigationStack {
       Form {
@@ -1158,7 +1206,7 @@ struct CreatePlanView: View {
                     .accessibilityIdentifier("create.target")
                 }
               }
-              DatePicker("比赛日期", selection: $raceDate, in: Date()..., displayedComponents: .date)
+              DatePicker("比赛日期", selection: $raceDate, in: raceRange, displayedComponents: .date)
                 .accessibilityIdentifier("create.raceDate")
               LabeledContent("目标成绩") {
                 TextField("可选，如 1:45:00", text: $target).multilineTextAlignment(.trailing)
@@ -1169,9 +1217,11 @@ struct CreatePlanView: View {
             Text("目标")
           } footer: {
             Text(
-              hasGoal
-                ? "按比赛日期倒排基础、提升、巅峰、减量各阶段；目标成绩会与跑力预测比较，配速课不会超出当前能力。"
-                : "没有比赛时，根据你最近的训练完成情况、负荷和恢复安排每周训练量，并按每天的完成情况调整本周剩余的训练。")
+              hasGoal && goalCompleted
+                ? "比赛已结束：保留目标会继续安排赛后恢复，关闭目标则回到日常训练。"
+                : hasGoal
+                  ? "按比赛日期倒排基础、提升、巅峰、减量各阶段；目标成绩会与跑力预测比较，配速课不会超出当前能力。"
+                  : "没有比赛时，根据你最近的训练完成情况、负荷和恢复安排每周训练量，并按每天的完成情况调整本周剩余的训练。")
           }.raiFormRow()
           Section {
             ForEach(1...7, id: \.self) { day in
@@ -1259,14 +1309,15 @@ struct CreatePlanView: View {
       return
     }
     if let problem = AdaptivePlanConfig.problem(
-      days: days, longDay: longDay, goal: goal, today: DateOnly.string(Date()), baselineMinutes: minutes)
+      days: days, longDay: longDay, goal: goal, today: today, baselineMinutes: minutes,
+      existingGoalDate: editing ? existingGoalDate : nil)
     {
       error = problem
       return
     }
     error = nil
     let p = model.data.plan
-    let monday = editing ? p["config"].string("startDate") : DateOnly.string(Self.monday(of: Date()))
+    let monday = editing ? p["config"].string("startDate") : DateOnly.string(Self.monday(of: DateOnly.parse(today) ?? Date()))
     let config = AdaptivePlanConfig.make(monday: monday, days: Array(days), longDay: longDay, goal: goal, baselineMinutes: minutes)
     let command =
       editing

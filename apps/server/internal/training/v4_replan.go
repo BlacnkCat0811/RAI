@@ -694,6 +694,15 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 		}
 		cands := []int{}
 		switch {
+		case g.longDay == td && (low || rest):
+			// Today's readiness takes the long run off its day: it moves to a
+			// later chosen day of this week now, as a quality session does, so
+			// tomorrow shows what today did.
+			for _, d := range chosen {
+				if d > td {
+					cands = append(cands, d)
+				}
+			}
 		case slices.Contains(chosen, g.longDay):
 			cands = []int{g.longDay}
 		case g.longDay < f.open:
@@ -740,11 +749,12 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 				break
 			}
 		}
+		hit := false
 		if o >= f.open && recovering && 7*w+o < ri {
-			recoveryHit = true
+			recoveryHit, hit = true, true
 		}
 		if o == td && today && (low || rest) {
-			todayHit = true
+			todayHit, hit = true, true
 		}
 		cands := []int{}
 		for _, d := range chosen {
@@ -769,7 +779,7 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 			switch {
 			case o >= 0 && o < f.open:
 				dropped = true
-			case o < 0 || (!recoveryHit && !todayHit):
+			case !hit:
 				g.recs = append(g.recs, "quality_session_not_placed")
 			}
 			continue

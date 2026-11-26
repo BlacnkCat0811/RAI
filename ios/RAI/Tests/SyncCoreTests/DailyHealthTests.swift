@@ -246,7 +246,7 @@ private func dailyFixture() async throws -> (OutboxStore, URL) {
         let limited = try await store.dailyFlow(type)
         let next = try #require(limited.nextOpportunity(now: before, wakeGeneration: 0))
         #expect(next.timeIntervalSince(before) >= 2 && next.timeIntervalSince(before) < 3)
-        for code in ["dataset_rate_exceeded", "network_-1009", "request_timeout"] { #expect(DailyHealth.isTransient(code)) }
+        for code in ["dataset_rate_exceeded", "network_-1009", "request_timeout", "database_lock_timeout", "temporarily_unavailable"] { #expect(DailyHealth.isTransient(code)) }
         // A permanent rejection is left to the regular 15-minute scan.
         try await store.dailyFailure(type, code: "invalid_payload")
         #expect(try await store.dailyFlow(type).nextOpportunity(now: Date(), wakeGeneration: 0) == nil)

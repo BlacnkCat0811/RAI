@@ -96,8 +96,9 @@ func New(store syncing.Store, log *slog.Logger) http.Handler {
 	m.Handle("GET /v2/sync/vo2max-facts/coverage", a.auth(syncing.ReadLane, a.vo2Coverage))
 	m.Handle("POST /v2/sync/daily-facts", a.auth(syncing.UploadLane, a.dailyUpload))
 	m.Handle("GET /v2/sync/daily-facts/coverage", a.auth(syncing.ReadLane, a.dailyCoverage))
-	// UUID ingest skips Admit: its request budget has a foreign key into
-	// datasets, and acceptance must proceed while a fact import holds that row.
+	// UUID ingest skips Admit: it is bounded by its own per-device upload slots
+	// and the ingest backlog quota, and must not compete with Daily/VO2 for the
+	// per-device request budget.
 	m.Handle("POST /v2/sync/workout-ingests/{workoutID}", a.ingestAuth(syncing.UploadLane, a.acceptWorkoutIngest))
 	m.Handle("GET /v2/sync/workout-ingests/{workoutID}", a.ingestAuth(syncing.ReadLane, a.workoutIngestStatus))
 	m.Handle("POST /v2/sync/workout-ingests/status", a.ingestAuth(syncing.ReadLane, a.workoutIngestStatuses))
@@ -291,6 +292,10 @@ func (a *API) fail(w http.ResponseWriter, err error) {
 			err = syncing.Fail(503, "database_statement_timeout_or_cancel")
 		case "25P04":
 			err = syncing.Fail(503, "database_transaction_timeout")
+		case "55P03":
+			// lock_timeout: another transaction (typically a Workout import)
+			// holds the dataset row; the client retries after Retry-After.
+			err = syncing.Fail(503, "database_lock_timeout")
 		}
 	}
 	var e *syncing.Error

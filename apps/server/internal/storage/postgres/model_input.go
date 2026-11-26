@@ -34,7 +34,7 @@ func (s *Store) CommitModelInput(ctx context.Context, p syncing.Principal, req m
 		if !syncing.ValidID(p.DatasetID) || !syncing.ValidID(p.DeviceID) {
 			return modelinput.Receipt{}, modelinput.ErrNotFound
 		}
-		tx, err := s.Pool.Begin(ctx)
+		tx, err := s.begin(ctx)
 		if err != nil {
 			return modelinput.Receipt{}, err
 		}

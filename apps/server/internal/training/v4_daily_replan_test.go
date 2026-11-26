@@ -1075,3 +1075,63 @@ func TestV4RaceWeekSkipAndFrozenToday(t *testing.T) {
 		t.Fatalf("today's frozen prescription changed\n%+v\n%+v", before, after)
 	}
 }
+
+// The long run that today's readiness takes off its day moves to a later day
+// of the week on that same day, and the next morning shows the same plan.
+func TestV4ReadinessMovesLongRunOnItsDay(t *testing.T) {
+	for _, score := range []float64{45, 35} { // low, rest
+		in := v4Context(lowMon)
+		in.Config.LongRunDay = 6 // Saturday; Sunday is also available
+		b := mustGenerate(t, in)
+		cur := in
+		for _, d := range []string{lowTue, lowWed, lowThu, lowFri, lowSat} {
+			prev := day(d, -1)
+			if s := byDate(b, prev); s.Type != "REST" && s.Type != "" {
+				cur.Workouts = append(cur.Workouts, run("r-"+prev, prev, s.DurationS/60))
+			}
+			cur = next(cur, b, d)
+			b = mustGenerate(t, cur)
+		}
+		if s := byDate(b, lowSat); s.Type != "LONG" {
+			t.Fatalf("saturday template %+v", s)
+		}
+		low := cur
+		low.ObservedModelBinding = &ModelBinding{Adapter: "schema4-v1"}
+		low.Signals = []Signal{{Name: "readiness", Algorithm: "rai.readiness.training", Version: "v4", Quality: "complete", Mode: "complete", Value: Ptr(score)}}
+		sat := mustGenerate(t, low)
+		sun := byDate(sat, lowSun)
+		if sun.Type != "LONG" || sun.ChangedFrom == nil || sun.ChangedFrom.Date != lowSat || sun.ChangedFrom.Reason != "daily_readiness_reschedule" {
+			t.Fatalf("readiness %v: sunday as seen on saturday %+v", score, sun)
+		}
+		nx := low
+		if x := byDate(sat, lowSat); x.Type != "REST" {
+			nx.Workouts = append(nx.Workouts, run("r-sat", lowSat, x.DurationS/60))
+		}
+		nx = next(nx, sat, lowSun)
+		nx.Signals = []Signal{}
+		after := mustGenerate(t, nx)
+		if got := byDate(after, lowSun); got.Type != sun.Type || got.DurationS != sun.DurationS {
+			t.Fatalf("readiness %v: sunday changed overnight %+v -> %+v", score, sun, got)
+		}
+		if a, b := week(sat, "current").PlannedS, week(after, "current").PlannedS; a != b {
+			t.Fatalf("readiness %v: planned %v -> %v", score, a, b)
+		}
+	}
+}
+
+// A second quality session that today's moved one crowds out is reported.
+func TestV4CrowdedOutQualityIsReported(t *testing.T) {
+	in := v4Context(lowMon)
+	in.Workouts = history(lowMon, 8, []int{2, 4, 6, 7}, 60) // tempo + threshold week
+	mon := mustGenerate(t, in)
+	if h := week(mon, "current").HardFocus; len(h) != 2 {
+		t.Fatalf("hard focus %v", h)
+	}
+	low := next(in, mon, lowTue)
+	low.ObservedModelBinding = &ModelBinding{Adapter: "schema4-v1"}
+	low.Signals = []Signal{{Name: "readiness", Algorithm: "rai.readiness.training", Version: "v4", Quality: "complete", Mode: "complete", Value: Ptr(45)}}
+	tue := mustGenerate(t, low)
+	if !slices.Contains(tue.Recommendations, "quality_session_not_placed") {
+		t.Fatalf("recommendations %v", tue.Recommendations)
+	}
+}

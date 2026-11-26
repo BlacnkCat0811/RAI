@@ -31,7 +31,7 @@ func (s *Store) commitWorkoutEffort(ctx context.Context, p syncing.Principal, c 
 	if err := json.Unmarshal(c.Payload, &payload); err != nil {
 		return out, modelinput.ErrInvalid
 	}
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return out, err
 	}

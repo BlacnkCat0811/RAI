@@ -184,7 +184,7 @@ func (e timeoutSQLState) Error() string    { return "redacted synthetic database
 func (e timeoutSQLState) SQLState() string { return string(e) }
 func TestDatabaseTimeoutClassificationIsRetryable(t *testing.T) {
 	api := &API{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	for state, code := range map[string]string{"57014": "database_statement_timeout_or_cancel", "25P04": "database_transaction_timeout"} {
+	for state, code := range map[string]string{"57014": "database_statement_timeout_or_cancel", "25P04": "database_transaction_timeout", "55P03": "database_lock_timeout"} {
 		r := httptest.NewRecorder()
 		api.fail(r, timeoutSQLState(state))
 		if r.Code != 503 || !strings.Contains(r.Body.String(), code) || r.Header().Get("Retry-After") == "" {

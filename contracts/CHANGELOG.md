@@ -1,3 +1,9 @@
+## 2026-11-26 — 训练 v4 字段补入契约、锁超时错误码 / OpenAPI 1.32.0
+
+- 训练 Schema 补齐服务端已返回的 v4 字段，响应行为不变：`TrainingConfig` 改为 `oneOf`（`TrainingConfigV1` 固定周期计划 2–6 天；`TrainingConfigV2` 为 `training_config/v2`，目标可选、2–7 天、`baselineWeeklyS`），两者都可带服务端写入的 `modelBinding`；课次新增 `focus`、`purpose`、`changedFrom`（`TrainingChangedFrom`）、`outcome`；基础／有效版本及其明细页元数据新增 `asOf`、`windowStart`、`mode`、`weeks[]`（`TrainingWeekSummary`，含 `targetS`）、`goalStatus`（`TrainingGoalStatus`）；生成上下文及其元数据新增 `coach`、`previousSessions`、`previousWeeks`、`overrides`、`observedModelBinding`、`paceTargetPolicy`、`paceTargetPolicyHash`、`paceTargetSource`，v4 上下文的 `parameters` 为零值对象（`version` 为空）；`TrainingWorkout` 新增负荷侧重 `focus*AU`，`TrainingSignal` 新增 `recoveryWindow`、`mode`、`evidenceAt`、`validBefore`、`confidence`、`sensitivityLow|High`，`quality` 放宽为字符串（准备度与心率参考为 `complete`／`estimated`）。服务端单测 `TestOpenAPITrainingSchemasCoverGoFields` 校验 Go 输出字段都已声明。
+- 数据库锁等待超时（SQLSTATE `55P03`）返回 `503 database_lock_timeout`（带 `Retry-After`），原为 `503 temporarily_unavailable`。
+- `info.description` 更正：Workout 摄取不计入每设备上传请求预算（由每设备上传槽与积压配额约束），日常健康与 VO₂ 共用该预算；客户端 Workout 上传不再经过共用节流器。
+
 ## 2026-11-25 — 最大心率建议结构化与参考状态分级 / OpenAPI 1.31.0
 
 - `GET /v2/analysis/parameters` 的 `observedMaxHR` 由宽松对象改为 `MaxHRSuggestion`：`value`、`date`（数据集本地日，原为 UTC 日）、`observedAt`（运动开始时间）、`workoutID`、`policyVersion=rai.hr_suggestions/1`，或为 `null`。口径改为持续 15 秒以上的最高心率（`peakHR15`，缺失时退回连续 30 秒中位数），与详情页 `hrMaxSuggestion` 一致；只读当前特征缓存与 active 栈同代数结果，并与设置读取同一只读快照。
