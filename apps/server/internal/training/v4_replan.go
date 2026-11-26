@@ -43,6 +43,14 @@ type weekFacts struct {
 	waivedRuns  int
 	waivedFocus []string
 	waivedLong  bool
+	// waivedDay: what was given up on each day of the week, so that a run
+	// on that day is not counted on top of it.
+	waivedDay     [7]float64
+	waivedDayRuns [7]int
+	// userClosed: user sessions (added or moved) on closed days;
+	// userOther: one of the user's sessions is not a quality session.
+	userClosed int
+	userOther  bool
 	// Open days fixed by the user, and generated slots that must keep their
 	// content because an override applies to them.
 	fixedS                  float64
@@ -89,20 +97,51 @@ func (g *v4) pureTemplate(w int, s WeekSummary) []Session {
 	return out
 }
 
-// mergedWeek is week w as the user sees it: the sessions merged with the
-// overrides (user-added and moved sessions included), sorted.
-func (g *v4) mergedWeek(w int, week []Session) []Session {
-	src := week
+// resolved is a week's sessions merged with the overrides (user-added and
+// moved sessions included, wherever they now lie), sorted.
+func (g *v4) resolved(week []Session) []Session {
 	if m, e := ResolveEffectiveVersion(Base{Sessions: append([]Session(nil), week...), Recommendations: []string{}}, g.in.Overrides, MergeVersion); e == nil {
-		src = m.Sessions
+		return m.Sessions
 	}
+	return week
+}
+
+// displacedBy is the day layer that took the key session off day i, as day
+// i published it: daily readiness or session recovery replaced that day's own
+// key session. Empty when the day kept it (a missed session).
+func (g *v4) displacedBy(i int) string {
+	x, ok := g.prevSessions[i]
+	if !ok || x.ChangedFrom == nil || x.ChangedFrom.Date != x.Date || !isKey(x.ChangedFrom.Type) || x.ChangedFrom.Type == "RACE" {
+		return ""
+	}
+	switch x.ChangedFrom.Reason {
+	case "daily_readiness_reschedule", "session_recovery_reschedule":
+		return x.ChangedFrom.Reason
+	}
+	return ""
+}
+
+// mergedWeek is week w as the user sees it: the resolved sessions dated in w.
+func (g *v4) mergedWeek(w int, week []Session) []Session {
 	out := []Session{}
-	for _, s := range src {
+	for _, s := range g.resolved(week) {
 		if i, e := g.idx(s.Date); e == nil && floorDiv(i, 7) == w {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// mergedPlannedS is the running time week w schedules as the user sees it:
+// sessions moved in or out, edited, skipped or cancelled included.
+func (g *v4) mergedPlannedS(w int, week []Session) float64 {
+	sum := 0.0
+	for _, s := range g.mergedWeek(w, week) {
+		if s.Status == "scheduled" && isRun(s.Type) {
+			sum += s.DurationS
+		}
+	}
+	return sum
 }
 
 // filler is the template's non-key run of week w on day d: an easy run (with
@@ -184,35 +223,62 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 	}
 	planned := [7]float64{}
 	closed := [7][]Session{}
-	for _, x := range g.mergedWeek(w, week) {
-		i, _ := g.idx(x.Date)
-		d := i - 7*w
-		if !isRun(x.Type) {
+	// hasPlan: a closed day with a scheduled run, also one without a
+	// duration (a user session given by its distance only).
+	hasPlan := [7]bool{}
+	waive := func(x Session, d int) {
+		f.waivedS += x.DurationS
+		f.waivedRuns++
+		if d >= 0 && d < 7 {
+			f.waivedDay[d] += x.DurationS
+			f.waivedDayRuns[d]++
+		}
+		switch x.Type {
+		case "LONG":
+			f.waivedLong = true
+		case "TEMPO", "INTERVAL":
+			f.waivedFocus = append(f.waivedFocus, x.Focus)
+		}
+	}
+	for _, x := range g.resolved(week) {
+		i, e := g.idx(x.Date)
+		if e != nil || !isRun(x.Type) {
 			continue
 		}
+		d := i - 7*w
 		generated := x.Origin == "generated"
-		moved := generated && x.Date != g.date(x.Slot)
-		if x.Status != "scheduled" || (g.skipped[i] && !moved) {
-			// Given up: generated work is waived, a user session simply
-			// leaves the plan.
-			if generated {
-				f.waivedS += x.DurationS
-				f.waivedRuns++
-				switch x.Type {
-				case "LONG":
-					f.waivedLong = true
-				case "TEMPO", "INTERVAL":
-					f.waivedFocus = append(f.waivedFocus, x.Focus)
-				}
+		if floorDiv(i, 7) != w {
+			// A generated session of this week the user moved to another
+			// week is given up here; it counts in the week it went to.
+			if generated && x.Slot >= 7*w && x.Slot < 7*w+7 {
+				waive(x, x.Slot-7*w)
 			}
 			continue
 		}
-		if d < f.open {
-			planned[d] += x.DurationS
-			closed[d] = append(closed[d], x)
+		moved := generated && x.Date != g.date(x.Slot)
+		if x.Status != "scheduled" || g.skipped[i] {
+			// Given up (cancelled, skipped, or its day's execution marked
+			// skipped; a session moved onto a day is the one executed
+			// there): generated work is waived, a user session simply
+			// leaves the plan.
+			if generated {
+				waive(x, d)
+			}
 			continue
 		}
 		user := x.Origin == "user_added"
+		if (user || moved) && x.Type != "TEMPO" && x.Type != "INTERVAL" {
+			f.userOther = true
+		}
+		if d < f.open {
+			planned[d] += x.DurationS
+			hasPlan[d] = true
+			closed[d] = append(closed[d], x)
+			if user || moved {
+				f.userClosed++
+			}
+			continue
+		}
 		edited := generated && !moved && g.locked[x.ID]
 		if !user && !moved && !edited {
 			continue
@@ -246,7 +312,12 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 		i := 7*w + d
 		pre := slices.Contains(week[d].Reasons, "plan_not_started")
 		f.plannedClosed += planned[d]
+		if hasPlan[d] && planned[d] == 0 {
+			// Without a duration, the session planned what was run.
+			f.plannedClosed += g.runS[i]
+		}
 		f.actualClosed += g.runS[i]
+		credited := f.credited
 		// What the day counts against the budget. A run within the dead
 		// band of its plan counts as planned and a short unplanned run as
 		// nothing, so that a few minutes more or less do not reshape the
@@ -264,6 +335,13 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 			} else {
 				f.credited += g.runS[i]
 			}
+		case hasPlan[d] && g.runN[i] > 0:
+			// A planned session without a duration: the run is that session
+			// and counts what was run.
+			f.creditedRuns++
+			f.credited += g.runS[i]
+		case hasPlan[d]:
+			f.shortfall = true
 		case g.runN[i] > 0 && g.runS[i] >= p.DoneRatio*f.easyCap:
 			// An unplanned run of a meaningful length: it counts as one of
 			// the week's runs and is a new fatigue anchor.
@@ -273,6 +351,12 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 			f.credited += g.runS[i]
 		default:
 			f.band += g.runS[i]
+		}
+		if c := f.credited - credited; c > 0 && f.waivedDayRuns[d] > 0 {
+			// A run on a day whose session was given up stands for that
+			// session; the day is not counted twice.
+			f.waivedS -= min(c, f.waivedDay[d])
+			f.waivedRuns--
 		}
 		for _, x := range closed[d] {
 			ran := g.runN[i] > 0
@@ -296,7 +380,7 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 				f.stridesDone = true
 			}
 		}
-		if !pre && (week[d].Type != tmpl[d].Type || math.Abs(week[d].DurationS-tmpl[d].DurationS) >= 60) {
+		if !pre && !userDay(week[d]) && (week[d].Type != tmpl[d].Type || math.Abs(week[d].DurationS-tmpl[d].DurationS) >= 60) {
 			f.drift = true
 		}
 	}
@@ -305,6 +389,33 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 		f.credited = f.actualClosed
 	}
 	return f
+}
+
+// userDay reports a slot that gave way to a user session: the session's own
+// day or a run shortened or rested for its budget. Such a day differs from
+// the template because of the user's session, which keeps its own causes.
+func userDay(x Session) bool {
+	if slices.Contains(x.Reasons, "user_session_day") || slices.Contains(x.Reasons, "user_key_session_day") {
+		return true
+	}
+	return x.ChangedFrom != nil && (x.ChangedFrom.Reason == "user_session_budget" || x.ChangedFrom.Reason == "user_key_session_budget")
+}
+
+// replannedBefore: the previous version already laid out this week's
+// remaining days again (an open day carries an in-week change). The week
+// stays replanned to its end, also when the cause is gone: a replanning
+// without deviation reproduces the template anyway.
+func (g *v4) replannedBefore(w int) bool {
+	x, ok := g.prevWeeks[w]
+	if !ok || x.Detail != "current" || x.ConfigRevision != g.in.ConfigRevision || x.DecidedOn < g.date(7*w) {
+		return false
+	}
+	for i := max(g.today, 7*w); i < 7*w+7; i++ {
+		if s, ok := g.prevSessions[i]; ok && (s.ChangedFrom != nil || userDay(s)) {
+			return true
+		}
+	}
+	return false
 }
 
 // scheduleOverride reports a user change that bears on week w's schedule: an
@@ -346,7 +457,7 @@ func (g *v4) scheduleOverride(w int) bool {
 
 // needsReplan is the trigger gate: false while the week follows its template.
 func (g *v4) needsReplan(f *weekFacts, tmpl []Session) bool {
-	if f.shortfall || f.extraDay || f.drift || math.Abs(f.actualClosed-f.plannedClosed) > g.p.ExtraVolumeS || g.scheduleOverride(f.w) {
+	if f.shortfall || f.extraDay || f.drift || math.Abs(f.actualClosed-f.plannedClosed) > g.p.ExtraVolumeS || g.scheduleOverride(f.w) || g.replannedBefore(f.w) {
 		return true
 	}
 	if f.open == f.td {
@@ -501,12 +612,10 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 
 	// 4. Key sessions: the long run, then the quality sessions still owed.
 	keyAt := map[int]bool{}
-	for _, d := range []int{-2, -1} {
-		i := 7*w + d
-		if x, ok := g.prevSessions[i]; ok && isKey(x.Type) && g.runN[i] > 0 {
-			keyAt[d] = true
-		}
-		if _, ok := g.userKey[i]; ok && g.runN[i] > 0 {
+	// Last weekend's key days as they were done: moved, user-added and
+	// generated key sessions with a run that completed them.
+	for _, d := range g.keyDays(w, week, 7) {
+		if d < 0 {
 			keyAt[d] = true
 		}
 	}
@@ -712,9 +821,9 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 	// 6. The days, with what each change replaced and why.
 	cause := "daily_schedule_rebalanced"
 	switch {
-	case f.fixedS > 0 && !f.shortfall && !f.extraDay && !f.drift && f.waivedS == 0 && math.Abs(f.actualClosed-f.plannedClosed) <= p.ExtraVolumeS:
+	case (f.fixedRuns > 0 || f.userClosed > 0) && !f.shortfall && !f.extraDay && !f.drift && f.waivedS == 0 && math.Abs(f.actualClosed-f.plannedClosed) <= p.ExtraVolumeS:
 		cause = "user_key_session_budget"
-		if f.fixedOther {
+		if f.fixedOther || f.userOther {
 			cause = "user_session_budget"
 		}
 	case f.actualClosed-f.plannedClosed > p.ExtraVolumeS && !f.shortfall && f.waivedS == 0:
@@ -756,7 +865,12 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 			x = key
 			if o := origin[d]; o >= 0 && o != d {
 				from = o
-				switch {
+				switch by := g.displacedBy(7*w + o); {
+				case o < f.open && by == "daily_readiness_reschedule":
+					// Moved off its day by that day's readiness: still why.
+					reason = by
+				case o < f.open && by == "session_recovery_reschedule":
+					reason = by
 				case o < f.open:
 					reason = "missed_key_session_moved"
 				case o == td && today && (low || rest):
@@ -808,7 +922,12 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 			x.ChangedFrom = &ChangedFrom{Date: g.date(7*w + from), Type: old.Type, Focus: old.Focus, DurationS: old.DurationS, Reason: reason}
 			switch reason {
 			case "session_recovery_reschedule":
-				reasons = append(reasons, riReason)
+				if riReason != "" {
+					reasons = append(reasons, riReason)
+				} else {
+					// Recovered since: the move itself is the reason.
+					reasons = append(reasons, reason)
+				}
 			case "user_session_budget", "user_key_session_budget":
 			default:
 				reasons = append(reasons, reason)

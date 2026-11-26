@@ -979,6 +979,14 @@ final class ProductModel {
       log.info("command_ack_ms=\(Date().timeIntervalSince(start)*1000,privacy:.public)")
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       pushWatchSchedule()
+      // Also for a write resent later (offline, then back): the plan is
+      // generated again after it either way.
+      if command.path.hasSuffix("/overrides")
+        || (command.path.contains("/executions/") && command.path.hasSuffix("/changes")
+          && ["completed", "skipped"].contains(execution.string("status")))
+      {
+        expectRegeneration()
+      }
       return true
     } catch let e as UploadError {
       conflict = e.status == 409
@@ -1030,6 +1038,7 @@ final class ProductModel {
     return data.canStart(session)
   }
   private var writeResumeTask: Task<Void, Never>?
+  private var regenerationTask: Task<Void, Never>?
   /// Unacknowledged writes are resent by themselves: on every refresh (app
   /// launch and return to foreground) and after a short back-off following a
   /// transient failure. Each command keeps its idempotency key, so a resend
@@ -1093,6 +1102,31 @@ final class ProductModel {
       command(
         path: "/v2/training/plans/" + plan + "/overrides", fields: fields, observed: observed)
     return await submit(cmd, checkEffective: true)
+  }
+  /// An adaptive plan lays the rest of the week out again after a user change
+  /// or a finished execution. The server queued that generation in the same
+  /// transaction as the write, so the plan is "queued" now; the reply only
+  /// carries the change merged into the previous version. The state is
+  /// recorded and followed here, not by the training list (an edit is usually
+  /// made from a session's detail): each refresh repaints the plan and hands
+  /// it to the watch schedule, until the new version is published.
+  private func expectRegeneration() {
+    guard AdaptivePlan(plan: data.plan).isAdaptive else { return }
+    let generating = ["pending", "queued", "running"]
+    if !generating.contains(data.plan.string("generationState")) {
+      var plan = data.plan.fields
+      plan["generationState"] = .string("queued")
+      data.plan = .object(plan)
+    }
+    regenerationTask?.cancel()
+    regenerationTask = Task { [weak self] in
+      for _ in 0..<20 {
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled, let self else { return }
+        await self.refresh()
+        if !generating.contains(self.data.plan.string("generationState")) { return }
+      }
+    }
   }
   func start(_ session: ProductSession, effective: JSON) async -> Bool {
     await submit(

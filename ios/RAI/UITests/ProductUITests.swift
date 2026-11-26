@@ -151,6 +151,9 @@ final class ProductUITests: XCTestCase {
     XCTAssertTrue(distance.waitForExistence(timeout: 10))
     distance.tap()
     distance.typeText("3200")
+    let duration = app.textFields["add.duration"]
+    duration.tap()
+    duration.typeText("20")
     try tap("edit.save")
     XCTAssertTrue(element("screen.training").waitForExistence(timeout: 15))
     tab("首页")

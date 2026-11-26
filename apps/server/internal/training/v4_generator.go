@@ -87,6 +87,16 @@ type v4 struct {
 	// of quality days.
 	userRun  map[int]float64
 	movedRun map[int]float64
+	// movedRunIn: the part of movedRun that came from another week. The
+	// template of the target week does not hold it (its slot lies in the
+	// other week), so it counts against that week like a user session.
+	movedRunIn map[int]float64
+	// movedAway: generated sessions (by ID) the user moved off their own day.
+	// Their slot carries no outcome: the effective plan shows the session on
+	// the day it was moved to, where the REST slot hands it its outcome.
+	movedAway map[string]bool
+	// pinnedTo: pinned slot -> the day its session was moved to.
+	pinnedTo map[int]int
 	// skipped: days with a training execution the user marked skipped.
 	skipped map[int]bool
 	// weekPlanned is the current week's PlannedS when the in-week replanning
@@ -129,7 +139,7 @@ func (g *v4) date(i int) string { return g.anchor.AddDate(0, 0, i).Format(layout
 
 func newV4(in Context) (*v4, error) {
 	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, userKey: map[int]float64{}, movedKey: map[int]float64{}, pinned: map[int]Session{}, movedDone: map[int]float64{},
-		userRun: map[int]float64{}, movedRun: map[int]float64{}, skipped: map[int]bool{}}
+		userRun: map[int]float64{}, movedRun: map[int]float64{}, movedRunIn: map[int]float64{}, movedAway: map[string]bool{}, pinnedTo: map[int]int{}, skipped: map[int]bool{}}
 	g.loc, _ = time.LoadLocation(in.Timezone)
 	g.anchor, _ = time.ParseInLocation(layout, in.Config.StartDate, g.loc)
 	t, e := g.idx(in.AsOf)
@@ -193,7 +203,9 @@ func newV4(in Context) (*v4, error) {
 		if f.Status != "skipped" {
 			continue
 		}
-		if i, e := g.idx(f.Date); e == nil {
+		// A day still ahead is not given up by an execution skipped early;
+		// it is planned like any other until it comes.
+		if i, e := g.idx(f.Date); e == nil && i <= g.today {
 			g.skipped[i] = true
 		}
 	}
@@ -1105,6 +1117,9 @@ func (g *v4) collectUserSessions() {
 		return
 	}
 	for _, s := range moved.Sessions {
+		if s.Origin == "generated" && s.Slot >= 0 && s.Date != g.date(s.Slot) {
+			g.movedAway[s.ID] = true
+		}
 		if s.Origin != "generated" || s.Status != "scheduled" || !isRun(s.Type) || s.Date == g.date(s.Slot) {
 			continue
 		}
@@ -1114,10 +1129,13 @@ func (g *v4) collectUserSessions() {
 		case e != nil || !ok || orig.ID != s.ID:
 		case i >= g.today && (s.Type == "TEMPO" || s.Type == "INTERVAL"):
 			g.movedKey[i] += s.DurationS
-			g.pinned[s.Slot] = orig
+			g.pinned[s.Slot], g.pinnedTo[s.Slot] = orig, i
 		case i >= g.today:
 			g.movedRun[i] += s.DurationS
-			g.pinned[s.Slot] = orig
+			g.pinned[s.Slot], g.pinnedTo[s.Slot] = orig, i
+			if floorDiv(s.Slot, 7) != floorDiv(i, 7) {
+				g.movedRunIn[i] += s.DurationS
+			}
 		default:
 			g.movedDone[i] += s.DurationS
 		}
@@ -1157,17 +1175,6 @@ func (g *v4) outcomeKey(i int) (float64, bool) {
 	return sum, any
 }
 
-// userS sums the scheduled user-added running sessions of week w.
-func (g *v4) userS(w int) float64 {
-	sum := 0.0
-	for _, m := range []map[int]float64{g.userKey, g.userRun} {
-		for i := 7 * w; i < 7*w+7; i++ {
-			sum += m[i]
-		}
-	}
-	return sum
-}
-
 func (g *v4) nearUserKey(i int) bool {
 	for k := range g.movedKey {
 		if int(math.Abs(float64(i-k))) < g.p.HardSpacingDays {
@@ -1189,13 +1196,20 @@ func (g *v4) nearUserKey(i int) bool {
 // minimum duration of a generated run.
 func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 	manualKey, manualRun := 0.0, 0.0
+	// movedRuns: a generated run moved to another day of this week. The
+	// template spread the whole budget over the other days while the moved
+	// session keeps its own time, so the week needs room for it too.
+	movedRuns := false
 	for i := 7 * w; i < 7*w+7; i++ {
 		manualKey += g.userKey[i]
-		manualRun += g.userRun[i]
+		manualRun += g.userRun[i] + g.movedRunIn[i]
+		if to, ok := g.pinnedTo[i]; ok && i >= g.today && floorDiv(to, 7) == w && g.pinned[i].Type != "TEMPO" && g.pinned[i].Type != "INTERVAL" {
+			movedRuns = true
+		}
 	}
 	for d, x := range week {
 		i := 7*w + d
-		if i < g.today {
+		if g.frozen(i) {
 			continue
 		}
 		if _, ok := g.pinned[i]; ok || x.Type == "RACE" {
@@ -1209,19 +1223,20 @@ func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 			week[d] = g.easy(i, max(g.p.MinSessionS, min(x.DurationS, g.p.RecoverySessionS)), "recovery", "user_key_session_spacing")
 		}
 	}
-	manual := manualKey + manualRun
-	if manual == 0 {
+	if manualKey+manualRun == 0 && !movedRuns {
 		return
 	}
 	budget, exceeds := "user_key_session_budget", "user_key_session_exceeds_budget"
-	if manualRun > 0 {
+	if manualRun > 0 || movedRuns {
 		budget, exceeds = "user_session_budget", "user_session_exceeds_budget"
 	}
-	excess := g.plannedS(week) + manual - s.BudgetS
+	// The week as the user sees it: generated work, user sessions and moved
+	// sessions where they now lie.
+	excess := g.mergedPlannedS(w, week) - s.BudgetS
 	for _, quality := range []bool{false, true} {
 		for d := len(week) - 1; d >= 0 && excess > 0; d-- {
 			x := week[d]
-			if 7*w+d < g.today || x.Type == "REST" || x.Type == "RACE" || isKey(x.Type) != quality || g.locked[x.ID] {
+			if g.frozen(7*w+d) || x.Type == "REST" || x.Type == "RACE" || isKey(x.Type) != quality || g.locked[x.ID] {
 				continue
 			}
 			cut := min(x.DurationS, math.Ceil(excess/60)*60)
@@ -1283,6 +1298,28 @@ func (g *v4) open(i int) bool { return i > g.today || (i == g.today && g.runN[i]
 // remaining week starts tomorrow.
 func (g *v4) closedToday() bool { return !g.open(g.today) || g.skipped[g.today] }
 
+// frozen: a day whose prescription no longer changes (past, or today once
+// closed).
+func (g *v4) frozen(i int) bool { return i < g.today || (i == g.today && g.closedToday()) }
+
+// templateS is what week w's decision planned: its template without user
+// sessions (from the plan's start on), or the user-added sessions still
+// scheduled when they plan more (generated work gives way to them).
+func (g *v4) templateS(w int, s WeekSummary, week []Session) float64 {
+	sum, user := 0.0, 0.0
+	for d, x := range g.pureTemplate(w, s) {
+		if isRun(x.Type) && !slices.Contains(week[d].Reasons, "plan_not_started") {
+			sum += x.DurationS
+		}
+	}
+	for _, x := range g.mergedWeek(w, week) {
+		if x.Origin == "user_added" && x.Status == "scheduled" && isRun(x.Type) {
+			user += x.DurationS
+		}
+	}
+	return max(sum, user)
+}
+
 // place finds the earliest open EASY day of week w at or after from that keeps
 // the spacing to every other key day. -1 when there is none.
 func (g *v4) place(w int, week []Session, from int, skip int) int {
@@ -1332,6 +1369,9 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 	satisfied := map[string]bool{}
 	contents := map[string]Session{}
 	origins := []string{}
+	// why: the reason a key session left its day, when daily readiness
+	// moved it off that day rather than the day being missed.
+	why := map[string]string{}
 	clean := func(x Session) Session {
 		c := x
 		c.ChangedFrom, c.Outcome = nil, ""
@@ -1360,6 +1400,9 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 			tmpl[d].Type == x.ChangedFrom.Type:
 			// Displaced here by a day layer; its run on this day does not count.
 			content = clean(tmpl[d])
+			if x.ChangedFrom.Reason == "daily_readiness_reschedule" {
+				why[origin] = x.ChangedFrom.Reason
+			}
 			if _, seen := contents[origin]; !seen {
 				origins = append(origins, origin)
 				contents[origin] = content
@@ -1372,7 +1415,8 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 			origins = append(origins, origin)
 			contents[origin] = content
 		}
-		satisfied[origin] = satisfied[origin] || g.done(i, x)
+		// Done, or given up through a skipped execution: not made up.
+		satisfied[origin] = satisfied[origin] || g.done(i, x) || g.skipped[i]
 	}
 	todo := []missed{}
 	for _, o := range origins {
@@ -1389,8 +1433,12 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 	})
 	for _, m := range todo {
 		if d := g.place(w, week, g.today-7*w, -1); d >= 0 {
-			g.moveInto(week, d, m.content, m.origin, "missed_key_session_moved")
-			s.Reasons = append(s.Reasons, "missed_key_session_moved")
+			reason := "missed_key_session_moved"
+			if r, ok := why[m.origin]; ok {
+				reason = r
+			}
+			g.moveInto(week, d, m.content, m.origin, reason)
+			s.Reasons = append(s.Reasons, reason)
 		} else {
 			s.Reasons = append(s.Reasons, "missed_key_session_dropped")
 		}
@@ -1562,9 +1610,6 @@ func (g *v4) run() (Base, error) {
 	weeks := []WeekSummary{}
 	for w := ws; w <= g.cur+1; w++ {
 		var s WeekSummary
-		// The most this week planned before today (TargetS), when its
-		// decision is reused.
-		target := 0.0
 		switch {
 		case w < g.cur:
 			if x, ok := g.prevWeeks[w]; ok {
@@ -1578,7 +1623,6 @@ func (g *v4) run() (Base, error) {
 		case w == g.cur:
 			if x, ok := g.prevWeeks[w]; ok && x.DecidedOn >= g.date(7*w) && x.ConfigRevision == g.in.ConfigRevision && x.Detail != "next" {
 				s = x
-				target = max(x.TargetS, x.PlannedS)
 				s.Reasons = slices.DeleteFunc(append([]string(nil), x.Reasons...), func(r string) bool {
 					switch r {
 					case "missed_key_session_moved", "missed_key_session_dropped", "extra_volume_rebalanced", "daily_readiness_reschedule", "session_recovery_pending", "session_recovery_horizon_exceeded", "daily_schedule_rebalanced":
@@ -1654,19 +1698,28 @@ func (g *v4) run() (Base, error) {
 				targetsV4(x, g.in.PaceTargetPolicy, g.sig.focusPaces, g.sig.paces, rp, g.sig.hrMax, g.sig.hrRest)
 			}
 			x.Outcome = ""
-			if i < g.today || (i == g.today && g.runN[i] > 0) {
+			// A session the user moved to another day is scored there; its
+			// own day passing without a run does not make it missed.
+			if (i < g.today || (i == g.today && g.runN[i] > 0)) && !(x.Origin == "generated" && g.movedAway[x.ID]) {
 				manual, userDay := g.outcomeKey(i)
 				switch {
-				case x.Type == "REST" && userDay && manual > 0:
-					// The day belongs to the user-added quality session; the
-					// effective plan moves this outcome onto that session.
+				case x.Type == "REST" && userDay:
+					// The day belongs to the user's session; the effective
+					// plan moves this outcome onto that session. A session
+					// given by its distance only is done by any run that day.
 					switch {
-					case g.runN[i] > 0 && g.runS[i] >= .8*manual:
+					case g.runN[i] > 0 && (manual <= 0 || g.runS[i] >= .8*manual):
 						x.Outcome = "done"
 					case g.runN[i] > 0:
 						x.Outcome = "partial"
 					case i < g.today:
 						x.Outcome = "missed"
+					}
+					if x.Outcome != "" && !slices.Contains(x.Reasons, "user_session_day") && !slices.Contains(x.Reasons, "user_key_session_day") {
+						// A user session added or moved onto a day already
+						// frozen: mark the slot as the user's day so the
+						// effective plan hands this outcome to the session.
+						x.Reasons = append(slices.Clone(x.Reasons), "user_session_day")
 					}
 				case x.Type == "REST" && g.runN[i] > 0:
 					x.Outcome = "extra"
@@ -1684,19 +1737,23 @@ func (g *v4) run() (Base, error) {
 			}
 		}
 		if w >= g.cur || s.PlannedS == 0 {
-			// The week's plan is what the user sees: generated sessions plus
-			// the user-added sessions that replace their slots. A replanned
-			// week counts its closed days by what was run, so a missed
-			// session made up later is not counted twice.
-			s.PlannedS = g.plannedS(week) + g.userS(w)
+			// The week's plan is what the user sees: the generated and
+			// user sessions merged with the overrides (moved in or out,
+			// edited, skipped or cancelled). A replanned week counts its
+			// closed days by what was run, so a missed session made up
+			// later is not counted twice.
+			s.PlannedS = g.mergedPlannedS(w, week)
 			if w == g.cur && g.replanned {
 				s.PlannedS = g.weekPlanned
 			}
 		}
 		if w == g.cur {
+			// TargetS: what the week's decision planned, when the week now
+			// plans less. Sessions given up or not made up never lower it;
+			// the user removing their own sessions does.
 			s.TargetS = 0
-			if target > s.PlannedS {
-				s.TargetS = target
+			if t := g.templateS(w, s, week); t > s.PlannedS {
+				s.TargetS = t
 			}
 		}
 		if w <= g.cur {

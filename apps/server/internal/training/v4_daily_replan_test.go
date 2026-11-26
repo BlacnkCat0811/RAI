@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 // Synthetic low-volume week of training_plan/v4.6: every day available, long
@@ -646,5 +647,431 @@ func TestV4ReplanDeadBandPerDay(t *testing.T) {
 		// 30 minutes is 13 short: the run counts as run (56 left), and
 		// Sunday is held to the template's 43.
 		wantRuns(t, fmt.Sprintf("thursday %v min", tc.minutes), got, lowFri, map[string]float64{lowSun: tc.sunday})
+	}
+}
+
+// effectiveByID is the session id of the effective plan.
+func effectiveByID(t *testing.T, b Base, in Context, id string) Session {
+	t.Helper()
+	for _, s := range effective(t, b, in).Sessions {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("session %s not in the effective plan", id)
+	return Session{}
+}
+
+// effectiveMinutes sums the scheduled running time of the effective plan in
+// the week starting at start.
+func effectiveMinutes(t *testing.T, b Base, in Context, start string) float64 {
+	t.Helper()
+	sum := 0.0
+	for _, s := range effective(t, b, in).Sessions {
+		if s.Date >= start && s.Date < day(start, 7) && s.Status == "scheduled" && isRun(s.Type) {
+			sum += s.DurationS
+		}
+	}
+	return sum / 60
+}
+
+// A session moved to a later day is not missed when its own day passes: it
+// stays startable (and on the watch) until the day it was moved to, also
+// when it was moved into the next week.
+func TestV4MovedSessionNotMissedBeforeItsDay(t *testing.T) {
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	wed := byDate(mon, lowWed)
+	for _, target := range []string{lowFri, day(lowTue, 7)} {
+		x := next(in, mon, lowTue)
+		x.Overrides = []Override{moveTo("wed", wed, target)}
+		b := mustGenerate(t, x)
+		for _, d := range []string{lowWed, lowThu, lowFri} {
+			x = next(x, b, d)
+			b = mustGenerate(t, x)
+			if s := effectiveByID(t, b, x, wed.ID); s.Date != target || s.Outcome != "" {
+				t.Fatalf("moved to %s, %s: %+v", target, d, s)
+			}
+			if s := effectiveByID(t, b, x, wed.ID); !watchEligible(s, d) {
+				t.Fatalf("moved session off the watch on %s: %+v", d, s)
+			}
+		}
+	}
+	// Its day passing without a run makes it missed, as any session.
+	x := next(in, mon, lowTue)
+	x.Overrides = []Override{moveTo("wed", wed, lowFri)}
+	b := mustGenerate(t, x)
+	for _, d := range []string{lowWed, lowThu, lowFri, lowSat} {
+		x = next(x, b, d)
+		b = mustGenerate(t, x)
+	}
+	if s := effectiveByID(t, b, x, wed.ID); s.Outcome != "missed" {
+		t.Fatalf("after its day %+v", s)
+	}
+}
+
+// A user session given by its distance only counts as one of the week's runs
+// and is done by the run on its day, not an unplanned run.
+func TestV4DistanceOnlyUserSession(t *testing.T) {
+	u := Session{ID: "88888888-3333-4444-8555-666666666666", Date: lowFri, Type: "EASY", DistanceM: 8000, Effort: 3,
+		Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1, Reasons: []string{"user_added"}}
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	in = next(in, mon, lowWed)
+	in.Overrides = []Override{{ID: "o-dist", SessionID: u.ID, Operation: "add", Anchor: &u, Revision: 1, Status: "active"}}
+	b := mustGenerate(t, in)
+	wantRuns(t, "added", b, lowWed, map[string]float64{lowSun: 43})
+	if s := byDate(b, lowWed); s.ChangedFrom == nil || s.ChangedFrom.Reason != "user_session_budget" {
+		t.Fatalf("wednesday %+v", s)
+	}
+	for _, ran := range []bool{true, false} {
+		x := next(in, b, lowSat)
+		want := "missed"
+		if ran {
+			x.Workouts = append(append([]Workout(nil), in.Workouts...), run("fri", lowFri, 45))
+			want = "done"
+		}
+		sat := mustGenerate(t, x)
+		if s := effectiveByID(t, sat, x, u.ID); s.Outcome != want {
+			t.Fatalf("ran %v: user session %+v", ran, s)
+		}
+		for _, s := range effective(t, sat, x).Sessions {
+			if s.Date == lowFri && s.Origin == "generated" && s.Outcome != "" {
+				t.Fatalf("slot under the user session %+v", s)
+			}
+		}
+		if w := week(sat, "current"); slices.Contains(w.Reasons, "extra_volume_rebalanced") {
+			t.Fatalf("ran %v: the user's session read as extra volume %v", ran, w.Reasons)
+		}
+	}
+}
+
+// A generated session moved to the next week leaves this week (it is not made
+// up here) and counts against the next week, whose plan shows it; a session
+// moved the other way counts here and leaves the next week's plan.
+func TestV4CrossWeekMove(t *testing.T) {
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	wed := byDate(mon, lowWed)
+	nextMon := day(lowMon, 7)
+	x := next(in, mon, lowTue)
+	x.Overrides = []Override{moveTo("wed", wed, day(lowTue, 7))}
+	b := mustGenerate(t, x)
+	wantRuns(t, "moved out", b, lowTue, map[string]float64{lowWed: 43, lowSun: 43}) // Wednesday's slot keeps the moved session
+	if m := effectiveMinutes(t, b, x, lowMon); m != 43 {
+		t.Fatalf("this week schedules %v minutes", m)
+	}
+	if w := week(b, "current"); w.PlannedS != 2580 || w.TargetS != 5160 {
+		t.Fatalf("this week %+v", w)
+	}
+	nw := week(b, "next")
+	if m := effectiveMinutes(t, b, x, nextMon); m*60 > nw.BudgetS || m*60 != nw.PlannedS {
+		t.Fatalf("next week schedules %v minutes, %+v", m, nw)
+	}
+	if !slices.Contains(b.Recommendations, "user_session_budget") && !slices.ContainsFunc(weekSessions(b, nextMon), func(s Session) bool {
+		return slices.Contains(s.Reasons, "user_session_budget")
+	}) {
+		t.Fatalf("next week did not make room %v", b.Recommendations)
+	}
+	// The other way: next week's run moved to this Saturday.
+	var src Session
+	for _, s := range weekSessions(b, nextMon) {
+		if s.Type == "EASY" && s.ID != wed.ID {
+			src = s
+			break
+		}
+	}
+	y := next(in, mon, lowTue)
+	y.Overrides = []Override{moveTo("n", src, lowSat)}
+	b = mustGenerate(t, y)
+	if m := effectiveMinutes(t, b, y, lowMon); m*60 > week(b, "current").BudgetS {
+		t.Fatalf("this week schedules %v minutes", m)
+	}
+	if m := effectiveMinutes(t, b, y, nextMon); m*60 != week(b, "next").PlannedS {
+		t.Fatalf("next week schedules %v minutes, planned %v", m, week(b, "next").PlannedS)
+	}
+	// Next week's own changes show in its plan.
+	z := next(in, mon, lowTue)
+	z.Overrides = []Override{
+		{ID: "o-edit", SessionID: src.ID, Operation: "edit", Path: "durationS", Value: []byte("3600"), Anchor: &src, Revision: 1, Status: "active"},
+	}
+	b = mustGenerate(t, z)
+	if m := effectiveMinutes(t, b, z, nextMon); m*60 != week(b, "next").PlannedS {
+		t.Fatalf("edited: next week schedules %v minutes, planned %v", m, week(b, "next").PlannedS)
+	}
+}
+
+// A key session that today's readiness moved to a later day keeps that reason
+// on the following days; one that was missed is reported as missed.
+func TestV4ReadinessReasonSurvivesItsDay(t *testing.T) {
+	in := v4Context(lowMon)
+	in.Workouts = history(lowMon, 8, []int{2, 4, 6, 7}, 35)
+	mon := mustGenerate(t, in)
+	if s := byDate(mon, lowTue); s.Type != "TEMPO" {
+		t.Fatalf("tuesday %+v", s)
+	}
+	low := next(in, mon, lowTue)
+	low.ObservedModelBinding = &ModelBinding{Adapter: "schema4-v1"}
+	low.Signals = []Signal{{Name: "readiness", Algorithm: "rai.readiness.training", Version: "v4", Quality: "complete", Mode: "complete", Value: Ptr(45)}}
+	tue := mustGenerate(t, low)
+	if s := byDate(tue, lowThu); s.Type != "TEMPO" || s.ChangedFrom == nil || s.ChangedFrom.Reason != "daily_readiness_reschedule" {
+		t.Fatalf("thursday on tuesday %+v", s)
+	}
+	low.Workouts = append(low.Workouts, run("tue", lowTue, byDate(tue, lowTue).DurationS/60))
+	low = next(low, tue, lowWed)
+	low.Signals = []Signal{}
+	wed := mustGenerate(t, low)
+	if s := byDate(wed, lowThu); s.Type != "TEMPO" || s.ChangedFrom == nil || s.ChangedFrom.Reason != "daily_readiness_reschedule" {
+		t.Fatalf("thursday on wednesday %+v", s)
+	}
+	if r := week(wed, "current").Reasons; slices.Contains(r, "missed_key_session_moved") || !slices.Contains(r, "daily_readiness_reschedule") {
+		t.Fatalf("week reasons %v", r)
+	}
+	// Missed outright: reported as missed.
+	missed := mustGenerate(t, next(next(in, mon, lowTue), mustGenerate(t, next(in, mon, lowTue)), lowWed))
+	if r := week(missed, "current").Reasons; !slices.Contains(r, "missed_key_session_moved") {
+		t.Fatalf("missed week reasons %v", r)
+	}
+}
+
+// An execution skipped for a day still ahead does not give that day up; one
+// skipped for a session moved onto its day gives that session up.
+func TestV4SkippedExecutionDays(t *testing.T) {
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	plain := mustGenerate(t, next(in, mon, lowWed))
+	early := next(in, mon, lowWed)
+	early.Feedback = []Feedback{{ExecutionID: "e1", ExecutionRevision: 2, Version: FeedbackVersion, Status: "skipped", Quality: "available", Date: lowSun, Reasons: []string{"explicit_skip"}}}
+	if b := mustGenerate(t, early); !reflect.DeepEqual(b.Sessions, plain.Sessions) {
+		t.Fatal("an execution skipped early changed the plan")
+	}
+	wed := byDate(mon, lowWed)
+	x := next(in, mon, lowTue)
+	x.Overrides = []Override{moveTo("wed", wed, lowThu)}
+	b := mustGenerate(t, x)
+	x = next(x, b, lowWed)
+	b = mustGenerate(t, x)
+	x = next(x, b, lowThu)
+	x.Feedback = []Feedback{{ExecutionID: "e2", ExecutionRevision: 2, Version: FeedbackVersion, Status: "skipped", Quality: "available", Date: lowThu, Reasons: []string{"explicit_skip"}}}
+	b = mustGenerate(t, x)
+	wantRuns(t, "skipped moved session", b, lowFri, map[string]float64{lowSun: 43})
+	if w := week(b, "current"); w.PlannedS != 2580 || w.TargetS != 5160 {
+		t.Fatalf("week %+v", w)
+	}
+}
+
+// A run moved to another day of next week fits next week's budget: the other
+// generated runs make room, and the preview's plan shows the moved run once.
+func TestV4InWeekMoveInPreview(t *testing.T) {
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	nextMon := day(lowMon, 7)
+	var src Session
+	for _, s := range weekSessions(mon, nextMon) {
+		if s.Type == "EASY" {
+			src = s
+			break
+		}
+	}
+	x := next(in, mon, lowTue)
+	x.Overrides = []Override{moveTo("n", src, day(src.Date, 1))}
+	b := mustGenerate(t, x)
+	nw := week(b, "next")
+	if m := effectiveMinutes(t, b, x, nextMon); m*60 > nw.BudgetS || m*60 != nw.PlannedS {
+		t.Fatalf("next week schedules %v minutes, %+v", m, nw)
+	}
+}
+
+// A user session added on a day already passed takes that day's outcome; the
+// frozen slot under it does not keep it.
+func TestV4UserSessionOnClosedDay(t *testing.T) {
+	u := Session{ID: "99999999-3333-4444-8555-666666666666", Date: lowTue, Type: "EASY", DurationS: 2400, Effort: 3,
+		Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1, Reasons: []string{"user_added"}}
+	in := lowContext()
+	b := mustGenerate(t, in)
+	for _, d := range []string{lowTue, lowWed, lowThu} {
+		in = next(in, b, d)
+		b = mustGenerate(t, in)
+	}
+	in.Workouts = append(in.Workouts, run("tue", lowTue, 40))
+	in.Overrides = []Override{{ID: "o-late", SessionID: u.ID, Operation: "add", Anchor: &u, Revision: 1, Status: "active"}}
+	b = mustGenerate(t, in)
+	if s := effectiveByID(t, b, in, u.ID); s.Outcome != "done" {
+		t.Fatalf("user session %+v", s)
+	}
+	for _, s := range effective(t, b, in).Sessions {
+		if s.Date == lowTue && s.Origin == "generated" && s.Outcome != "" {
+			t.Fatalf("slot under the user session %+v", s)
+		}
+	}
+}
+
+// TargetS holds what the week planned from its first day on, and the user
+// removing their own sessions lowers it again.
+func TestV4TargetSFromTheWeeksDecision(t *testing.T) {
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	wed := byDate(mon, lowWed)
+	// Wednesday skipped on Monday morning, the week's first generation.
+	x := in
+	x.Overrides = []Override{{ID: "o-skip", SessionID: wed.ID, Operation: "skip", Anchor: &wed, Revision: 1, Status: "active"}}
+	if w := week(mustGenerate(t, x), "current"); w.PlannedS != 2580 || w.TargetS != 5160 {
+		t.Fatalf("skipped on the first day %+v", w)
+	}
+	// Two 50-minute user runs, then one deleted: back to the budget.
+	user := func(id, date string) Session {
+		return Session{ID: id, Date: date, Type: "EASY", DurationS: 3000, Effort: 3, Origin: "user_added", Status: "scheduled",
+			Modified: true, Slot: -1, Reasons: []string{"user_added"}}
+	}
+	a, c := user("aaaaaaaa-3333-4444-8555-666666666666", lowThu), user("cccccccc-3333-4444-8555-666666666666", lowFri)
+	y := next(in, mon, lowTue)
+	y.Overrides = []Override{
+		{ID: "o-a", SessionID: a.ID, Operation: "add", Anchor: &a, Revision: 1, Status: "active"},
+		{ID: "o-c", SessionID: c.ID, Operation: "add", Anchor: &c, Revision: 2, Status: "active"},
+	}
+	b := mustGenerate(t, y)
+	if w := week(b, "current"); w.PlannedS != 6000 {
+		t.Fatalf("two user runs %+v", w)
+	}
+	y = next(y, b, lowWed)
+	y.Overrides = append(y.Overrides, Override{ID: "o-del", SessionID: c.ID, Operation: "delete", Anchor: &c, Revision: 3, Status: "active"})
+	if w := week(mustGenerate(t, y), "current"); w.PlannedS > 5160 || w.TargetS != 0 {
+		t.Fatalf("after deleting one %+v", w)
+	}
+}
+
+// Days that gave way to a user session keep the user's cause after they pass,
+// and a replanned week stays replanned when its cause is withdrawn.
+func TestV4UserCauseAndReplanPersistence(t *testing.T) {
+	u := Session{ID: "bbbbbbbb-3333-4444-8555-666666666666", Date: lowFri, Type: "EASY", DurationS: 3000, Effort: 3,
+		Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1, Reasons: []string{"user_added"}}
+	add := Override{ID: "o-add", SessionID: u.ID, Operation: "add", Anchor: &u, Revision: 1, Status: "active"}
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	in = next(in, mon, lowTue)
+	in.Overrides = []Override{add}
+	b := mustGenerate(t, in)
+	sunday := func(label string, b Base) {
+		t.Helper()
+		if s := byDate(b, lowSun); s.ChangedFrom == nil || s.ChangedFrom.Reason != "user_session_budget" {
+			t.Fatalf("%s: sunday %+v", label, s)
+		}
+	}
+	sunday("tuesday", b)
+	for _, d := range []string{lowWed, lowThu} {
+		in = next(in, b, d)
+		b = mustGenerate(t, in)
+		sunday(d, b)
+	}
+	ran := in
+	ran.Workouts = append(append([]Workout(nil), in.Workouts...), run("fri", lowFri, 50))
+	sat := mustGenerate(t, next(next(ran, b, lowFri), mustGenerate(t, next(ran, b, lowFri)), lowSat))
+	sunday("saturday", sat)
+
+	// Withdrawn on Wednesday morning: still replanned, and without the user
+	// session the replanning is the template again.
+	w := next(in, mustGenerate(t, next(in, mon, lowTue)), lowWed)
+	w.Overrides = []Override{add, {ID: "o-rev", Operation: "revoke", TargetID: add.ID, Revision: 2, Status: "active"}}
+	g, e := newV4(w)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.run(); e != nil || !g.replanned {
+		t.Fatalf("a replanned week fell back to its template (%v)", e)
+	}
+	wantRuns(t, "withdrawn", mustGenerate(t, w), lowWed, map[string]float64{lowWed: 43, lowSun: 43})
+}
+
+// A key session moved for session recovery keeps that reason after the
+// recovery has ended.
+func TestV4SessionRecoveryReasonSurvivesRecovery(t *testing.T) {
+	in := v4Context(lowMon)
+	in.Workouts = history(lowMon, 8, []int{2, 4, 6, 7}, 35)
+	in.ObservedModelBinding = &ModelBinding{Adapter: "schema4-v1"}
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	ready, _ := time.ParseInLocation("2006-01-02", lowWed, loc)
+	in.Signals = []Signal{{Name: "ready_after", Algorithm: SessionRecoveryAlgorithm, Version: "v1", Quality: "complete", Value: Ptr(float64(ready.UnixMicro()))}}
+	mon := mustGenerate(t, in)
+	var moved Session
+	for _, s := range weekSessions(mon, lowMon) {
+		if (s.Type == "TEMPO" || s.Type == "INTERVAL") && s.ChangedFrom != nil && s.ChangedFrom.Reason == "session_recovery_reschedule" {
+			moved = s
+		}
+	}
+	if moved.Date == "" {
+		t.Skip("no quality session moved for recovery in this layout")
+	}
+	in = next(in, mon, lowTue)
+	tue := mustGenerate(t, in)
+	if s := byDate(tue, lowTue); s.Type != "REST" {
+		in.Workouts = append(in.Workouts, run("tue", lowTue, s.DurationS/60))
+	}
+	in = next(in, tue, lowWed)
+	in.Signals = []Signal{}
+	wed := mustGenerate(t, in)
+	if s := byDate(wed, moved.Date); s.ChangedFrom == nil || s.ChangedFrom.Reason != "session_recovery_reschedule" {
+		t.Fatalf("after recovery %+v", s)
+	}
+	if r := week(wed, "current").Reasons; slices.Contains(r, "missed_key_session_moved") || slices.Contains(r, "") {
+		t.Fatalf("week reasons %v", r)
+	}
+}
+
+// A run on a day whose session was given up stands for that session: the
+// day is not counted twice against the week.
+func TestV4RunOnGivenUpDay(t *testing.T) {
+	in := lowContext()
+	mon := mustGenerate(t, in)
+	wed := byDate(mon, lowWed)
+	in = next(in, mon, lowTue)
+	in.Overrides = []Override{{ID: "o-skip", SessionID: wed.ID, Operation: "skip", Anchor: &wed, Revision: 1, Status: "active"}}
+	b := mustGenerate(t, in)
+	in = next(in, b, lowWed)
+	b = mustGenerate(t, in)
+	in.Workouts = append(in.Workouts, run("wed", lowWed, 40))
+	b = mustGenerate(t, next(in, b, lowThu))
+	wantRuns(t, "ran anyway", b, lowThu, map[string]float64{lowSun: 43})
+}
+
+// Race week: a key session given up through a skipped execution is not moved
+// to a later day, and today's frozen prescription keeps a user session added
+// after today's run from replacing it.
+func TestV4RaceWeekSkipAndFrozenToday(t *testing.T) {
+	// Friday race: easy Monday, intervals Tuesday, easy Wednesday.
+	in := raceContext("2026-11-23", "2026-11-27", 10)
+	in.Config.AvailableDays = []int{1, 2, 3, 4, 5, 6, 7}
+	b := mustGenerate(t, in)
+	if s := week(b, "current"); s.Phase != "race" {
+		t.Fatalf("week %+v", s)
+	}
+	key, easy := byDate(b, "2026-11-24"), byDate(b, "2026-11-25")
+	if key.Type != "INTERVAL" || easy.Type != "EASY" {
+		t.Fatalf("race week layout %+v %+v", key, easy)
+	}
+	for d := day("2026-11-23", 1); d <= key.Date; d = day(d, 1) {
+		in = next(in, b, d)
+		b = mustGenerate(t, in)
+	}
+	in.Feedback = []Feedback{{ExecutionID: "e1", ExecutionRevision: 2, Version: FeedbackVersion, Status: "skipped", Quality: "available", Date: key.Date, Reasons: []string{"explicit_skip"}}}
+	b = mustGenerate(t, in)
+	in = next(in, b, day(key.Date, 1))
+	b = mustGenerate(t, in)
+	for _, s := range weekSessions(b, day(key.Date, 1)) {
+		if s.ChangedFrom != nil && s.ChangedFrom.Date == key.Date {
+			t.Fatalf("given-up key session moved %+v", s)
+		}
+	}
+
+	// Run today, then add a session today: today's slot stays as it was.
+	today := day(key.Date, 1)
+	before := byDate(b, today)
+	in.Workouts = append(in.Workouts, run("today", today, 30))
+	u := Session{ID: "dddddddd-3333-4444-8555-666666666666", Date: today, Type: "EASY", DurationS: 1800, Effort: 3,
+		Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1, Reasons: []string{"user_added"}}
+	in = next(in, b, today)
+	in.Overrides = []Override{{ID: "o-today", SessionID: u.ID, Operation: "add", Anchor: &u, Revision: 1, Status: "active"}}
+	after := byDate(mustGenerate(t, in), today)
+	if after.Type != before.Type || after.DurationS != before.DurationS {
+		t.Fatalf("today's frozen prescription changed\n%+v\n%+v", before, after)
 	}
 }

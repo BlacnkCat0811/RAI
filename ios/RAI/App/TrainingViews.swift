@@ -25,7 +25,7 @@ struct TrainingView: View {
         if model.data.plan == .null {
           EmptyCard(
             title: "创建你的训练计划",
-            detail: "选择每周可训练的日子即可开始。有比赛时按比赛日期倒排各阶段；没有比赛时根据你的训练情况每周自动安排，每次跑步不少于 30 分钟。",
+            detail: "选择每周可训练的日子即可开始。有比赛时按比赛日期倒排各阶段；没有比赛时根据你的训练情况安排每周训练量，并按每天的完成情况调整本周剩余的训练，每次跑步不少于 30 分钟。",
             icon: "calendar.badge.plus")
           RAIPrimaryButton(title: "开始自适应训练", icon: "plus") { create = true }.accessibilityIdentifier(
             "training.create")
@@ -503,17 +503,26 @@ func adaptationText(_ s: ProductSession) -> String? {
   let c = s.changedFrom
   let was = ProductSession(.object(["type": c["type"], "focus": c["focus"]])).title
   let minutes = Int(((c.number("durationS") ?? 0) / 60).rounded())
+  let now = Int((s.duration / 60).rounded())
   let original = c.string("date") == s.date ? "" : "（原定 \(DateOnly.display(c.string("date"), pattern: "M月d日"))）"
+  /// What changed on this day, after the cause: rested, a run on a rest day,
+  /// another kind of session, or another duration.
+  func changed(_ cause: String) -> String {
+    if s.type == "REST" { return "\(cause)，原定的\(was)改为休息。" }
+    if c.string("type") == "REST" { return "\(cause)，这一天由休息改为\(s.title)。" }
+    if minutes == now { return "\(cause)，原定的\(was)改为\(s.title)。" }
+    return "\(cause)，由 \(minutes) 分钟调整为 \(now) 分钟。"
+  }
   switch c.string("reasonCode") {
   case "missed_key_session_moved": return "错过的训练顺延到这一天\(original)，替换了原来的\(was)。"
   case "daily_readiness_reschedule":
     return c.string("date") == s.date ? "今天恢复不足，原定的\(was)已后移。" : "因恢复不足从\(original.isEmpty ? "当天" : original)后移到这一天。"
   case "session_recovery_reschedule":
     return c.string("date") == s.date ? "上次训练的恢复还没结束，原定的\(was)已调整。" : "按恢复时间后移到这一天\(original)。"
-  case "extra_volume_rebalanced": return "本周已多跑，这次训练由 \(minutes) 分钟调整。"
-  case "daily_schedule_rebalanced":
-    return c.string("type") == "REST"
-      ? "前序训练未按原计划完成，已安排到这一天。" : "根据本周实际训练进度，由 \(minutes) 分钟调整。"
+  case "extra_volume_rebalanced": return changed("本周已多跑")
+  case "daily_schedule_rebalanced": return changed("根据本周实际训练进度重排")
+  case "user_session_budget": return changed("为你手动安排的训练预留本周训练量")
+  case "user_key_session_budget": return changed("为能力测试或手动强度课预留本周训练量")
   default: return nil
   }
 }
@@ -871,13 +880,17 @@ struct SessionEditor: View {
               }
               LabeledContent("时长") {
                 TextField("分钟", text: $duration).multilineTextAlignment(.trailing).keyboardType(.decimalPad)
+                  .accessibilityIdentifier("add.duration")
               }
               Stepper("自感用力 \(effort)", value: $effort, in: 0...10)
               TextField("备注", text: $notes)
             } header: {
               Text("训练内容")
             } footer: {
-              Text("距离和时长至少填一项。手动安排的训练计入本周训练量，自动训练会相应减少。")
+              Text(
+                AdaptivePlan(plan: model.data.plan).isAdaptive
+                  ? "时长必填，距离可不填。手动安排的训练按时长计入本周训练量，自动训练会相应减少。"
+                  : "距离和时长至少填一项。")
             }.raiFormRow()
           }
         }.disabled(model.loading || model.pending != nil)
@@ -970,10 +983,14 @@ struct SessionEditor: View {
     var manual: JSON = .null
     let id = session?.id ?? Wire.id()
     if operation == "add" {
+      // An adaptive plan budgets each week in minutes: a session without a
+      // duration could not count against it.
+      let needsDuration = AdaptivePlan(plan: model.data.plan).isAdaptive
       guard let d = Double(distance.isEmpty ? "0" : distance),
-        let t = Double(duration.isEmpty ? "0" : duration), d.isFinite, t.isFinite, d > 0 || t > 0
+        let t = Double(duration.isEmpty ? "0" : duration), d.isFinite, t.isFinite, d >= 0, t >= 0,
+        needsDuration ? t > 0 : d > 0 || t > 0
       else {
-        validation = "请填写距离或时长"
+        validation = needsDuration ? "请填写时长" : "请填写距离或时长"
         return
       }
       manual = .object([
@@ -1142,7 +1159,7 @@ struct CreatePlanView: View {
             Text(
               hasGoal
                 ? "按比赛日期倒排基础、提升、巅峰、减量各阶段；目标成绩会与跑力预测比较，配速课不会超出当前能力。"
-                : "没有比赛时，根据你最近的训练完成情况、负荷和恢复每周自动安排。")
+                : "没有比赛时，根据你最近的训练完成情况、负荷和恢复安排每周训练量，并按每天的完成情况调整本周剩余的训练。")
           }.raiFormRow()
           Section {
             ForEach(1...7, id: \.self) { day in
