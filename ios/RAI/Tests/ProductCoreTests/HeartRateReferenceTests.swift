@@ -130,8 +130,8 @@ struct HeartRateReferenceTests {
     let shanghai = TimeZone(identifier: "Asia/Shanghai")
     let observed = JSON.object(["value": .int(190), "date": .string("2026-11-20"), "observedAt": .string("2026-11-19T23:30:00Z"), "policyVersion": .string("rai.hr_suggestions/1")])
     let serverAt = ISO8601DateFormatter().date(from: "2026-11-19T23:30:00Z")
-    func state(_ observed: JSON?, _ entry: HRSuggestionEntry?, saved: Double?, draft: Double?) -> MaximumSuggestionState {
-      HRSettingDraft.maximumSuggestionState(observed, entry: entry, saved: saved, draft: draft, now: now, timeZone: shanghai)
+    func state(_ observed: JSON?, _ entry: HRSuggestionEntry?, saved: Double?, draft: Double?, adopted: Double? = nil) -> MaximumSuggestionState {
+      HRSettingDraft.maximumSuggestionState(observed, entry: entry, saved: saved, draft: draft, adopted: adopted, now: now, timeZone: shanghai)
     }
     #expect(state(observed, nil, saved: 185, draft: 185) == .suggest(value: 190, observedAt: serverAt, day: "2026-11-20"))
     #expect(state(observed, nil, saved: 190, draft: 190) == .none)
@@ -141,9 +141,15 @@ struct HeartRateReferenceTests {
     let entry = HRSuggestionEntry(value: 193, workoutID: "run", startedAt: runAt)
     #expect(state(observed, entry, saved: 185, draft: 185) == .suggest(value: 193, observedAt: runAt, day: "2026-11-25"))
     // Adopted but not saved: keep the reminder, never claim it is covered.
-    #expect(state(observed, entry, saved: 185, draft: 193) == .adopted(value: 193))
-    #expect(state(observed, entry, saved: 185, draft: 193).awaitsSave)
-    #expect(state(observed, nil, saved: 185, draft: 190) == .adopted(value: 190))
+    #expect(state(observed, entry, saved: 185, draft: 193, adopted: 193) == .adopted(value: 193))
+    #expect(state(observed, entry, saved: 185, draft: 193, adopted: 193).awaitsSave)
+    #expect(state(observed, nil, saved: 185, draft: 190, adopted: 190) == .adopted(value: 190))
+    // Typing the exact suggested value by hand keeps the adopt button available,
+    // while saving directly without clicking it remains a user setting.
+    #expect(state(observed, entry, saved: 185, draft: 193, adopted: nil) == .suggest(value: 193, observedAt: runAt, day: "2026-11-25"))
+    #expect(state(observed, nil, saved: 185, draft: 190, adopted: nil) == .suggest(value: 190, observedAt: serverAt, day: "2026-11-20"))
+    // Editing away from an adopted suggestion offers the suggestion again.
+    #expect(state(observed, entry, saved: 185, draft: 191, adopted: 193) == .suggest(value: 193, observedAt: runAt, day: "2026-11-25"))
     // The user typed past the suggestion: nothing to suggest.
     #expect(state(observed, entry, saved: 185, draft: 200) == .none)
     // The saved setting was raised since: explain instead of an empty card.

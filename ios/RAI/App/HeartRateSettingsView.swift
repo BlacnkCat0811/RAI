@@ -185,6 +185,12 @@ struct HeartRateSettingsView: View {
     .raiScreen(.forest)
     .accessibilityIdentifier("screen.hr-settings")
     .disabled(busy)
+    .onChange(of: maximum) { _, newValue in
+      if Double(newValue) != adoptedMax { adoptedMax = nil; adoptedMaxAt = nil }
+    }
+    .onChange(of: resting) { _, newValue in
+      if Double(newValue) != adoptedRest { adoptedRest = nil }
+    }
     .task { await load() }
   }
 
@@ -219,7 +225,7 @@ struct HeartRateSettingsView: View {
   }
   private var maximumState: MaximumSuggestionState {
     HRSettingDraft.maximumSuggestionState(observedMax, entry: entry, saved: originalMax?.number("value"), draft: Double(maximum),
-      now: Date(), timeZone: datasetTimeZone)
+      adopted: adoptedMax, now: Date(), timeZone: datasetTimeZone)
   }
   private var legacyMax: Bool { HRSettingDraft.isLegacy(resolvedMax) }
   private var legacyRest: Bool { HRSettingDraft.isLegacy(resolvedRest) }

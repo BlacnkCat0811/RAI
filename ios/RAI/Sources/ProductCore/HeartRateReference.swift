@@ -68,9 +68,10 @@ public enum HRSettingDraft {
   /// What the settings page offers for HRmax. `entry` is the run the user came
   /// from (its 15 s peak); it only replaces the server suggestion when higher
   /// and within the last 365 days. Whether a suggestion exists is decided by
-  /// the `saved` value; the unsaved `draft` only tells an adopted suggestion
-  /// (still to be saved) from one the user typed past.
-  public static func maximumSuggestionState(_ observed: JSON?, entry: HRSuggestionEntry?, saved: Double?, draft: Double?, now: Date, timeZone: TimeZone?) -> MaximumSuggestionState {
+  /// the `saved` value; `adopted` tells an adopted suggestion (still to be
+  /// saved) from the same number typed by hand (which keeps the adopt button
+  /// available), and `draft` hides the suggestion once typed past.
+  public static func maximumSuggestionState(_ observed: JSON?, entry: HRSuggestionEntry?, saved: Double?, draft: Double?, adopted: Double? = nil, now: Date, timeZone: TimeZone?) -> MaximumSuggestionState {
     func valid(_ v: Double) -> Bool { v.isFinite && v >= 30 && v < 220 }
     var candidate: (value: Double, observedAt: Date?, day: String?)?
     if let v = observed?.number("value"), valid(v) {
@@ -84,7 +85,7 @@ public enum HRSettingDraft {
       candidate = (entry.value.rounded(), entry.startedAt, String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0))
     }
     if let candidate, saved.map({ candidate.value > $0 }) ?? true {
-      if let draft, draft == candidate.value { return .adopted(value: candidate.value) }
+      if let draft, draft == candidate.value, adopted == candidate.value { return .adopted(value: candidate.value) }
       if let draft, draft > candidate.value { return .none }
       return .suggest(value: candidate.value, observedAt: candidate.observedAt, day: candidate.day)
     }
