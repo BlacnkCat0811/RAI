@@ -116,10 +116,13 @@ type WeekSummary struct {
 	LevelS   float64 `json:"levelS"`
 	BudgetS  float64 `json:"budgetS"`
 	PlannedS float64 `json:"plannedS"`
-	// TargetS is the most the current week has planned so far, recorded only
-	// while it exceeds PlannedS (sessions skipped, cancelled or not made up).
-	// The next week decision measures completion against max(TargetS,
-	// PlannedS), so giving sessions up never raises the completion ratio.
+	// TargetS is what the current week's decision planned (its template
+	// without user sessions from the plan's start on, or the user-added
+	// sessions still scheduled when they plan more), recorded only while it
+	// exceeds PlannedS. Sessions skipped, cancelled or not made up never lower
+	// it; the user removing their own sessions does. The next week decision
+	// measures completion against max(TargetS, PlannedS), so giving sessions
+	// up never raises the completion ratio.
 	TargetS        float64  `json:"targetS,omitempty"`
 	ActualS        *float64 `json:"actualS,omitempty"`
 	PeakS          float64  `json:"peakS,omitempty"`

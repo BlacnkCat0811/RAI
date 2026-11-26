@@ -52,9 +52,13 @@ type weekFacts struct {
 	userClosed int
 	userOther  bool
 	// Open days fixed by the user, and generated slots that must keep their
-	// content because an override applies to them.
+	// content because an override applies to them. userFixed and userFixedS
+	// are the part the user scheduled (added, moved, or a changed duration or
+	// type); a slot kept only for a note or target is generated work.
 	fixedS                  float64
 	fixedRuns               int
+	userFixedS              float64
+	userFixed               int
 	fixedOther, longFixed   bool
 	fixed, fixedKey, fixedQ [7]bool
 	locked                  [7]bool
@@ -240,7 +244,27 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 			f.waivedFocus = append(f.waivedFocus, x.Focus)
 		}
 	}
-	for _, x := range g.resolved(week) {
+	// Open slots an override applies to keep their published content when
+	// the user changed their schedule or they carry a run: laying such a slot
+	// out again (or resting it) would drop the session the change applies to.
+	// A rest day with only a note stays open. view is the week with that
+	// content, so what counts is what those days will show.
+	view := slices.Clone(week)
+	for d := f.open; d < 7; d++ {
+		id := week[d].ID
+		if !g.locked[id] {
+			continue
+		}
+		x, ok := g.prevSessions[7*w+d]
+		if !ok {
+			x = week[d]
+		}
+		if g.givenUp[id] || g.reshaped[id] || isRun(x.Type) {
+			f.locked[d] = true
+			view[d] = x
+		}
+	}
+	for _, x := range g.resolved(view) {
 		i, e := g.idx(x.Date)
 		if e != nil || !isRun(x.Type) {
 			continue
@@ -279,15 +303,17 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 			}
 			continue
 		}
-		edited := generated && !moved && g.locked[x.ID]
+		edited := generated && !moved && f.locked[d]
 		if !user && !moved && !edited {
 			continue
 		}
+		scheduled := user || moved || g.reshaped[x.ID]
 		f.fixed[d] = true
 		f.fixedS += x.DurationS
 		f.fixedRuns++
-		if edited {
-			f.locked[d] = true
+		if scheduled {
+			f.userFixedS += x.DurationS
+			f.userFixed++
 		}
 		switch x.Type {
 		case "TEMPO", "INTERVAL":
@@ -298,16 +324,15 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 				f.fixedFocus = append(f.fixedFocus, x.Focus)
 			}
 		case "LONG":
-			f.fixedKey[d], f.longFixed, f.fixedOther = true, true, true
+			f.fixedKey[d], f.longFixed = true, true
+			f.fixedOther = f.fixedOther || scheduled
 		default:
-			f.fixedOther = true
+			f.fixedOther = f.fixedOther || scheduled
 		}
 	}
-	for d := f.open; d < 7; d++ {
-		if g.locked[week[d].ID] {
-			f.locked[d] = true
-		}
-	}
+	// dayCredit: what each closed day counts against the budget; counted: the
+	// day's run counted as one of the week's runs without a plan of its own.
+	dayCredit, counted := [7]float64{}, [7]bool{}
 	for d := 0; d < f.open; d++ {
 		i := 7*w + d
 		pre := slices.Contains(week[d].Reasons, "plan_not_started")
@@ -352,19 +377,17 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 		default:
 			f.band += g.runS[i]
 		}
-		if c := f.credited - credited; c > 0 && f.waivedDayRuns[d] > 0 {
-			// A run on a day whose session was given up stands for that
-			// session; the day is not counted twice.
-			f.waivedS -= min(c, f.waivedDay[d])
-			f.waivedRuns--
-		}
+		dayCredit[d] = f.credited - credited
+		counted[d] = !hasPlan[d] && dayCredit[d] > 0
 		for _, x := range closed[d] {
-			ran := g.runN[i] > 0
-			if isKey(x.Type) && ran {
-				f.ranKey[d] = true
-			}
-			if !ran || g.runS[i] < p.DoneRatio*x.DurationS {
+			// Only a completed session is done and anchors the spacing of key
+			// days, as for the days of last week (keyDays): a key session
+			// broken off after a few minutes is still owed.
+			if !g.done(i, x) {
 				continue
+			}
+			if isKey(x.Type) {
+				f.ranKey[d] = true
 			}
 			switch x.Type {
 			case "LONG":
@@ -387,6 +410,30 @@ func (g *v4) weekFacts(w int, week, tmpl, pure []Session, s WeekSummary) *weekFa
 	if math.Abs(f.band) > p.ExtraVolumeS {
 		// The small differences add up to more than the dead band.
 		f.credited = f.actualClosed
+		for d := 0; d < f.open; d++ {
+			dayCredit[d] = g.runS[7*w+d]
+		}
+	}
+	for d := 0; d < f.open; d++ {
+		if f.waivedDayRuns[d] == 0 {
+			continue
+		}
+		// A run on a day whose session was given up stands for that session,
+		// so the day is not counted twice: the part of what the day counts
+		// beyond its own plan (a session moved or added there keeps its run).
+		extra := dayCredit[d]
+		if hasPlan[d] {
+			extra = 0
+			if planned[d] > 0 {
+				extra = dayCredit[d] - planned[d]
+			}
+		}
+		if extra > 0 {
+			f.waivedS -= min(extra, f.waivedDay[d])
+		}
+		if counted[d] {
+			f.waivedRuns--
+		}
 	}
 	return f
 }
@@ -777,7 +824,7 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 		each = floor60(max(p.MinSessionS, min(spare/float64(len(easy)), f.easyCap)))
 	}
 	limit := B * p.OverBudget
-	if f.fixedS > 0 {
+	if f.userFixedS > 0 {
 		limit = B
 	}
 	if noMakeup {
@@ -804,13 +851,38 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 	for len(easy) > 0 && total() > limit {
 		easy = easy[:len(easy)-1]
 	}
+	// Key sessions that still do not fit give way: quality sessions (latest
+	// first), then the long run, which is at its minimum by now.
+	freed := []int{}
 	ks := keys()
 	for k := len(ks) - 1; k >= 0 && total() > limit; k-- {
 		if t := assigned[ks[k]].Type; t == "TEMPO" || t == "INTERVAL" {
 			delete(assigned, ks[k])
+			freed = append(freed, ks[k])
 		}
 	}
-	if f.fixedS > 0 && total() > limit {
+	if longAt >= 0 && total() > limit {
+		delete(assigned, longAt)
+		freed = append(freed, longAt)
+		longAt = -1
+	}
+	gaveWay := map[int]bool{}
+	if len(easy) == 0 && len(freed) > 0 {
+		// Every easy run is gone by now. A day whose key session gave way
+		// runs easy instead when one still fits.
+		sort.SliceStable(freed, func(a, b int) bool { return prio[freed[a]] < prio[freed[b]] })
+		left := rem - float64(len(recovery))*p.RecoverySessionS
+		for _, d := range keys() {
+			left -= assigned[d].DurationS
+		}
+		if e := floor60(min(max(p.MinSessionS, min(left, f.easyCap)), limit-total())); e >= p.MinSessionS {
+			easy, each = []int{freed[0]}, e
+		}
+		for _, d := range freed {
+			gaveWay[d] = true
+		}
+	}
+	if f.userFixedS > 0 && total() > limit {
 		if f.fixedOther {
 			g.recs = append(g.recs, "user_session_exceeds_budget")
 		} else {
@@ -821,7 +893,7 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 	// 6. The days, with what each change replaced and why.
 	cause := "daily_schedule_rebalanced"
 	switch {
-	case (f.fixedRuns > 0 || f.userClosed > 0) && !f.shortfall && !f.extraDay && !f.drift && f.waivedS == 0 && math.Abs(f.actualClosed-f.plannedClosed) <= p.ExtraVolumeS:
+	case (f.userFixed > 0 || f.userClosed > 0) && !f.shortfall && !f.extraDay && !f.drift && f.waivedS == 0 && math.Abs(f.actualClosed-f.plannedClosed) <= p.ExtraVolumeS:
 		cause = "user_key_session_budget"
 		if f.fixedOther || f.userOther {
 			cause = "user_session_budget"
@@ -892,6 +964,8 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 		case slices.Contains(easy, d):
 			x = g.filler(w, d, each, *s, d == firstEasy)
 			switch {
+			case gaveWay[d]:
+				// Its key session gave way to the budget: the week's cause.
 			case recovering && 7*w+d < ri && (old.Type == "TEMPO" || old.Type == "INTERVAL"):
 				x.Reasons = append(x.Reasons, riReason)
 				reason = "session_recovery_reschedule"
@@ -915,7 +989,9 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 			week[d] = old
 			continue
 		}
-		if from != d || x.Type != old.Type || math.Abs(x.DurationS-old.DurationS) >= 60 {
+		// Another quality focus (threshold for VO2max intervals) is another
+		// session; an easy run gaining or losing strides is not worth a note.
+		if from != d || x.Type != old.Type || (x.Focus != old.Focus && (x.Type == "TEMPO" || x.Type == "INTERVAL")) || math.Abs(x.DurationS-old.DurationS) >= 60 {
 			if x.Type != "REST" && reason != "session_recovery_reschedule" && !slices.Contains(x.Reasons, reason) {
 				x.Reasons = append(x.Reasons, reason)
 			}

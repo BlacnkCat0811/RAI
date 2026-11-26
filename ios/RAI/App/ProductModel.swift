@@ -1103,30 +1103,60 @@ final class ProductModel {
         path: "/v2/training/plans/" + plan + "/overrides", fields: fields, observed: observed)
     return await submit(cmd, checkEffective: true)
   }
+  /// Plan generation states still on their way to a published version.
+  static let generatingStates: Set<String> = ["pending", "queued", "running"]
   /// An adaptive plan lays the rest of the week out again after a user change
   /// or a finished execution. The server queued that generation in the same
   /// transaction as the write, so the plan is "queued" now; the reply only
   /// carries the change merged into the previous version. The state is
   /// recorded and followed here, not by the training list (an edit is usually
-  /// made from a session's detail): each refresh repaints the plan and hands
-  /// it to the watch schedule, until the new version is published.
+  /// made from a session's detail).
   private func expectRegeneration() {
     guard AdaptivePlan(plan: data.plan).isAdaptive else { return }
-    let generating = ["pending", "queued", "running"]
-    if !generating.contains(data.plan.string("generationState")) {
+    if !Self.generatingStates.contains(data.plan.string("generationState")) {
       var plan = data.plan.fields
       plan["generationState"] = .string("queued")
       data.plan = .object(plan)
     }
-    regenerationTask?.cancel()
+    followGeneration(restart: true)
+  }
+  /// Follows a plan generation until its version is published: every 2
+  /// seconds, at most 20 times, the plan alone is read again, repainted and
+  /// handed to the watch schedule. A write and the training list both ask
+  /// for it; one follower serves both.
+  func followGeneration(restart: Bool = false) {
+    if restart {
+      regenerationTask?.cancel()
+      regenerationTask = nil
+    }
+    guard regenerationTask == nil else { return }
     regenerationTask = Task { [weak self] in
       for _ in 0..<20 {
         try? await Task.sleep(for: .seconds(2))
-        guard !Task.isCancelled, let self else { return }
-        await self.refresh()
-        if !generating.contains(self.data.plan.string("generationState")) { return }
+        guard !Task.isCancelled, let self,
+          ProductModel.generatingStates.contains(self.data.plan.string("generationState"))
+        else { break }
+        await self.refreshPlan()
       }
+      if !Task.isCancelled { self?.regenerationTask = nil }
     }
+  }
+  /// Reads the plan again without the shared `loading` flag, which drives the
+  /// home spinner and makes `submit()` / `refresh()` bail out: following a
+  /// generation must not grey out the editor or drop the user's next change.
+  /// A write in flight or waiting wins; a reply older than the plan on screen
+  /// is ignored.
+  private func refreshPlan() async {
+    guard !previewOnly, let api, !loading, pending == nil,
+      let latest = try? await api.get("/v2/training/plans/current"),
+      !Task.isCancelled, !loading, pending == nil,
+      latest.string("planID") != data.plan.string("planID")
+        || (latest["effective"].number("version") ?? 0) >= (data.effective.number("version") ?? 0)
+    else { return }
+    data.plan = latest
+    data.failures["plan"] = nil
+    if cacheRestored, !ProductLoadFailures.needsRetry(data.failures) { saveHomeCache(data) }
+    pushWatchSchedule()
   }
   func start(_ session: ProductSession, effective: JSON) async -> Bool {
     await submit(

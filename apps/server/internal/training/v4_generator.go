@@ -69,6 +69,12 @@ type v4 struct {
 	prevSessions map[int]Session
 	prevWeeks    map[int]WeekSummary
 	locked       map[string]bool
+	// givenUp: generated sessions (by ID) the user skipped or cancelled.
+	// reshaped: generated sessions whose duration or type the user edited.
+	// Other edits (notes, targets, effort) lock a slot's content without
+	// fixing its place in the week's schedule.
+	givenUp  map[string]bool
+	reshaped map[string]bool
 	// userKey: slot -> duration of the user-added quality sessions
 	// (TEMPO/INTERVAL, e.g. a field test) that are still scheduled.
 	userKey map[int]float64
@@ -91,6 +97,9 @@ type v4 struct {
 	// template of the target week does not hold it (its slot lies in the
 	// other week), so it counts against that week like a user session.
 	movedRunIn map[int]float64
+	// movedKeyIn: the quality sessions of movedKey that came from another
+	// week; the target week counts them like user-added quality sessions.
+	movedKeyIn map[int]float64
 	// movedAway: generated sessions (by ID) the user moved off their own day.
 	// Their slot carries no outcome: the effective plan shows the session on
 	// the day it was moved to, where the REST slot hands it its outcome.
@@ -138,8 +147,8 @@ func (g *v4) idx(s string) (int, error) {
 func (g *v4) date(i int) string { return g.anchor.AddDate(0, 0, i).Format(layout) }
 
 func newV4(in Context) (*v4, error) {
-	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, userKey: map[int]float64{}, movedKey: map[int]float64{}, pinned: map[int]Session{}, movedDone: map[int]float64{},
-		userRun: map[int]float64{}, movedRun: map[int]float64{}, movedRunIn: map[int]float64{}, movedAway: map[string]bool{}, pinnedTo: map[int]int{}, skipped: map[int]bool{}}
+	g := &v4{in: in, p: *in.Coach, runS: map[int]float64{}, runN: map[int]int{}, prevSessions: map[int]Session{}, prevWeeks: map[int]WeekSummary{}, locked: map[string]bool{}, givenUp: map[string]bool{}, reshaped: map[string]bool{}, userKey: map[int]float64{}, movedKey: map[int]float64{}, pinned: map[int]Session{}, movedDone: map[int]float64{},
+		userRun: map[int]float64{}, movedRun: map[int]float64{}, movedRunIn: map[int]float64{}, movedKeyIn: map[int]float64{}, movedAway: map[string]bool{}, pinnedTo: map[int]int{}, skipped: map[int]bool{}}
 	g.loc, _ = time.LoadLocation(in.Timezone)
 	g.anchor, _ = time.ParseInLocation(layout, in.Config.StartDate, g.loc)
 	t, e := g.idx(in.AsOf)
@@ -195,8 +204,15 @@ func newV4(in Context) (*v4, error) {
 		}
 	}
 	for _, o := range ActiveOverrides(in.Overrides) {
-		if o.Status == "active" && o.Operation != "revoke" {
-			g.locked[o.SessionID] = true
+		if o.Status != "active" || o.Operation == "revoke" {
+			continue
+		}
+		g.locked[o.SessionID] = true
+		switch {
+		case o.Operation == "skip" || o.Operation == "delete":
+			g.givenUp[o.SessionID] = true
+		case o.Operation == "edit" && (o.Path == "durationS" || o.Path == "type"):
+			g.reshaped[o.SessionID] = true
 		}
 	}
 	for _, f := range in.Feedback {
@@ -1130,6 +1146,9 @@ func (g *v4) collectUserSessions() {
 		case i >= g.today && (s.Type == "TEMPO" || s.Type == "INTERVAL"):
 			g.movedKey[i] += s.DurationS
 			g.pinned[s.Slot], g.pinnedTo[s.Slot] = orig, i
+			if floorDiv(s.Slot, 7) != floorDiv(i, 7) {
+				g.movedKeyIn[i] += s.DurationS
+			}
 		case i >= g.today:
 			g.movedRun[i] += s.DurationS
 			g.pinned[s.Slot], g.pinnedTo[s.Slot] = orig, i
@@ -1201,7 +1220,7 @@ func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 	// session keeps its own time, so the week needs room for it too.
 	movedRuns := false
 	for i := 7 * w; i < 7*w+7; i++ {
-		manualKey += g.userKey[i]
+		manualKey += g.userKey[i] + g.movedKeyIn[i]
 		manualRun += g.userRun[i] + g.movedRunIn[i]
 		if to, ok := g.pinnedTo[i]; ok && i >= g.today && floorDiv(to, 7) == w && g.pinned[i].Type != "TEMPO" && g.pinned[i].Type != "INTERVAL" {
 			movedRuns = true
@@ -1212,7 +1231,8 @@ func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 		if g.frozen(i) {
 			continue
 		}
-		if _, ok := g.pinned[i]; ok || x.Type == "RACE" {
+		// A slot the user changed keeps that change on the same session.
+		if _, ok := g.pinned[i]; ok || x.Type == "RACE" || g.locked[x.ID] {
 			continue
 		}
 		if _, ok := g.fixedKey(i); ok {
@@ -1252,6 +1272,21 @@ func (g *v4) reserveUserKeySessions(w int, week []Session, s *WeekSummary) {
 	}
 	if excess > 0 {
 		g.recs = append(g.recs, exceeds)
+	}
+}
+
+// keepTouched keeps a generated session the user changed (skipped, cancelled
+// or edited) on its own day when a user session took that day: resting the
+// slot would turn the change into a removed-base conflict, and a session
+// given up plans nothing anyway. Past days already show what was published.
+func (g *v4) keepTouched(w int, week []Session) {
+	for d, x := range week {
+		i := 7*w + d
+		prev, ok := g.prevSessions[i]
+		if _, pinned := g.pinned[i]; pinned || !ok || g.frozen(i) || !g.locked[prev.ID] || !isRun(prev.Type) || x.Type != "REST" || !userDay(x) {
+			continue
+		}
+		week[d] = prev
 	}
 }
 
@@ -1669,6 +1704,7 @@ func (g *v4) run() (Base, error) {
 				week[g.today-7*w] = x
 			}
 		}
+		g.keepTouched(w, week)
 		switch {
 		case w < g.cur:
 			s.Detail = "past"
@@ -1698,15 +1734,17 @@ func (g *v4) run() (Base, error) {
 				targetsV4(x, g.in.PaceTargetPolicy, g.sig.focusPaces, g.sig.paces, rp, g.sig.hrMax, g.sig.hrRest)
 			}
 			x.Outcome = ""
-			// A session the user moved to another day is scored there; its
-			// own day passing without a run does not make it missed.
-			if (i < g.today || (i == g.today && g.runN[i] > 0)) && !(x.Origin == "generated" && g.movedAway[x.ID]) {
+			if i < g.today || (i == g.today && g.runN[i] > 0) {
 				manual, userDay := g.outcomeKey(i)
+				moved := x.Origin == "generated" && g.movedAway[x.ID]
+				givenUp := x.Origin == "generated" && g.givenUp[x.ID]
 				switch {
-				case x.Type == "REST" && userDay:
-					// The day belongs to the user's session; the effective
-					// plan moves this outcome onto that session. A session
-					// given by its distance only is done by any run that day.
+				case (x.Type == "REST" || givenUp || moved) && userDay:
+					// The day belongs to the user's session (also when a
+					// generated session given up or moved away keeps its
+					// slot); the effective plan moves this outcome onto that
+					// session. A session given by its distance only is done
+					// by any run that day.
 					switch {
 					case g.runN[i] > 0 && (manual <= 0 || g.runS[i] >= .8*manual):
 						x.Outcome = "done"
@@ -1717,9 +1755,15 @@ func (g *v4) run() (Base, error) {
 					}
 					if x.Outcome != "" && !slices.Contains(x.Reasons, "user_session_day") && !slices.Contains(x.Reasons, "user_key_session_day") {
 						// A user session added or moved onto a day already
-						// frozen: mark the slot as the user's day so the
-						// effective plan hands this outcome to the session.
+						// frozen (or sharing a kept slot): mark the slot so
+						// the effective plan hands this outcome to it.
 						x.Reasons = append(slices.Clone(x.Reasons), "user_session_day")
+					}
+				case moved || givenUp:
+					// A session moved to another day is scored there; one the
+					// user skipped or cancelled is not scored as run or missed.
+					if x.Type != "REST" && slices.Contains(x.Reasons, "user_session_day") {
+						x.Reasons = slices.DeleteFunc(slices.Clone(x.Reasons), func(r string) bool { return r == "user_session_day" })
 					}
 				case x.Type == "REST" && g.runN[i] > 0:
 					x.Outcome = "extra"
