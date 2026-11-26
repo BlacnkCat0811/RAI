@@ -137,6 +137,14 @@ GRANT EXECUTE ON FUNCTION rai_backfill_progress(uuid,uuid,boolean),rai_backfill_
 GRANT SELECT, INSERT, UPDATE ON model_workout_results TO rai_worker;
 GRANT SELECT ON model_workout_results, athlete_model_inputs TO rai_api;
 
+-- Schema 55: bounded per-dataset history invalidation rebuild, called by the worker.
+GRANT EXECUTE ON FUNCTION rai_model_stack_rebuild_history(uuid,text,timestamptz,integer) TO rai_worker;
+
+-- Schema 57: running-fitness reanalysis operations, started by API via SECURITY DEFINER.
+GRANT EXECUTE ON FUNCTION rai_run_fitness_reanalysis(uuid,uuid,text,bytea,jsonb,date,date,text,text) TO rai_api;
+GRANT SELECT ON run_fitness_reanalysis_operations, run_fitness_day_runs TO rai_api;
+GRANT SELECT ON run_fitness_reanalysis_operations TO rai_worker;
+
 -- Schema 59: isolated terminal failures are published with the day release.
 GRANT SELECT, INSERT, UPDATE, DELETE ON model_workout_failures TO rai_worker;
 GRANT SELECT ON model_workout_failures TO rai_api;

@@ -8,7 +8,7 @@ usage() {
   cat <<'USAGE'
 usage: scripts/local/test.sh [quick|gate|unit|integration|full|syncperf|swift|simulator|training-ui|simupload|perf|modelperf] [test arguments]
   quick        cached Go unit tests, vet and dependency boundaries (default)
-  gate         cached Go race, vet and boundaries plus isolated PG admin migration tests
+  gate         cached Go race, vet and boundaries plus isolated PG admin migration, role-parity and runtime-role smoke tests
   unit         Go unit tests; accepts -run and package arguments
   integration  fresh local PostgreSQL 18, race enabled; accepts -run/packages
   full         uncached Go race, vet, build, sqlc, full isolated PG regression
@@ -205,9 +205,13 @@ case "$rai_profile" in
       go test ./...
     elif [[ "$rai_profile" == gate ]]; then
       go test -race ./...
-      # Admin migration tests need a real isolated PostgreSQL. Keep them in the
-      # daily gate so migration/schema drift fails here, not only in a full run.
-      pg_tests -v ./internal/admin/
+      # Admin migration/role-parity tests and runtime least-privilege role smoke
+      # tests share one disposable PostgreSQL 18 cluster so schema, roles.sql or
+      # rai_api/rai_worker privilege drift fails in the daily gate.
+      "$rai_root/scripts/test-postgres.sh" bash -euo pipefail -c '
+        go test -race -count=1 -tags=integration -p 1 -timeout=40m -v ./internal/admin/
+        go test -race -count=1 -tags=integration -p 1 -timeout=40m -v -run "^(TestRuntimeRoles|TestHRReferenceV3RuntimeAPIRole)" ./integration
+      '
     else
       go mod verify
       # Race executes unit tests too; avoid a redundant uncached unit pass.
@@ -229,5 +233,5 @@ echo "LOCAL CHECKS: PASS profile=$rai_profile elapsed_seconds=$((SECONDS - rai_s
 if [[ "$rai_profile" == quick ]]; then
   echo 'Scope: Go tests/vet/boundaries and controller safety; PostgreSQL/iOS/device acceptance not run.'
 elif [[ "$rai_profile" == gate ]]; then
-  echo 'Scope: Go race/vet/boundaries plus isolated PG admin migration tests; iOS/device acceptance not run.'
+  echo 'Scope: Go race/vet/boundaries plus isolated PG admin migration, role-parity and runtime-role smoke tests; iOS/device acceptance not run.'
 fi

@@ -176,3 +176,23 @@ for domain in ('sessionrecovery',):
         if not source.name.endswith('_test.go') and any(x in source.read_text() for x in ('time.Now(', 'time.LoadLocation(', 'rand.')):
             raise SystemExit('FAIL: '+domain+' reads ambient state')
 print('PASS: session recovery is a pure independent DTO consumer')
+
+# Runtime least-privilege SQL boundaries:
+# - model_input_receipts is inaccessible to rai_api / rai_worker and must stay
+#   inside SECURITY DEFINER database functions.
+# - rai_commit_typed_model_input must only be invoked through writeTypedModelInput
+#   in model_input.go so PostgreSQL error codes (RA080/RA081/RA082/23505/23514)
+#   are never dropped into generic 503 responses.
+typed_commit_calls = []
+for source in sorted((root / 'internal/storage/postgres').glob('*.go')):
+    if source.name.endswith('_test.go'):
+        continue
+    no_comments = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/', '', source.read_text())
+    if re.search(r'\bmodel_input_receipts\b', no_comments):
+        raise SystemExit('FAIL: postgres storage queries restricted table model_input_receipts directly: ' + str(source))
+    matches = re.findall(r'\brai_commit_typed_model_input\b', no_comments)
+    if matches:
+        typed_commit_calls.append((source.name, len(matches)))
+if typed_commit_calls != [('model_input.go', 1)]:
+    raise SystemExit('FAIL: rai_commit_typed_model_input must only be called once via writeTypedModelInput in model_input.go, found: ' + repr(typed_commit_calls))
+print('PASS: postgres storage keeps model_input_receipts behind SECURITY DEFINER and routes typed model inputs through writeTypedModelInput')

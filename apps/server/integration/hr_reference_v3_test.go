@@ -3,8 +3,10 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -181,5 +183,158 @@ func TestExpiredSettingsDoNotBlockHRHistoryOrDayPublication(t *testing.T) {
 		detail.HeartRateReference.RestingHR.Value == nil || *detail.HeartRateReference.RestingHR.Value != 50 ||
 		detail.HeartRateReference.MaxHR.Value == nil || *detail.HeartRateReference.MaxHR.Value != 195 {
 		t.Fatalf("day publication lost its early effective resting-HR setting or new max: %v", err)
+	}
+}
+
+func TestHRReferenceV3RuntimeAPIRole(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Seed a legacy hr_reference/2 setting (both maxHR and restingHR), matching
+	// the state before a user switches resting HR to automatic health data.
+	legacy := modelinput.Request{
+		ID:            syncing.NewID(),
+		Kind:          "hr_reference",
+		SubjectKey:    "athlete",
+		EffectiveFrom: now.AddDate(0, 0, -60).Format(time.RFC3339),
+		Provenance:    "synthetic legacy",
+		Payload: modelinput.Payload{
+			"maxHR":             190.0,
+			"restingHR":         52.0,
+			"measuredAt":        now.AddDate(0, 0, -90).Format(time.RFC3339),
+			"restingMeasuredAt": now.AddDate(0, 0, -90).Format(time.RFC3339),
+			"method":            "user_entered",
+			"unit":              "bpm",
+		},
+	}
+	if _, err := f.s.CommitModelInput(ctx, f.p, legacy); err != nil {
+		t.Fatalf("seed legacy hr_reference/2: %v", err)
+	}
+
+	runtimeAPI, _, _ := runtimeRoles(t, f)
+	api := httpapi.New(runtimeAPI, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+
+	post := func(reqBody modelinput.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(reqBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", "/v2/model-inputs/hr-references", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+f.enrollment.Token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Switch resting HR to automatic while confirming legacy maxHR via HTTP under rai_api.
+	switchAuto := modelinput.Request{
+		ID:            syncing.NewID(),
+		SchemaVersion: modelinput.SchemaHRReferenceV3,
+		Kind:          "hr_reference",
+		SubjectKey:    "athlete",
+		EffectiveFrom: now.Format(time.RFC3339),
+		Provenance:    "ios_user_entered",
+		Payload: modelinput.Payload{
+			"maxHR":     map[string]any{"value": 190.0, "basis": "user_setting", "method": "user_entered", "unit": "bpm"},
+			"restingHR": map[string]any{"mode": "automatic", "manualValue": nil},
+		},
+	}
+	firstRec := post(switchAuto)
+	if firstRec.Code != 200 {
+		t.Fatalf("POST switch to automatic under rai_api: status=%d body=%s", firstRec.Code, firstRec.Body.String())
+	}
+
+	// A later manual resting HR change should not break idempotent replay of switchAuto.
+	laterManual := modelinput.Request{
+		ID:            syncing.NewID(),
+		SchemaVersion: modelinput.SchemaHRReferenceV3,
+		Kind:          "hr_reference",
+		SubjectKey:    "athlete",
+		EffectiveFrom: now.Format(time.RFC3339),
+		Provenance:    "ios_user_entered",
+		Payload: modelinput.Payload{
+			"restingHR": map[string]any{
+				"mode":        "manual",
+				"manualValue": map[string]any{"value": 55.0, "basis": "user_setting", "method": "user_entered", "unit": "bpm"},
+			},
+		},
+	}
+	if _, err := runtimeAPI.CommitModelInput(ctx, f.p, laterManual); err != nil {
+		t.Fatalf("commit later manual under rai_api: %v", err)
+	}
+
+	// Idempotent retry of the earlier v3 input via HTTP must replay its original receipt via SECURITY DEFINER.
+	retryRec := post(switchAuto)
+	if retryRec.Code != 200 {
+		t.Fatalf("retry switchAuto under rai_api: status=%d body=%s", retryRec.Code, retryRec.Body.String())
+	}
+	if retryRec.Body.String() != firstRec.Body.String() {
+		t.Fatalf("retry receipt mismatch: first=%s retry=%s", firstRec.Body.String(), retryRec.Body.String())
+	}
+
+	// Reusing an existing input ID with different payload must translate RA081 to ErrConflict (HTTP 409), not 503.
+	conflict := switchAuto
+	conflict.Payload = modelinput.Payload{
+		"maxHR": map[string]any{"value": 191.0, "basis": "user_setting", "method": "user_entered", "unit": "bpm"},
+	}
+	if _, err := runtimeAPI.CommitModelInput(ctx, f.p, conflict); !errors.Is(err, modelinput.ErrConflict) {
+		t.Fatalf("same-ID conflicting payload under rai_api: got %v want ErrConflict", err)
+	}
+
+	// Cross-patch invalid HR (maxHR <= active manual restingHR) must return ErrInvalid (HTTP 422).
+	invalid := modelinput.Request{
+		ID:            syncing.NewID(),
+		SchemaVersion: modelinput.SchemaHRReferenceV3,
+		Kind:          "hr_reference",
+		SubjectKey:    "athlete",
+		EffectiveFrom: now.Format(time.RFC3339),
+		Provenance:    "ios_user_entered",
+		Payload: modelinput.Payload{
+			"maxHR": map[string]any{"value": 50.0, "basis": "user_setting", "method": "user_entered", "unit": "bpm"},
+		},
+	}
+	if _, err := runtimeAPI.CommitModelInput(ctx, f.p, invalid); !errors.Is(err, modelinput.ErrInvalid) {
+		t.Fatalf("cross-patch invalid maxHR under rai_api: got %v want ErrInvalid", err)
+	}
+
+	// Switch back to automatic under rai_api and verify GET /v2/analysis/parameters reflects it.
+	backToAuto := modelinput.Request{
+		ID:            syncing.NewID(),
+		SchemaVersion: modelinput.SchemaHRReferenceV3,
+		Kind:          "hr_reference",
+		SubjectKey:    "athlete",
+		EffectiveFrom: now.Format(time.RFC3339),
+		Provenance:    "ios_user_entered",
+		Payload: modelinput.Payload{
+			"restingHR": map[string]any{"mode": "automatic", "manualValue": nil},
+		},
+	}
+	if _, err := runtimeAPI.CommitModelInput(ctx, f.p, backToAuto); err != nil {
+		t.Fatalf("commit back to automatic under rai_api: %v", err)
+	}
+
+	getReq := httptest.NewRequest("GET", "/v2/analysis/parameters", nil)
+	getReq.Header.Set("Authorization", "Bearer "+f.enrollment.Token)
+	getRec := httptest.NewRecorder()
+	api.ServeHTTP(getRec, getReq)
+	if getRec.Code != 200 {
+		t.Fatalf("GET /v2/analysis/parameters under rai_api: status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	var params struct {
+		Saved struct {
+			RestingHR *struct {
+				Mode        string `json:"mode"`
+				ManualValue any    `json:"manualValue"`
+			} `json:"restingHR"`
+		} `json:"savedHRSettings"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &params); err != nil {
+		t.Fatalf("decode parameters: %v", err)
+	}
+	if params.Saved.RestingHR == nil || params.Saved.RestingHR.Mode != "automatic" || params.Saved.RestingHR.ManualValue != nil {
+		t.Fatalf("unexpected saved restingHR after switching to automatic: %+v", params.Saved.RestingHR)
 	}
 }

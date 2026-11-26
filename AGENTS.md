@@ -35,6 +35,7 @@
 ## 代码与模块边界（由 `scripts/check-boundaries.py` 强制）
 
 - **在线图隔离**：`httpapi`、`syncing`、`jobs`、`storage/postgres` 禁止导入 `internal/admin`、`migrations`、`goose`、`internal/runfitness/backtest`、`internal/fitimport`。
+- **最小权限 SQL 边界**：`storage/postgres` 生产代码禁止直接访问 `model_input_receipts`（必须留在 `SECURITY DEFINER` 函数内），且 `rai_commit_typed_model_input` 只能通过 `writeTypedModelInput` 统一调用以保留错误码映射。
 - **领域包纯函数化**：`analysis`、`training`、`workoutfeatures`、`workoutdomain`、`trainingload`、`runfitness`、`trainingeffect`、`lactatethreshold`、`vo2maxexternal`、`recovery`、`readiness`、`sessionrecovery`、`athletemodel`、`runfitness/backtest`、`fitimport` 保持纯计算，禁止 I/O（数据库/网络/文件）、`time.Now(`、`rand.` 及脚本禁止的跨模型依赖。
 - **退役清理**：生产代码禁止导入已退役的 `performance`/`runningability` 包或使用 `v60` 标识符。
 
@@ -43,8 +44,9 @@
 - **修改数据库结构 / SQL**
   1. 已提交的 `apps/server/migrations/*.sql` 不可改动，只能新增编号迁移。
   2. 同步更新 `apps/server/migrations/checksums.json` 与 `postgres.RequiredSchemaVersion`。
-  3. 若新增/变更表、列或 `SECURITY DEFINER` 函数，同步更新 `deploy/postgres/roles.sql`。
+  3. 若新增/变更表、列或 `SECURITY DEFINER` 函数，同步更新 `deploy/postgres/roles.sql`（由 `TestRolesSQLMatchesMigrations` 强制校验与迁移 `GRANT` 一致）。
   4. 修改 schema 或 `queries/` 后重新运行 `sqlc generate`，保持 `internal/storage/postgres/dbgen` 与 `sqlc diff` 一致。
+  5. 新增或修改在线 API 读写路径、存储 SQL 或 Worker 任务时，集成测试须通过 `runtimeRoles(t, f)` 使用最小权限角色（`rai_api` / `rai_worker`）执行被测路径；`f.s`（数据库 owner）仅用于造前置数据与断言落库结果。
 - **修改模型算法、参数或产物契约**
   1. 任何改变 `modelmanifest.Current()` 的改动，必须在 `apps/server/internal/modelrelease/releases.json` 追加新栈并删掉最旧项——**始终只保留 2 项（当前构建栈 + 线上回滚栈）**，严禁覆写已上线条目。
   2. 未完全接入参数哈希的模块（VO₂ 次极量及四个诊断模块）改公式时必须同步改设计字符串或版本号。
@@ -62,7 +64,7 @@
 | 改动范围 | 必跑 / 推荐命令 |
 | --- | --- |
 | 日常快速反馈（Go） | `scripts/local/test.sh quick` 或 `scripts/local/test.sh unit -run ... ./pkg` |
-| Go 完成门禁（必跑，不可用 `quick` 替代） | `scripts/local/test.sh gate`（`gofmt` + `-race` 单测 + `go vet` + 依赖/产品边界 + 隔离 PG18 admin 迁移测试） |
+| Go 完成门禁（必跑，不可用 `quick` 替代） | `scripts/local/test.sh gate`（`gofmt` + `-race` 单测 + `go vet` + 依赖/产品边界 + 隔离 PG18 迁移/权限一致性与 `rai_api`/`rai_worker` 运行时角色冒烟测试） |
 | SQL / 事务 / 存储改动 | 在 `gate` 基础上加跑受影响的 `scripts/local/test.sh integration -run ... ./integration` |
 | 全量后端回归 | `scripts/local/test.sh full`（uncached `-race`、`sqlc diff`、全量隔离 PG18 回归） |
 | OpenAPI 合同改动 | `scripts/local/contracts.sh` |
