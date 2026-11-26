@@ -603,10 +603,16 @@ func TestModelStackDayCachesWorkoutResults(t *testing.T) {
 func TestModelStackDayRecoveryCompleteProductTypeAndBaselineProjection(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	if _, err := f.s.Pool.Exec(ctx, `UPDATE datasets SET synthetic_test=true WHERE id=$1`, f.p.DatasetID); err != nil {
+	// The day release reads the database clock, and a night counts only once
+	// its sleep episode has been over for 90 minutes. Seeding today's 07:00
+	// wake-up in a fixed zone therefore failed whenever the test ran before
+	// 08:30 there; a zone where it is now early afternoon keeps the seeded
+	// night settled and the whole run inside one civil day.
+	zone := afternoonZone(time.Now())
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE datasets SET synthetic_test=true,timezone=$2 WHERE id=$1`, f.p.DatasetID, zone); err != nil {
 		t.Fatal(err)
 	}
-	loc, err := time.LoadLocation("Asia/Shanghai")
+	loc, err := time.LoadLocation(zone)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,4 +705,20 @@ func TestModelStackDayRecoveryCompleteProductTypeAndBaselineProjection(t *testin
 		rec.Value.Sleep.RelativeToBaseline != "below_baseline" {
 		t.Fatalf("unexpected projected component states: hrv=%+v rhr=%+v sleep=%+v", rec.Value.HRV, rec.Value.RHR, rec.Value.Sleep)
 	}
+}
+
+// afternoonZone names the fixed-offset zone in which at falls between 14:00
+// and 15:00. Etc/GMT signs are inverted: Etc/GMT-8 is UTC+8.
+func afternoonZone(at time.Time) string {
+	offset := ((14-at.UTC().Hour())%24 + 24) % 24
+	if offset > 14 {
+		offset -= 24
+	}
+	switch {
+	case offset > 0:
+		return fmt.Sprintf("Etc/GMT-%d", offset)
+	case offset < 0:
+		return fmt.Sprintf("Etc/GMT+%d", -offset)
+	}
+	return "Etc/UTC"
 }
