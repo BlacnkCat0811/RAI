@@ -244,8 +244,16 @@ func TestV4UserSessionInSummaryAndOutcome(t *testing.T) {
 			t.Fatalf("slot under the user session marked %q", s.Outcome)
 		}
 	}
-	if w, got := week(b, "current"), runSeconds(weekSessions(eff, "2026-11-16")); w.PlannedS != got {
-		t.Fatalf("after the test: summary %.0f min, effective sessions %.0f min", w.PlannedS/60, got/60)
+	// The Tuesday session was missed, so the week is replanned: its summary
+	// is what was run on the closed days plus the effective sessions ahead.
+	ahead := []Session{}
+	for _, s := range weekSessions(eff, "2026-11-16") {
+		if s.Date >= "2026-11-20" {
+			ahead = append(ahead, s)
+		}
+	}
+	if w, got := week(b, "current"), 3300+runSeconds(ahead); w.PlannedS != got {
+		t.Fatalf("after the test: summary %.0f min, run plus sessions ahead %.0f min", w.PlannedS/60, got/60)
 	}
 }
 

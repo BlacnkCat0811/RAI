@@ -30,6 +30,10 @@ import Testing
     #expect(a.goal?.assessment == "ambitious" && a.goal?.daysToRace == 81 && a.goal?.racePace == 299)
     let sessions = plan["effective"]["sessions"].list.map(ProductSession.init)
     #expect(sessions[0].title == "阈值跑" && sessions[0].outcome == "missed" && !sessions[0].adapted)
+    // A session that was not run carries no label; the other outcomes do.
+    #expect(AdaptivePlanText.outcome("missed") == nil)
+    #expect(AdaptivePlanText.outcome("done") == "已完成" && AdaptivePlanText.outcome("partial") == "部分完成"
+      && AdaptivePlanText.outcome("extra") == "计划外训练")
     #expect(sessions[1].adapted && sessions[1].changedFrom.string("reasonCode") == "missed_key_session_moved")
     // Without a focus the legacy title stays.
     #expect(sessions[2].title == "长距离跑")

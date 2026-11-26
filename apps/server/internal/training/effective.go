@@ -241,10 +241,20 @@ func cloneSession(s Session) Session {
 // slot it replaces that day (reason user_key_session_day). The REST slot
 // itself then has no outcome: a run that day is the user's session, not an
 // unplanned one. Bases without that reason are unaffected.
+//
+// The same holds for the other user-fixed running sessions (EASY, LONG,
+// RECOVERY) over a REST slot with reason user_session_day (training_plan/v4.6
+// on). Bases from earlier revisions never carry that reason, so their merged
+// projection is unchanged.
 func moveUserKeyOutcomes(sessions []Session) {
+	moveUserOutcomes(sessions, "user_key_session_day", func(t string) bool { return t == "TEMPO" || t == "INTERVAL" })
+	moveUserOutcomes(sessions, "user_session_day", func(t string) bool { return t != "REST" && t != "RACE" })
+}
+
+func moveUserOutcomes(sessions []Session, reason string, owns func(string) bool) {
 	rest := map[string]int{}
 	for i, s := range sessions {
-		if s.Type == "REST" && s.Origin == "generated" && s.Outcome != "" && slices.Contains(s.Reasons, "user_key_session_day") {
+		if s.Type == "REST" && s.Origin == "generated" && s.Outcome != "" && slices.Contains(s.Reasons, reason) {
 			rest[s.Date] = i
 		}
 	}
@@ -253,7 +263,7 @@ func moveUserKeyOutcomes(sessions []Session) {
 	}
 	for i, s := range sessions {
 		j, ok := rest[s.Date]
-		if !ok || s.Status != "scheduled" || (s.Type != "TEMPO" && s.Type != "INTERVAL") || (s.Origin != "user_added" && !s.Modified) {
+		if !ok || s.Status != "scheduled" || !owns(s.Type) || (s.Origin != "user_added" && !s.Modified) {
 			continue
 		}
 		sessions[i].Outcome = sessions[j].Outcome

@@ -81,9 +81,16 @@ func week(b Base, detail string) WeekSummary {
 }
 
 // next feeds a generation's output back as the next day's previous base.
+// next is the Worker's input for asOf after publishing b: the base's sessions
+// from 42 days before asOf on (loadTrainingPrevious) and its week summaries.
 func next(in Context, b Base, asOf string) Context {
 	in.AsOf = asOf
-	in.PreviousSessions = b.Sessions
+	in.PreviousSessions = []Session{}
+	for _, s := range b.Sessions {
+		if s.Date >= day(asOf, -42) {
+			in.PreviousSessions = append(in.PreviousSessions, s)
+		}
+	}
 	in.PreviousWeeks = b.Weeks
 	return in
 }

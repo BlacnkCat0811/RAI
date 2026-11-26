@@ -220,7 +220,7 @@ struct AdaptivePlanCard: View {
         }
       } else {
         CardHeading(title: "自适应训练", icon: "figure.run")
-        Text("没有设置比赛目标，根据你最近的训练情况每周自动安排。").font(.subheadline)
+        Text("没有设置比赛目标，根据你的训练完成情况与恢复状态每日调整。").font(.subheadline)
           .foregroundStyle(RAIColors.secondary)
         if let goal = plan.goal, goal.completed {
           Text("目标比赛已结束，已回到日常训练。").font(.caption).foregroundStyle(RAIColors.secondary)
@@ -315,7 +315,7 @@ struct SessionCard: View {
         Text(DateOnly.display(session.date)).font(.caption).foregroundStyle(RAIColors.secondary)
         Spacer()
         if let outcome = AdaptivePlanText.outcome(session.outcome) {
-          RAITag(text: outcome, tone: session.outcome == "missed" ? .emphasis : .neutral)
+          RAITag(text: outcome, tone: .neutral)
         }
         if session.modified {
           RAITag(text: "已调整", tone: .emphasis)
@@ -458,8 +458,12 @@ func reasonText(_ reason: String) -> String {
     "user_key_session_spacing": "能力测试前后安排低强度恢复",
     "user_key_session_budget": "为能力测试预留本周训练量",
     "user_key_session_exceeds_budget": "手动强度课已超过本周预算，自动训练已减少，请结合恢复情况调整",
+    "user_session_day": "今天已安排你手动添加或改期的训练",
+    "user_session_budget": "为你手动安排的训练预留本周训练量",
+    "user_session_exceeds_budget": "手动安排的训练已超过本周预算，自动训练已全部让出，请结合恢复情况调整",
+    "daily_schedule_rebalanced": "根据本周训练完成情况，自动重排剩余训练日",
     // Adaptive plan (training_plan/v4).
-    "mode_fitness": "没有比赛目标：根据近期训练情况每周自动安排", "mode_race": "按比赛日期倒排训练阶段",
+    "mode_fitness": "没有比赛目标：根据训练完成情况与恢复状态每日调整", "mode_race": "按比赛日期倒排训练阶段",
     "week_state_start": "本周按近期训练量起步", "week_state_progress": "上周完成良好，本周小幅加量",
     "week_state_hold": "本周维持训练量", "week_state_recover": "本周为恢复周，降低训练量",
     "week_state_regress": "上周完成较少，回到近期实际水平", "week_state_return": "训练中断后逐步恢复",
@@ -507,6 +511,9 @@ func adaptationText(_ s: ProductSession) -> String? {
   case "session_recovery_reschedule":
     return c.string("date") == s.date ? "上次训练的恢复还没结束，原定的\(was)已调整。" : "按恢复时间后移到这一天\(original)。"
   case "extra_volume_rebalanced": return "本周已多跑，这次训练由 \(minutes) 分钟调整。"
+  case "daily_schedule_rebalanced":
+    return c.string("type") == "REST"
+      ? "前序训练未按原计划完成，已安排到这一天。" : "根据本周实际训练进度，由 \(minutes) 分钟调整。"
   default: return nil
   }
 }
@@ -853,7 +860,7 @@ struct SessionEditor: View {
             }.raiFormRow()
           }
           if operation == "skip" {
-            Section { Text("这次训练会保留在计划里，并标记为已跳过。").foregroundStyle(RAIColors.primary) }.raiFormRow()
+            Section { Text("这次训练会保留在计划里并标记为已跳过，本周不会再补排。").foregroundStyle(RAIColors.primary) }.raiFormRow()
           }
           if operation == "add" {
             Section {
@@ -870,7 +877,7 @@ struct SessionEditor: View {
             } header: {
               Text("训练内容")
             } footer: {
-              Text("距离和时长至少填一项。")
+              Text("距离和时长至少填一项。手动安排的训练计入本周训练量，自动训练会相应减少。")
             }.raiFormRow()
           }
         }.disabled(model.loading || model.pending != nil)

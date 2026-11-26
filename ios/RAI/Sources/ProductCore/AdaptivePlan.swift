@@ -145,8 +145,11 @@ public enum AdaptivePlanText {
   public static func category(_ c: String) -> String {
     ["5k": "5 公里", "10k": "10 公里", "half": "半程马拉松", "marathon": "全程马拉松"][c] ?? "比赛"
   }
+  /// Label of a day's outcome. A missed session carries no label: the server
+  /// still reports `missed` (the watch schedule leaves such sessions out), but
+  /// the plan does not mark sessions that were not run.
   public static func outcome(_ o: String) -> String? {
-    ["done": "已完成", "partial": "部分完成", "missed": "未完成", "extra": "计划外训练"][o]
+    ["done": "已完成", "partial": "部分完成", "extra": "计划外训练"][o]
   }
   /// "1:45:00" or "45:00" → seconds; nil when the text is not a duration.
   public static func seconds(_ text: String) -> Double? {

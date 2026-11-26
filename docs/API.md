@@ -276,10 +276,17 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   否则 `422 invalid_training_config`）。比赛课 `durationS` 最长 24 小时（随目标成绩），其他课次最长 6 小时。
   覆盖日期须在当前窗口内（`422 training_date_out_of_range`），v4 计划的覆盖会排队重算。
 - v4 有效版本新增：`asOf`、`windowStart`、`mode`（`race`／`fitness`）、`weeks[]`（`index/startDate/detail(past|current|next|outline)/
-  phase/state/levelS/budgetS/plannedS/actualS/hardFocus/reasonCodes` 等）、`goalStatus`（`category/phase/daysToRace/prepStartDate/
+  phase/state/levelS/budgetS/plannedS/targetS/actualS/hardFocus/reasonCodes` 等）、`goalStatus`（`category/phase/daysToRace/prepStartDate/
   targetTimeS/predictedTimeS/gapRatio/assessment/racePaceSPerKM/completed/reasonCodes`）；课次新增 `focus`、`purpose`、
-  `changedFrom`（`date/type/focus/durationS/reasonCode`）、`outcome`（用户添加或改期的强度课在有效版本上带当天的 `outcome`，其下的生成休息槽不再标 `extra`）。生成的跑步课 `durationS ≥ 1800`，`distanceM` 为按区间配速的估计；
+  `changedFrom`（`date/type/focus/durationS/reasonCode`）、`outcome`（用户添加或改期的课在有效版本上带当天的 `outcome`，其下的生成休息槽——
+  `user_key_session_day`（强度课）或 `user_session_day`（其他课型，`training_plan/v4.6` 起）——不再标 `extra`）。生成的跑步课 `durationS ≥ 1800`，`distanceM` 为按区间配速的估计；
   轻松跑与长距离也可带 `steps`。字段均为增量，v3 计划的响应不变
+- 周摘要口径（`training_plan/v4.6`）：本周按计划执行时 `plannedS` 为本周课表（含手动课）时长之和；本周偏离计划进入重排后为
+  “已过去日子的计入量（实跑；与计划相差不超过 10 分钟且无漏跑时取计划量）+ 今天起的有效课时”，已被重排吸收的漏跑课不重复计入，
+  主动跳过／取消的课不计入。`targetS` 为本周至今计划量的最大值，仅在高于 `plannedS` 时出现；下周决策的完成率分母取
+  `max(targetS, plannedS)`。新增原因码：`daily_schedule_rebalanced`（因漏跑、欠量、提前跑或用户改动重排剩余训练日，课次 `changedFrom` 与周 `reasonCodes`）、
+  `user_session_day`、`user_session_budget`（为手动轻松／长距离／恢复课让出预算）、`user_session_exceeds_budget`（手动课超出周预算，计划级建议）。
+  `outcome: missed` 仍照常返回（手表课表据此排除），App 不再展示“未完成”标签
 - 手表结构（OpenAPI 1.30.0）：当前计划类响应（建计划、`plans/current`、`plans/{id}`、`changes`、`overrides`、`effective`）里，
   `status=scheduled`、非休息、`outcome` 不是 `done`／`missed`、日期不早于 `asOf`（v3 计划无 `asOf`，全部可排课次）的课次带可选
   `watchWorkout`（`planID/displayName/activity/location/warmup/blocks/cooldown/completion`）。分段按 `steps` 展开：首个 `warmup` 与末个

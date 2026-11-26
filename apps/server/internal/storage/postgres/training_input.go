@@ -557,9 +557,11 @@ func trainingFocusPaceSignals(r rf.State, res rf.TrainingPaceResult, evalDay str
 	return out
 }
 
-// loadTrainingPrevious supplies a v4 plan with its current base: the days
-// before AsOf (frozen) and the week decisions already taken, plus the user's
-// active overrides, which adaptation must leave in place.
+// loadTrainingPrevious supplies a v4 plan with its current base: every day
+// from 42 days before AsOf on and the week decisions already taken, plus the
+// user's active overrides, which adaptation must leave in place. Days before
+// AsOf are frozen; today's day is frozen once today has a run; later days keep
+// the content an override on them was made against.
 func loadTrainingPrevious(ctx context.Context, q trainingDB, dataset string, p training.Plan, c *training.Context) error {
 	var b []byte
 	err := q.QueryRow(ctx, `SELECT b.base FROM training_plans p JOIN training_base_versions b ON b.dataset_id=p.dataset_id AND b.plan_id=p.id AND b.id=p.current_base_id
@@ -584,7 +586,7 @@ func loadTrainingPrevious(ctx context.Context, q trainingDB, dataset string, p t
 	}
 	from := asOf.AddDate(0, 0, -42).Format("2006-01-02")
 	for _, s := range base.Sessions {
-		if s.Date >= from && s.Date < c.AsOf {
+		if s.Date >= from {
 			c.PreviousSessions = append(c.PreviousSessions, s)
 		}
 	}

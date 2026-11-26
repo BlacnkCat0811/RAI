@@ -108,14 +108,19 @@ func V3Parameters() CoachParameters {
 // revision); the next week is a preview decided again when it begins; outline
 // weeks (race mode only) carry the phase and a projected volume.
 type WeekSummary struct {
-	Index          int      `json:"index"`
-	Start          string   `json:"startDate"`
-	Detail         string   `json:"detail"` // past | current | next | outline
-	Phase          string   `json:"phase"`  // fitness | pre | base | build | peak | taper | race | post
-	State          string   `json:"state"`  // start | progress | hold | recover | regress | return | taper | race | post | untracked | projected
-	LevelS         float64  `json:"levelS"`
-	BudgetS        float64  `json:"budgetS"`
-	PlannedS       float64  `json:"plannedS"`
+	Index    int     `json:"index"`
+	Start    string  `json:"startDate"`
+	Detail   string  `json:"detail"` // past | current | next | outline
+	Phase    string  `json:"phase"`  // fitness | pre | base | build | peak | taper | race | post
+	State    string  `json:"state"`  // start | progress | hold | recover | regress | return | taper | race | post | untracked | projected
+	LevelS   float64 `json:"levelS"`
+	BudgetS  float64 `json:"budgetS"`
+	PlannedS float64 `json:"plannedS"`
+	// TargetS is the most the current week has planned so far, recorded only
+	// while it exceeds PlannedS (sessions skipped, cancelled or not made up).
+	// The next week decision measures completion against max(TargetS,
+	// PlannedS), so giving sessions up never raises the completion ratio.
+	TargetS        float64  `json:"targetS,omitempty"`
 	ActualS        *float64 `json:"actualS,omitempty"`
 	PeakS          float64  `json:"peakS,omitempty"`
 	Focus          string   `json:"focus,omitempty"`
