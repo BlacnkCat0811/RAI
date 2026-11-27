@@ -1301,14 +1301,6 @@ func SourceCategory(bundleID string) string {
 	}
 }
 
-func SplitDistanceFromSplits(splits []Split) float64 {
-	var d float64
-	for _, s := range splits {
-		d += s.DistanceM
-	}
-	return d
-}
-
 func max64(a, b int64) int64 {
 	if a > b {
 		return a

@@ -2,11 +2,8 @@ package syncing
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"sort"
-	"strings"
 )
 
 // RAI Workout Source Policy V1 (UA1-R3B).
@@ -56,16 +53,6 @@ func SourcePolicyOutcome(classification string) string {
 		return outcome
 	}
 	return SourceOutcomeUnclassified
-}
-
-func SourcePolicyReason(outcome string) string {
-	switch outcome {
-	case SourceOutcomeEligible:
-		return SourceReasonEligible
-	case SourceOutcomeExcluded:
-		return SourceReasonExcluded
-	}
-	return SourceReasonUnclassified
 }
 
 // SourcePolicyDevice mirrors the minimal HealthKit device descriptor used by
@@ -121,23 +108,6 @@ func (e SourcePolicyEvidence) Validate() error {
 		}
 	}
 	return nil
-}
-
-// WorkoutIdentitySHA256 is the only Workout identity that may appear in
-// exclusion evidence. The raw Workout UUID never leaves the protected channel
-// for an excluded Workout.
-func WorkoutIdentitySHA256(workoutID string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(workoutID)))
-	return hex.EncodeToString(sum[:])
-}
-
-// InventorySHA256 commits to a bounded inventory membership set. Callers pass
-// identity hashes; ordering is normalised so a permutation cannot change the
-// manifest identity.
-func InventorySHA256(identityHashes []string) string {
-	sorted := append([]string{}, identityHashes...)
-	sort.Strings(sorted)
-	return BundleDigest(policyCanonical(sorted))
 }
 
 // policyCanonical re-encodes v through encoding/json with json.Number preserved

@@ -18,8 +18,6 @@ const (
 	UnknownBurdenMaxV3 = .15
 )
 
-func ScopeV3For(stack string) string { return "model/" + stack + "/athlete/readiness/v3" }
-
 func DefaultV3Config(tz string) Config {
 	c := DefaultConfig(tz)
 	c.Policy = PolicyV3

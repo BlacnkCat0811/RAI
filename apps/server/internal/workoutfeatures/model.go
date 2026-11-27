@@ -125,8 +125,6 @@ func StackID() string         { return stackID() }
 // The policy is a constant, so its identity is computed once.
 var stackID = sync.OnceValue(func() string { return "features-v1-" + DefaultPolicy().Hash()[:12] })
 
-func Scope(id string) string { return "model/" + StackID() + "/workout/" + id }
-
 type FactRef struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`

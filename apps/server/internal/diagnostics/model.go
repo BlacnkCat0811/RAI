@@ -329,17 +329,6 @@ func medianFloat64(values []float64) *float64 {
 	return ptr((clean[mid-1] + clean[mid]) / 2)
 }
 
-func meanFloat64(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	var sum float64
-	for _, v := range values {
-		sum += v
-	}
-	return sum / float64(len(values))
-}
-
 // Sentinel errors. Eligibility shortfalls that are expected on ordinary
 // evidence return a typed result with StatusInsufficient instead of an error;
 // errors are reserved for malformed or non-finite input.

@@ -433,8 +433,6 @@ func adverse(f DailyHealthFeatures, b DailyBaseline, target SleepTargetValue) (b
 	return zh > 1, zr > 1, sh
 }
 
-func ScopeV2For(stack, day string) string { return "model/" + stack + "/athlete/recovery/v2/" + day }
-
 // v2CoverageComplete applies the same daily-coverage gate as v1. A missing or
 // stale complete row must not produce a full recovery score even when the
 // individual feature values happen to be present.

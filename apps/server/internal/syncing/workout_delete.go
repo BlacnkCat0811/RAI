@@ -19,11 +19,3 @@ type WorkoutDeleteReceipt struct {
 	AlreadyDeleted bool   `json:"alreadyDeleted"`
 	CommitRevision int64  `json:"commitRevision"`
 }
-
-func (r WorkoutDeleteRequest) Validate() error {
-	if !ValidID(r.DatasetID) || !ValidID(r.DatasetEpoch) ||
-		!ValidID(r.CollectorEpoch) || !ValidID(r.WorkoutID) || len(r.Reason) > 128 {
-		return Fail(422, "unsupported_payload")
-	}
-	return nil
-}
