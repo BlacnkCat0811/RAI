@@ -27,6 +27,9 @@ func (s *Store) StartTrainingRun(ctx context.Context, l Lease, in training.Input
 		return "", e
 	}
 	defer tx.Rollback(ctx)
+	if e = workerLockWait(ctx, tx); e != nil {
+		return "", e
+	}
 	if e = trainingLock(ctx, tx, l.DatasetID); e != nil {
 		return "", e
 	}
@@ -46,6 +49,9 @@ func (s *Store) PublishTraining(ctx context.Context, l Lease, id string, in trai
 		return "", e
 	}
 	defer tx.Rollback(ctx)
+	if e = workerLockWait(ctx, tx); e != nil {
+		return "", e
+	}
 	if e = trainingLock(ctx, tx, l.DatasetID); e != nil {
 		return "", e
 	}
