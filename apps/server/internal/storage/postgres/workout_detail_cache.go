@@ -93,22 +93,6 @@ func detailFactsKey(ctx context.Context, tx pgx.Tx, p syncing.Principal, id stri
 	return p.DatasetID + "|" + epoch + "|" + strings.ToLower(id) + "|" + strconv.FormatInt(generation, 10) + "|" + routes, nil
 }
 
-// peekWorkoutFacts returns the cached facts for key, or nil; it never loads.
-func peekWorkoutFacts(key string) *workoutDetailData {
-	detailCache.Lock()
-	defer detailCache.Unlock()
-	el, ok := detailCache.entries[key]
-	if !ok {
-		return nil
-	}
-	e := el.Value.(*detailCacheEntry)
-	if time.Since(e.at) >= detailCacheTTL {
-		return nil
-	}
-	detailCache.order.MoveToFront(el)
-	return e.facts
-}
-
 // cachedWorkoutFacts returns the Workout's facts as loadWorkoutFactsTx reads
 // them in tx's snapshot. Concurrent requests for the same key share one load.
 // The result is shared: callers take overlayCopy and never modify facts.

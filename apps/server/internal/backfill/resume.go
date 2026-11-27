@@ -1,7 +1,5 @@
 package backfill
 
-import "fmt"
-
 // Resume rebuilds the request's block plan and removes blocks whose full
 // identity matches a completed block. Unfinished blocks keep the plan-produced
 // identity byte for byte. A duplicate, out-of-range or drifted completion (or an
@@ -85,26 +83,4 @@ func Cancel(blocks []Block) []Block {
 		}
 	}
 	return out
-}
-
-// ValidateCompleted checks that a completed block is internally well-formed.
-// It is intentionally independent of any request; Resume performs identity
-// matching against the request.
-func ValidateCompleted(block Block) error {
-	if block.Index < 0 {
-		return fmt.Errorf("%w: negative block index", ErrInvalidRequest)
-	}
-	if _, err := parseDay(block.From); err != nil {
-		return fmt.Errorf("%w: block from must be YYYY-MM-DD", ErrInvalidRequest)
-	}
-	if _, err := parseDay(block.Through); err != nil {
-		return fmt.Errorf("%w: block through must be YYYY-MM-DD", ErrInvalidRequest)
-	}
-	if len(block.InputHash) != 64 {
-		return fmt.Errorf("%w: block inputHash must be 64 hex characters", ErrInvalidRequest)
-	}
-	if block.TargetAsOf == "" {
-		return fmt.Errorf("%w: block targetAsOf is required", ErrInvalidRequest)
-	}
-	return nil
 }

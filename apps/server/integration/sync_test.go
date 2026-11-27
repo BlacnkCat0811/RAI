@@ -10,10 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"rai/server/internal/admin"
 	"rai/server/internal/storage/postgres"
 	"rai/server/internal/syncing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const kind = "HKQuantityTypeIdentifierHeartRate"
@@ -83,13 +84,6 @@ func setupWithMigration(t *testing.T, migrate func(context.Context, string) erro
 		t.Fatal(err)
 	}
 	return &fixture{s: s, enrollment: enrollment, p: p}
-}
-func sample(id string, value float64) syncing.Event {
-	stamp := int64(1793059200000001)
-	return syncing.Event{Op: "upsert", Kind: "sample", Type: kind, UUID: id, StartUs: &stamp, EndUs: &stamp, Quantity: &syncing.Quantity{Value: value, Unit: "count/min"}, Source: &syncing.Source{BundleID: "synthetic.test"}}
-}
-func deleted(id string) syncing.Event {
-	return syncing.Event{Op: "delete", Kind: "sample", Type: kind, UUID: id}
 }
 func requireCode(t *testing.T, err error, code string) {
 	t.Helper()

@@ -81,18 +81,6 @@ func (f v6Fixture) marshal(t *testing.T) []byte {
 	return raw
 }
 
-func (f v6Fixture) stream(t *testing.T, sampleType string) map[string]any {
-	t.Helper()
-	for _, item := range f.payload["streams"].([]any) {
-		stream := item.(map[string]any)
-		if stream["type"] == sampleType {
-			return stream
-		}
-	}
-	t.Fatalf("stream %s missing", sampleType)
-	return nil
-}
-
 func v6UUID(datasetID, workoutID, sampleType, kind string, ordinal int) string {
 	return V6FactUUID(datasetID, workoutID, sampleType, kind, ordinal)
 }

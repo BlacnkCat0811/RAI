@@ -291,25 +291,3 @@ func researchStatusValid(s diag.Status) bool {
 	}
 	return false
 }
-
-func researchSupportLevel(confidence float64) diag.SupportLevel {
-	switch {
-	case confidence >= 0.4:
-		return diag.SupportHigh
-	case confidence >= 0.2:
-		return diag.SupportModerate
-	case confidence > 0:
-		return diag.SupportLow
-	}
-	return diag.SupportNone
-}
-
-func researchFraction(v float64) float64 {
-	if v < 0 || v != v {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}

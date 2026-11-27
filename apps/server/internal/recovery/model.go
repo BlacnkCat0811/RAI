@@ -93,8 +93,7 @@ func Hash(v any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func (c Config) Hash() string     { return Hash(c) }
-func Scope(tz, day string) string { return "daily/recovery/v1/" + Hash(tz)[:16] + "/" + day }
+func (c Config) Hash() string { return Hash(c) }
 
 type Day struct {
 	Date         string   `json:"date"`

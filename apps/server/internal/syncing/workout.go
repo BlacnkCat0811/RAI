@@ -1,8 +1,6 @@
 package syncing
 
 import (
-	"bytes"
-	"encoding/json"
 	"math"
 )
 
@@ -199,48 +197,6 @@ func validateWorkoutEvents(events []WorkoutEvent, start, end int64) error {
 		if event.Type == nil || *event.Type < 1 || *event.Type > math.MaxInt32 || event.StartUs == nil || event.EndUs == nil ||
 			*event.StartUs < start || *event.EndUs > end || *event.StartUs > *event.EndUs {
 			return bad()
-		}
-	}
-	return nil
-}
-
-// DecodeJSON already rejects unknown and duplicate fields recursively. This
-// additionally rejects explicit null and missing nested quantity values, which
-// encoding/json would otherwise turn into valid-looking zero values.
-func validateWorkoutJSON(raw json.RawMessage) error {
-	var object map[string]json.RawMessage
-	if json.Unmarshal(raw, &object) != nil || object == nil {
-		return Fail(422, "unsupported_payload")
-	}
-	for _, raw := range object {
-		if bytes.Equal(raw, []byte("null")) {
-			return Fail(422, "unsupported_payload")
-		}
-	}
-	for _, key := range []string{"totalDistance", "totalEnergyBurned", "sum", "average", "minimum", "maximum", "lapLength"} {
-		if raw, ok := object[key]; ok {
-			var q map[string]json.RawMessage
-			if json.Unmarshal(raw, &q) != nil || q["value"] == nil || bytes.Equal(q["value"], []byte("null")) {
-				return Fail(422, "unsupported_payload")
-			}
-		}
-	}
-	for _, key := range []string{"statistics", "events", "activities"} {
-		if raw, ok := object[key]; ok {
-			var items []json.RawMessage
-			if json.Unmarshal(raw, &items) != nil {
-				return Fail(422, "unsupported_payload")
-			}
-			for _, item := range items {
-				if err := validateWorkoutJSON(item); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	if raw, ok := object["configuration"]; ok {
-		if err := validateWorkoutJSON(raw); err != nil {
-			return err
 		}
 	}
 	return nil

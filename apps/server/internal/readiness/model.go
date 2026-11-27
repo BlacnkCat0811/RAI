@@ -75,7 +75,6 @@ func Hash(v any) string {
 	return hex.EncodeToString(h[:])
 }
 func (c Config) Hash() string { return Hash(c) }
-func Scope(tz string) string  { return "instant/readiness/v1/" + Hash(tz)[:16] + "/current" }
 
 type RecoveryEvidence struct {
 	Model      string   `json:"model"`

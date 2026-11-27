@@ -13,10 +13,6 @@ type SourceDescriptor struct {
 	DescriptorHash string `json:"descriptorHash"`
 }
 
-func Epoch(d SourceDescriptor) string { return Hash(d) }
-
-func SameEpoch(a, b string) bool { return a != "" && a == b }
-
 // PoolSupportCap caps cross-epoch support at 0.4 until an independent
 // calibration exists. It never asserts that the epochs are comparable.
 func PoolSupportCap(sameEpoch, calibrated bool) float64 {
@@ -95,28 +91,4 @@ func SuspectedMislabel(segs []SourceSample) bool {
 		}
 	}
 	return false
-}
-
-// QualityFlags records route/speed disagreement and source conflicts without
-// reclassifying the workout's sport.
-func QualityFlags(segs []SourceSample) []string {
-	out := []string{}
-	for _, x := range segs {
-		if x.SourceConflict {
-			out = append(out, "source_conflict")
-		}
-		if x.SpeedMPS != nil && x.RouteSpeedMPS != nil && *x.RouteSpeedMPS > 0 {
-			diff := abs(*x.SpeedMPS-*x.RouteSpeedMPS) / *x.RouteSpeedMPS
-			if diff > .05 {
-				out = append(out, "route_speed_mismatch")
-			}
-		}
-	}
-	return dedupe(out)
-}
-func abs(v float64) float64 {
-	if v < 0 {
-		return -v
-	}
-	return v
 }

@@ -1630,16 +1630,6 @@ func dedupe(xs []string) []string {
 	return out
 }
 
-func (g *v4) plannedS(week []Session) float64 {
-	sum := 0.0
-	for _, s := range week {
-		if s.Type != "REST" && s.Type != "RACE" {
-			sum += s.DurationS
-		}
-	}
-	return sum
-}
-
 func (g *v4) run() (Base, error) {
 	p := g.p
 	out := Base{Sessions: []Session{}, Recommendations: []string{}, AsOf: g.in.AsOf, Mode: "fitness"}

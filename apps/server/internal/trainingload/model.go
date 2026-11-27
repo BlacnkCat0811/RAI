@@ -29,8 +29,6 @@ const (
 	MaxRecomputeDays = 552
 )
 
-func Scope(workout string) string { return "model/" + wf.StackID() + "/workout_load/" + workout }
-func StateScope() string          { return "model/" + wf.StackID() + "/athlete/load" }
 func ConfigHash() string {
 	return Hash(struct {
 		Model, State, Exposure                               string
