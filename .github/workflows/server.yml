@@ -61,6 +61,8 @@ jobs:
           CGO_ENABLED=0 go build -o /tmp/rai-worker ./cmd/rai
       - name: Enforce online dependency boundaries
         run: python3 ../../scripts/check-boundaries.py
+      - name: Enforce product boundaries (iOS sources)
+        run: python3 ../../scripts/check-product-boundaries.py
       - name: Verify sqlc generated code
         run: |
           curl --fail --silent --show-error --location \
@@ -68,5 +70,6 @@ jobs:
             --output "$RUNNER_TEMP/sqlc.tar.gz"
           echo "497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  $RUNNER_TEMP/sqlc.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/sqlc.tar.gz" -C "$RUNNER_TEMP" sqlc
-          "$RUNNER_TEMP/sqlc" generate
-          git diff --exit-code -- internal/storage/postgres/dbgen
+          # diff also reports generated files that are missing or untracked,
+          # which `git diff` after generate would not.
+          "$RUNNER_TEMP/sqlc" diff --no-remote
