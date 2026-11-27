@@ -124,8 +124,12 @@ func runWorkoutIngests(ctx context.Context, q Queue, log *slog.Logger) {
 			recoverExpired()
 		default:
 		}
-		outcome, err := ingest.ProcessNextWorkoutIngest(ctx)
-		if err != nil {
+		outcome, err := processIngest(ctx, ingest)
+		if errors.Is(err, errIngestPanic) {
+			// The claimed row keeps its lease; expiry recovery retries it and
+			// the attempt limit ends it.
+			log.Error("workout_ingest_panic", "component", "worker", "status", "FAILED")
+		} else if err != nil {
 			if ctx.Err() == nil {
 				log.Warn("workout_ingest_processing_failed", "reason", "database_unavailable")
 			}
@@ -143,13 +147,59 @@ func runWorkoutIngests(ctx context.Context, q Queue, log *slog.Logger) {
 	}
 }
 
+var errIngestPanic = errors.New("workout ingest panic")
+
+// processIngest keeps a panic in one Workout import from stopping the process.
+func processIngest(ctx context.Context, ingest WorkoutIngestQueue) (outcome syncing.WorkoutIngestOutcome, err error) {
+	defer func() {
+		if recover() != nil {
+			outcome, err = syncing.WorkoutIngestOutcome{}, errIngestPanic
+		}
+	}()
+	return ingest.ProcessNextWorkoutIngest(ctx)
+}
+
 // Process is also the deterministic single-claim integration/administrative
 // harness. Algorithms remain in analysis; storage owns publication transactions.
 //
 // Production callers must pass one explicit as-of instant so the claimed job is
 // evaluated against the same moment as day advancement.
 func Process(ctx context.Context, q Queue, l analysis.Lease, log *slog.Logger, asOf time.Time) {
+	defer recoverJob(ctx, q, l, log)
 	processWithRenewal(ctx, q, l, log, 20*time.Second, asOf)
+}
+
+// generateTraining turns a generator panic into a non-retryable failure that
+// FailTraining records against this run.
+func generateTraining(c training.Context) (b training.Base, err error) {
+	defer func() {
+		if recover() != nil {
+			b, err = training.Base{}, training.ErrGeneratorFailed
+		}
+	}()
+	return training.Generate(c)
+}
+
+// recoverJob keeps a panic in one job (a bug hit by one dataset's input) from
+// stopping the process. Without it the restarted worker claims the same job
+// again and every other job waits behind the crash loop. The job is failed
+// without retry; the panic value is not logged, it may carry input values.
+func recoverJob(ctx context.Context, q Queue, l analysis.Lease, log *slog.Logger) {
+	if recover() == nil {
+		return
+	}
+	failCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	var err error
+	if tq, ok := q.(TrainingQueue); ok && l.Kind == "training.plan" {
+		err = tq.FailTraining(failCtx, l, "", training.ErrGeneratorFailed)
+	} else {
+		err = q.FailAnalysis(failCtx, l, "", "analysis_invalid_input", false)
+	}
+	if err != nil {
+		log.Warn("job_panic_record_failed", "component", "worker", "reason", "database_unavailable")
+	}
+	log.Error("job_panic", "component", "worker", "kind", l.Kind, "job_hash", logIdentity(l.ID), "status", "FAILED")
 }
 func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slog.Logger, renewEvery time.Duration, at time.Time) {
 	elapsed := func() time.Duration { return time.Since(at) }
@@ -215,7 +265,7 @@ func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slo
 			var base training.Base
 			if err == nil && in.Generation == l.TargetGeneration {
 				stage = "generate"
-				base, err = training.Generate(in.Context)
+				base, err = generateTraining(in.Context)
 			}
 			if err == nil {
 				stage = "publish"

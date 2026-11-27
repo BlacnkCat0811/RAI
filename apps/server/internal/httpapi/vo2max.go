@@ -17,7 +17,7 @@ func (a *API) vo2Upload(w http.ResponseWriter, r *http.Request, p syncing.Princi
 	defer release()
 	lease, err := a.store.AcquireUpload(r.Context(), p)
 	if err != nil {
-		return dailyAPIError(err)
+		return err
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -30,7 +30,7 @@ func (a *API) vo2Upload(w http.ResponseWriter, r *http.Request, p syncing.Princi
 	}
 	receipt, err := a.store.CommitVO2(r.Context(), p, raw, lease)
 	if err != nil {
-		return dailyAPIError(err)
+		return err
 	}
 	respond(w, 200, json.RawMessage(receipt))
 	return nil
@@ -38,7 +38,7 @@ func (a *API) vo2Upload(w http.ResponseWriter, r *http.Request, p syncing.Princi
 func (a *API) vo2Coverage(w http.ResponseWriter, r *http.Request, p syncing.Principal) error {
 	c, err := a.store.VO2Coverage(r.Context(), p)
 	if err != nil {
-		return dailyAPIError(err)
+		return err
 	}
 	respond(w, 200, c)
 	return nil

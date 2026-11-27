@@ -279,6 +279,20 @@ struct ProductTests {
         UploadError(code: "training_response_requires_pagination", status: 413)))
   }
 
+  @Test func staleSessionAndMissingPlanNeverLockTheWriteQueue() {
+    // The session left the plan: the draft is a conflict the user reviews.
+    let stale = UploadError(code: "training_session_not_found", status: 404)
+    #expect(ProductWriteFailure.isConflict(stale) && !ProductWriteFailure.isDefinitiveRejection(stale))
+    #expect(ProductWriteFailure.isConflict(UploadError(code: "override_revision_conflict", status: 409)))
+    // The plan is gone: nothing to review, the write is dropped.
+    let gone = UploadError(code: "training_not_found", status: 404)
+    #expect(ProductWriteFailure.isDefinitiveRejection(gone) && !ProductWriteFailure.isConflict(gone))
+    // An interrupted body read and unknown 404s stay queued and are resent.
+    for error in [UploadError(code: "body_read_failed", status: 400), UploadError(code: "not_found", status: 404)] {
+      #expect(!ProductWriteFailure.isConflict(error) && !ProductWriteFailure.isDefinitiveRejection(error))
+    }
+  }
+
   @Test func successfulGenerationDoesNotShowAnErrorSentinel() {
     var data = ProductSnapshot()
     data.plan = .object([

@@ -397,6 +397,10 @@ type Input struct {
 var ErrInsufficient = errors.New("insufficient_context")
 var ErrInvalid = errors.New("invalid_training_input")
 
+// ErrGeneratorFailed reports a generator bug (a recovered panic). Retrying the
+// same input fails the same way, so the job is not retried.
+var ErrGeneratorFailed = errors.New("training_generator_failed")
+
 // StepError names the input step that failed and, for a database error, its
 // SQLSTATE. It carries no input values, so it is safe to log.
 type StepError struct {

@@ -277,6 +277,25 @@ func (a *API) authenticate(lane syncing.AdmissionLane, admit bool, next handler)
 		}
 	})
 }
+
+// transientStorage reports a storage error that fail maps to a retryable 503
+// with its own code (deadline, cancellation, statement, idle-transaction or
+// lock timeout). Handlers that fold unknown storage errors into their own
+// "_unavailable" code pass these through instead, so clients can tell a busy
+// database (retry after Retry-After) from a failure.
+func transientStorage(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var sqlFailure interface{ SQLState() string }
+	if errors.As(err, &sqlFailure) {
+		switch sqlFailure.SQLState() {
+		case "57014", "25P04", "55P03":
+			return true
+		}
+	}
+	return false
+}
 func (a *API) fail(w http.ResponseWriter, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = syncing.Fail(503, "request_timeout")

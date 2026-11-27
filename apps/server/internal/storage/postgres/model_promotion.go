@@ -226,7 +226,7 @@ func (s *Store) rollbackModelStack(ctx context.Context, dataset, actor, manifest
 		if dirty {
 			return out, am.ErrGateClosed
 		}
-	} else if err = ensureModelStackReady(ctx, tx, dataset, previous, previousManifest); err != nil {
+	} else if err = ensureModelStackRollbackReady(ctx, tx, dataset, previous, previousManifest); err != nil {
 		return out, err
 	}
 	var revision int64
@@ -242,14 +242,29 @@ func (s *Store) rollbackModelStack(ctx context.Context, dataset, actor, manifest
 	if _, err = tx.Exec(ctx, `UPDATE analysis_model_channels SET channel='active',assignment_version=$2,assigned_at=now() WHERE dataset_id=$1 AND channel='previous'`, dataset, revision); err != nil {
 		return out, err
 	}
-	hash, _ := hex.DecodeString(manifestSHA)
+	// The audit names the manifest of the stack switched to, as a promotion
+	// does; the image that ran the rollback is in the gate summary. "legacy"
+	// has no manifest, so that rollback keeps the executing one.
+	target := manifestSHA
+	if previousManifest != "" {
+		target = previousManifest
+	}
+	var gate map[string]any
+	if err = json.Unmarshal(gateJSON, &gate); err != nil {
+		return out, err
+	}
+	gate["executorManifestSHA256"] = manifestSHA
+	if gateJSON, err = json.Marshal(gate); err != nil {
+		return out, err
+	}
+	hash, _ := hex.DecodeString(target)
 	if _, err = tx.Exec(ctx, `INSERT INTO analysis_assignment_audit(dataset_id,revision,action,from_stack,to_stack,manifest_sha256,gate_summary,actor) VALUES($1,$2,'rollback',$3,$4,$5,$6,$7)`, dataset, revision, active, previous, hash, gateJSON, actor); err != nil {
 		return out, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return out, err
 	}
-	return AssignmentAudit{Revision: revision, Action: "rollback", FromStack: active, ToStack: previous, ManifestSHA: manifestSHA, GateSummary: gateJSON, Actor: actor}, nil
+	return AssignmentAudit{Revision: revision, Action: "rollback", FromStack: active, ToStack: previous, ManifestSHA: target, GateSummary: gateJSON, Actor: actor}, nil
 }
 
 func (s *Store) PrepareModelStack(ctx context.Context, dataset string) (string, error) {
@@ -343,6 +358,37 @@ func ensureModelStackReady(ctx context.Context, tx pgx.Tx, dataset, stack, manif
 	if err := tx.QueryRow(ctx, `SELECT (clock_timestamp() AT TIME ZONE timezone)::date::text,timezone FROM datasets WHERE id=$1`, dataset).Scan(&day, &tz); err != nil {
 		return err
 	}
+	return ensureModelStackReadyOn(ctx, tx, dataset, stack, manifest, day, tz)
+}
+
+// ensureModelStackRollbackReady checks the rollback target on its newest
+// clean day release instead of today's. The Worker computes only the active
+// and candidate channels, so a previous stack has no release for any day
+// after the switch: requiring today's would refuse every rollback from the
+// first midnight on. The newest clean release still proves that the retained
+// release produced every product artifact; after the switch the active stack
+// is computed again (by the image that builds it), and until then reads say
+// model_switching.
+func ensureModelStackRollbackReady(ctx context.Context, tx pgx.Tx, dataset, stack, manifest string) error {
+	if manifest == "" {
+		return am.ErrGateClosed
+	}
+	var day, tz string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT max(p.day)::text FROM analysis_publications p
+ JOIN dirty_scopes d ON d.dataset_id=p.dataset_id AND d.scope_key=p.scope_key AND d.generation=p.generation AND d.generation=d.clean_generation
+ WHERE p.dataset_id=ds.id AND left(p.scope_key,length($2))=$2 AND p.day<=(clock_timestamp() AT TIME ZONE ds.timezone)::date),''),ds.timezone
+ FROM datasets ds WHERE ds.id=$1`, dataset, modelmanifest.DayScope(stack, "")).Scan(&day, &tz); err != nil {
+		return err
+	}
+	if day == "" {
+		return am.ErrGateClosed
+	}
+	return ensureModelStackReadyOn(ctx, tx, dataset, stack, manifest, day, tz)
+}
+
+// ensureModelStackReadyOn checks that the stack's clean release of day holds
+// every product artifact, valid for the registered release.
+func ensureModelStackReadyOn(ctx context.Context, tx pgx.Tx, dataset, stack, manifest, day, tz string) error {
 	release, supported := modelrelease.Lookup(stack, manifest, tz)
 	if !supported {
 		return am.ErrGateClosed

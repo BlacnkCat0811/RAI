@@ -994,7 +994,7 @@ final class ProductModel {
       }
       return true
     } catch let e as UploadError {
-      conflict = e.status == 409
+      conflict = ProductWriteFailure.isConflict(e)
       if ProductWriteFailure.isDefinitiveRejection(e) {
         do {
           try await journal.discardRejected()

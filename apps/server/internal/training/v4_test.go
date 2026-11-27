@@ -823,6 +823,41 @@ func TestV4UserAddedQualityDoesNotReplaceGoalRace(t *testing.T) {
 	}
 }
 
+// A goal set right after a race: the completed race week stays in the window
+// with its kept "race" summary, and must neither be laid out against the new
+// goal (an index far outside the week) nor change what was published.
+func TestV4NewGoalAfterCompletedRace(t *testing.T) {
+	in := raceContext("2026-11-16", "2026-12-06", 10)
+	bases := simulate(t, in, 23, asPlanned) // through 2026-12-08
+	last := bases[len(bases)-1]
+	in = next(in, last, "2026-12-09")
+	if !slices.ContainsFunc(in.PreviousWeeks, func(w WeekSummary) bool { return w.Phase == "race" && w.Detail == "past" }) {
+		t.Fatalf("setup: no kept race week %+v", in.PreviousWeeks)
+	}
+	in.Config.Goal = Goal{Type: "running", Date: "2027-03-07", DistanceM: 21097.5}
+	in.ConfigRevision = 2
+	b, err := Generate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkV4(t, b)
+	if b.GoalStatus == nil || b.GoalStatus.Date != "2027-03-07" {
+		t.Fatalf("new goal %+v", b.GoalStatus)
+	}
+	for _, s := range last.Sessions {
+		if s.Date >= b.WindowStart && s.Date < "2026-12-09" {
+			x := byDate(b, s.Date)
+			x.Outcome, s.Outcome = "", ""
+			if !reflect.DeepEqual(x, s) {
+				t.Fatalf("past day %s changed\n%+v\n%+v", s.Date, s, x)
+			}
+		}
+	}
+	if race := byDate(b, "2026-12-06"); race.Type != "RACE" {
+		t.Fatalf("completed race lost %+v", race)
+	}
+}
+
 func TestV4UserQualitySpacingAndBudgetAcrossWeeks(t *testing.T) {
 	for _, date := range []string{"2026-11-16", "2026-11-22", "2026-11-23", "2026-11-29"} {
 		t.Run(date, func(t *testing.T) {

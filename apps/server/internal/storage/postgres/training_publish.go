@@ -191,6 +191,10 @@ func (s *Store) FailTraining(ctx context.Context, l Lease, id string, err error)
 		code = "invalid_training_input"
 		retry = false
 	}
+	if errors.Is(err, training.ErrGeneratorFailed) {
+		code = "training_generator_failed"
+		retry = false
+	}
 	var se *syncing.Error
 	if errors.As(err, &se) && (se.Code == "training_input_limit" || se.Code == "training_snapshot_limit") {
 		code = se.Code

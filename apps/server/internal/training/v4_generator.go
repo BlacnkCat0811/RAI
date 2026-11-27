@@ -853,7 +853,7 @@ func (g *v4) template(w int, s WeekSummary) []Session {
 	}
 	wr := "week_state_" + s.State
 	switch {
-	case s.Phase == "race" && g.goal != nil:
+	case s.Phase == "race" && g.goal != nil && g.goal.week == w:
 		g.raceWeek(w, s, out)
 		return out
 	case s.Phase == "post" || s.State == "return":
@@ -1058,6 +1058,10 @@ func (g *v4) longRun(i int, long float64, s WeekSummary) Session {
 func (g *v4) raceWeek(w int, s WeekSummary, out []Session) {
 	x := g.goal
 	rd := x.idx - 7*w
+	if rd < 0 || rd >= len(out) {
+		// Not this goal's race week; template only calls this for it.
+		return
+	}
 	c := g.in.Config.Goal
 	race := g.newSession(x.idx, "RACE", "goal_event", 0, 9, nil, "goal_event")
 	race.DistanceM = c.DistanceM
@@ -1671,7 +1675,20 @@ func (g *v4) run() (Base, error) {
 		default:
 			s = g.decide(w, prev, g.today, true)
 		}
-		tmpl := g.template(w, s)
+		var tmpl []Session
+		if w < g.cur {
+			// Every day of a past week is what was published (or not
+			// started), set below. Laying the week out again would read
+			// today's goal against the week's kept summary (a completed race
+			// week against a new goal) and add recommendations for days that
+			// are already closed.
+			tmpl = make([]Session, 7)
+			for d := range tmpl {
+				tmpl[d] = g.rest(7*w+d, "plan_not_started")
+			}
+		} else {
+			tmpl = g.template(w, s)
+		}
 		for d := range tmpl {
 			// The eve of the race is a rest day even when it closes the week
 			// before the race week.

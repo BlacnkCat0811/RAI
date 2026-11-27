@@ -36,6 +36,8 @@ func runningFitnessError(err error) error {
 		return syncing.Fail(422, "invalid_reanalysis_request")
 	case errors.Is(err, am.ErrRunningFitnessNotFound):
 		return syncing.Fail(404, "not_found")
+	case transientStorage(err):
+		return err
 	}
 	return syncing.Fail(503, "running_fitness_unavailable")
 }

@@ -668,6 +668,13 @@ struct SessionDetail: View {
             "session.auditMore")
         }
         if let error = model.error { RAINotice(text: error) }
+        if model.pending != nil && model.conflict {
+          // A write refused as a conflict (also one whose session left the
+          // plan) blocks every later training write until it is reviewed.
+          Button("查看最新计划") { Task { await model.reviewConflict() } }
+            .buttonStyle(RAISecondaryButtonStyle()).disabled(model.loading)
+            .accessibilityIdentifier("session.pending.review")
+        }
       }.raiPagePadding()
     }.navigationTitle("训练详情").navigationBarTitleDisplayMode(.inline).toolbar(
       .visible, for: .navigationBar

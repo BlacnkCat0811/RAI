@@ -3,6 +3,22 @@ import Testing
 @testable import ProductCore
 
 @Suite struct AthleteModelTests {
+  /// The server writes "load": null for load settling on a day without
+  /// measured load; one such item must not fail the whole diagnostics page.
+  @Test func diagnosticsDecodeSettlingWithoutMeasuredLoad() throws {
+    let raw = #"""
+    {"schemaVersion":"rai.athlete_diagnostics/1","asOfUs":1,"calendarDate":"2026-11-27",
+     "assignment":{"channel":"active","stackID":"rai-v2-0000000000000000","version":1},"experimental":true,
+     "items":[{"key":"load_settling","model":"m","version":"v1","schemaVersion":"s","experimental":true,
+       "status":"partial","reasonCodes":[],"support":{"level":"low","fraction":0.5,"count":1},
+       "asOfUs":1,"publishedAtUs":1,"day":"2026-11-27",
+       "loadSettling":{"load":null,"baseline":40,"score":0}}]}
+    """#
+    let value = try JSONDecoder().decode(AthleteDiagnostics.self, from: Data(raw.utf8))
+    let settling = try #require(value.item("load_settling")?.loadSettling)
+    #expect(settling.load == nil && settling.baseline == 40)
+  }
+
   @Test func sharedGoldenDecodeAndSemanticRoundTrip() throws {
     let root = try #require(Bundle.module.resourceURL?.appendingPathComponent("Fixtures/AthleteModel"))
     let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }
