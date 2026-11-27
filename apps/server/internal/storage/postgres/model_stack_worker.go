@@ -78,7 +78,10 @@ func (s *Store) ProcessModelStack(ctx context.Context, l Lease, now time.Time) (
 		return "", analysis.Invalid()
 	}
 	date, err := time.ParseInLocation(time.DateOnly, day, loc)
-	if err != nil || date.After(now.In(loc)) {
+	// Accept today when PostgreSQL's clock_timestamp() (which created the scope)
+	// crossed midnight slightly ahead of the worker's wall clock, while still
+	// respecting explicit future as-of instants used by deterministic harnesses.
+	if err != nil || date.After(maxTime(now, captured).In(loc)) {
 		return "", analysis.Invalid()
 	}
 	at := minTime(captured, date.AddDate(0, 0, 1).Add(-time.Microsecond))
@@ -229,6 +232,12 @@ func (s *Store) publishModelStackDay(ctx context.Context, l Lease, stack, day, m
 		}
 		status = "SUCCEEDED"
 	} else if current {
+		if artifacts == nil {
+			// Computation was skipped when the job appeared superseded or
+			// paused during the read snapshot, but it became current again
+			// before publish (for example a paused backfill resumed). Requeue.
+			return "", &analysis.Failure{Code: "analysis_state_changed", Retryable: true}
+		}
 		return "", analysis.Invalid()
 	}
 	tag, err := tx.Exec(ctx, `UPDATE jobs SET state='succeeded',lease_until=NULL,last_error_code=NULL

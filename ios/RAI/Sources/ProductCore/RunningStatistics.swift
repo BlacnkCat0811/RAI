@@ -229,6 +229,17 @@ enum RunningStatisticsReader {
     }
     return result
   }
+  /// Server answers indicating a statistics window was too dense or slow to
+  /// finish inside one request or database timeout budget, so splitting the
+  /// interval into disjoint halves can succeed.
+  public static func shouldSplitWindow(_ error: UploadError) -> Bool {
+    [
+      "statistics_window_too_large",
+      "request_timeout",
+      "database_statement_timeout_or_cancel",
+      "database_transaction_timeout",
+    ].contains(error.code)
+  }
 }
 
 extension ProductAPI {
@@ -242,22 +253,30 @@ extension ProductAPI {
 
   private func runningStatisticsBatch(_ interval: DateInterval) async throws -> [RunningStatisticsWorkout] {
     try Task.checkCancellation()
-    do {
-      let raw = try await get("/v2/workouts/running-statistics", query: [
-        "fromUs": String(Int64((interval.start.timeIntervalSince1970 * 1e6).rounded())),
-        "toUs": String(Int64((interval.end.timeIntervalSince1970 * 1e6).rounded())),
-      ])
-      struct Batch: Decodable { let items: [RunningStatisticsWorkout] }
-      return try JSONDecoder().decode(Batch.self, from: raw.data()).items
-    } catch let error as UploadError where interval.duration > 1
-      && ["statistics_window_too_large", "request_timeout"].contains(error.code)
-    {
-      // A dense window or many replayed reviews can exceed the list or
-      // request budget. Split it into disjoint reads before failing.
-      let middle = interval.start.addingTimeInterval(interval.duration / 2)
-      let first = try await runningStatisticsBatch(DateInterval(start: interval.start, end: middle))
-      let second = try await runningStatisticsBatch(DateInterval(start: middle, end: interval.end))
-      return first + second
+    var lockRetry = 0
+    while true {
+      do {
+        let raw = try await get("/v2/workouts/running-statistics", query: [
+          "fromUs": String(Int64((interval.start.timeIntervalSince1970 * 1e6).rounded())),
+          "toUs": String(Int64((interval.end.timeIntervalSince1970 * 1e6).rounded())),
+        ])
+        struct Batch: Decodable { let items: [RunningStatisticsWorkout] }
+        return try JSONDecoder().decode(Batch.self, from: raw.data()).items
+      } catch let error as UploadError where error.status == 503 && error.code == "database_lock_timeout"
+        && lockRetry < 2 && (error.retryAfter ?? 0) <= 10
+      {
+        try await Task.sleep(for: .seconds(max(Double(1 << lockRetry), error.retryAfter ?? 0)))
+        lockRetry += 1
+      } catch let error as UploadError where interval.duration > 1
+        && RunningStatisticsReader.shouldSplitWindow(error)
+      {
+        // A dense window or many replayed reviews can exceed the list,
+        // request or database timeout budget. Split it into disjoint reads before failing.
+        let middle = interval.start.addingTimeInterval(interval.duration / 2)
+        let first = try await runningStatisticsBatch(DateInterval(start: interval.start, end: middle))
+        let second = try await runningStatisticsBatch(DateInterval(start: middle, end: interval.end))
+        return first + second
+      }
     }
   }
 

@@ -126,29 +126,35 @@ actor SyncCoordinator {
         }
     }
     func observeDaily(_ onWake: @escaping @Sendable () async -> Void = {}) async throws {
-        try await health.observeDaily { [weak self] in
-            guard let self else { return }
-            // Persist the wake hint before returning HealthKit's completion.
-            // Exact discovery can outlive the callback; suspension leaves a
-            // durable hint and the old committed anchors for foreground retry.
-            #if DEBUG
-            let hintDurable: Bool
-            do { try await self.store.markDailyWake(); hintDurable = true } catch { hintDurable = false }
-            if DailyDeviceDiagnostics.enabled {
-                let appState = await MainActor.run { UIApplication.shared.applicationState == .background ? "background" : UIApplication.shared.applicationState == .active ? "active" : "inactive" }
-                try? await DailyDeviceDiagnostics.shared.event("observer_wake_after_journal", fields: ["durable": .bool(hintDurable), "appState": .string(appState)])
-                try? await DailyDeviceDiagnostics.shared.snapshot("observer_wake", store: self.store)
+        var firstError: (any Error)?
+        do {
+            try await health.observeDaily { [weak self] in
+                guard let self else { return }
+                // Persist the wake hint before returning HealthKit's completion.
+                // Exact discovery can outlive the callback; suspension leaves a
+                // durable hint and the old committed anchors for foreground retry.
+                #if DEBUG
+                let hintDurable: Bool
+                do { try await self.store.markDailyWake(); hintDurable = true } catch { hintDurable = false }
+                if DailyDeviceDiagnostics.enabled {
+                    let appState = await MainActor.run { UIApplication.shared.applicationState == .background ? "background" : UIApplication.shared.applicationState == .active ? "active" : "inactive" }
+                    try? await DailyDeviceDiagnostics.shared.event("observer_wake_after_journal", fields: ["durable": .bool(hintDurable), "appState": .string(appState)])
+                    try? await DailyDeviceDiagnostics.shared.snapshot("observer_wake", store: self.store)
+                }
+                #else
+                try? await self.store.markDailyWake()
+                #endif
+                Task { try? await self.discoverDaily(); await onWake() }
             }
-            #else
-            try? await self.store.markDailyWake()
-            #endif
-            Task { try? await self.discoverDaily(); await onWake() }
-        }
-        try await health.observeVO2 { [weak self] in
-            guard let self else { return }
-            try? await self.store.markVO2Wake()
-            Task { try? await self.discoverVO2(); await onWake() }
-        }
+        } catch { firstError = error }
+        do {
+            try await health.observeVO2 { [weak self] in
+                guard let self else { return }
+                try? await self.store.markVO2Wake()
+                Task { try? await self.discoverVO2(); await onWake() }
+            }
+        } catch { if firstError == nil { firstError = error } }
+        if let firstError { throw firstError }
     }
     /// One bounded delivery opportunity (`budget` seconds). Types take turns
     /// one page at a time, so a long HRV backfill cannot starve Sleep. Uploads
@@ -307,6 +313,7 @@ actor SyncCoordinator {
     /// Wakes the app when HealthKit saves a Workout. The handler only decides
     /// whether an automatic round is due; nothing is read inside the callback.
     func observeWorkouts(_ handler: @escaping @Sendable () async -> Void) async throws { try await health.observeWorkouts(handler) }
+    func stopObservers() async { await health.stopObservers() }
 
     /// What the server holds for these UUIDs, one request per 200.
     func workoutStatuses(_ ids: [String], secret: ClientConfiguration.Secret,

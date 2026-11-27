@@ -61,9 +61,10 @@ func stackInputs(ctx context.Context, tx pgx.Tx, dataset string, captured time.T
 	rows, err := tx.Query(ctx, `WITH RECURSIVE selected(id) AS (
  (SELECT i.id FROM athlete_model_inputs i
   WHERE i.dataset_id=$1 AND i.created_at<=$2 AND i.input_schema=ANY($3::text[]) AND i.revokes_id IS NULL
-    AND i.effective_from<=CASE WHEN i.kind='workout_effort' THEN $2 ELSE $5 END
-    AND (i.kind='workout_effort' OR i.effective_through IS NULL OR i.effective_through>$4)
+    AND i.effective_from<=CASE WHEN i.kind IN ('workout_effort','workout_overlap_resolution') THEN $2 ELSE $5 END
+    AND (i.kind IN ('workout_effort','workout_overlap_resolution') OR i.effective_through IS NULL OR i.effective_through>$4)
     AND (i.kind<>'workout_effort' OR $6::text[] IS NULL OR lower(i.payload->>'workoutID')=ANY($6::text[]))
+    AND (i.kind<>'workout_overlap_resolution' OR $6::text[] IS NULL OR lower(i.payload->>'primaryWorkoutID')=ANY($6::text[]) OR lower(i.payload->>'duplicateWorkoutID')=ANY($6::text[]))
   UNION
   (SELECT i.id FROM athlete_model_inputs i WHERE $7 AND i.dataset_id=$1 AND i.created_at<=$2
     AND i.kind='hr_reference' AND i.input_schema=ANY($3::text[]) AND i.revokes_id IS NULL
@@ -72,7 +73,7 @@ func stackInputs(ctx context.Context, tx pgx.Tx, dataset string, captured time.T
    ORDER BY i.effective_from,i.commit_order DESC,i.created_at DESC,i.id DESC LIMIT 1))
  UNION
  SELECT n.id FROM selected s JOIN athlete_model_inputs n ON n.dataset_id=$1 AND n.created_at<=$2
-  AND (n.revokes_id=s.id OR n.supersedes_id=s.id AND n.effective_from<=CASE WHEN n.kind='workout_effort' THEN $2 ELSE $5 END)
+  AND (n.revokes_id=s.id OR n.supersedes_id=s.id AND n.effective_from<=CASE WHEN n.kind IN ('workout_effort','workout_overlap_resolution') THEN $2 ELSE $5 END)
  )
  SELECT i.id::text,i.kind,encode(i.content_sha256,'hex'),i.provenance,i.effective_from,i.created_at,i.effective_through,
  COALESCE(i.supersedes_id::text,''),COALESCE(i.revokes_id::text,''),i.payload,i.input_schema,i.commit_order
@@ -506,23 +507,42 @@ func dailyRHRFacts(in *rc.Input, workoutStart int64, loc *time.Location) []hrref
 	return out
 }
 
-func stackAnnotations(inputs []stackInput, asOf time.Time) ([]rc.SleepTarget, []hrref.Resolution, string) {
+func effectiveOverlapResolutions(inputs []stackInput, at, captured time.Time) []stackInput {
+	removed := map[string]bool{}
+	for i := len(inputs) - 1; i >= 0; i-- {
+		x := inputs[i]
+		if x.Known.After(captured) || removed[x.ID] {
+			continue
+		}
+		if x.Revokes != "" {
+			removed[x.Revokes] = true
+		}
+		if x.Kind == "workout_overlap_resolution" && !x.From.After(captured) && x.Supersedes != "" {
+			removed[x.Supersedes] = true
+		}
+	}
+	out := []stackInput{}
+	for _, x := range inputs {
+		if x.Kind == "workout_overlap_resolution" && x.Revokes == "" && !removed[x.ID] &&
+			!x.Known.After(captured) && !x.From.After(captured) &&
+			(x.Through == nil || at.Before(*x.Through)) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func stackAnnotations(inputs []stackInput, at, captured time.Time) ([]rc.SleepTarget, []hrref.Resolution, string) {
 	var targets []rc.SleepTarget
 	var resolutions []hrref.Resolution
 	epochs := map[string]bool{}
-	for _, row := range effectiveStackInputs(inputs, asOf, asOf) {
+	for _, row := range effectiveStackInputs(inputs, at, captured) {
 		switch row.Kind {
 		case "sleep_target":
 			var x rc.SleepTarget
 			if json.Unmarshal(row.Payload, &x) == nil {
 				x.ID, x.EffectiveFrom, x.KnownAt, x.Source = row.ID, row.From.UnixMicro(), row.Known.UnixMicro(), "user_entered"
 				targets = append(targets, x)
-			}
-		case "workout_overlap_resolution":
-			var x hrref.Resolution
-			if json.Unmarshal(row.Payload, &x) == nil {
-				x.ID, x.KnownAt = row.ID, row.Known.UnixMicro()
-				resolutions = append(resolutions, x)
 			}
 		case "source_context_selection":
 			var x struct {
@@ -531,6 +551,13 @@ func stackAnnotations(inputs []stackInput, asOf time.Time) ([]rc.SleepTarget, []
 			if json.Unmarshal(row.Payload, &x) == nil && x.SourceEpoch != "" {
 				epochs[x.SourceEpoch] = true
 			}
+		}
+	}
+	for _, row := range effectiveOverlapResolutions(inputs, at, captured) {
+		var x hrref.Resolution
+		if json.Unmarshal(row.Payload, &x) == nil {
+			x.ID, x.KnownAt = row.ID, row.Known.UnixMicro()
+			resolutions = append(resolutions, x)
 		}
 	}
 	epoch := ""
@@ -564,10 +591,10 @@ func computeModelStackDay(ctx context.Context, tx pgx.Tx, l Lease, stack string,
 	if err != nil {
 		return nil, err
 	}
-	targets, _, _ := stackAnnotations(sleepInputs, at)
-	_, resolutions, source := stackAnnotations(inputs, at)
+	targets, _, _ := stackAnnotations(sleepInputs, at, minTime(at, captured))
+	_, resolutions, source := stackAnnotations(inputs, at, captured)
 	efforts := stackEfforts(inputs, captured)
-	suppressed, ambiguous := stackOverlap(workouts, resolutions, at)
+	suppressed, ambiguous := stackOverlap(workouts, resolutions, captured)
 	generation := l.TargetGeneration
 	in := analysis.Snapshot{Generation: generation, Revision: revision}
 	if err := loadRecoveryFactsForConfig(ctx, tx, l, &in, at, captured, date, epoch, collector, l.ID, rc.DefaultV4Config(date.Location().String())); err != nil {

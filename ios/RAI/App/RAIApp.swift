@@ -271,6 +271,11 @@ final class SyncModel {
         let store = try OutboxStore(directory: directory)
         let transfers = transferRegistry[descriptor.backgroundIdentifier] ?? BackgroundTransfers(directory: directory, identifier: descriptor.backgroundIdentifier, sessionID: descriptor.sessionID)
         transferRegistry[descriptor.backgroundIdentifier] = transfers
+        let previousCoordinator = self.coordinator
+        workoutObserverInstalled = false
+        if let previousCoordinator {
+            Task { await previousCoordinator.stopObservers() }
+        }
         self.store = store; self.transfers = transfers
         self.coordinator = SyncCoordinator(store: store, sessionStore: sessions, sessionID: descriptor.sessionID)
         activeSessionID = descriptor.sessionID
@@ -384,7 +389,10 @@ final class SyncModel {
         busy = true; defer { busy = false }
         recoveryWake?.cancel()
         _ = try await sessions.prepare(descriptor, token: package.enrollment.token, recovery: true)
+        let previousCoordinator = self.coordinator
+        workoutObserverInstalled = false
         activeSessionID = nil; activeServerHost = nil; coordinator = nil; transfers = nil
+        await previousCoordinator?.stopObservers()
         let hello = try await RAIAPIClient(baseURL: descriptor.baseURL, token: package.enrollment.token).call("GET", "/v2/handshake")
         try await sessions.activate(descriptor.sessionID, handshake: hello)
         try install(try await sessions.requireActive(descriptor.sessionID))

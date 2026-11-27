@@ -37,6 +37,13 @@ type paceRelease struct {
 	fiveZone            bool
 }
 
+// preloadedRaw carries a Workout's raw snapshot already read in the caller's
+// transaction so CPU-bound pace replay can run after releasing the transaction.
+type preloadedRaw struct {
+	raw *wf.RawWorkoutSnapshot
+	err error
+}
+
 // paceInputs are stack inputs a day release has already loaded. The workouts
 // must cover [start-90 local days, end] like the live query.
 type paceInputs struct {
@@ -46,6 +53,7 @@ type paceInputs struct {
 	// readTime marks inputs a read loaded for several replays at once; the
 	// Workout snapshots then come from the read-time cache as for one replay.
 	readTime bool
+	raws     map[string]preloadedRaw
 }
 
 // readPaceInputs loads, once, what the read-time replays of several Workouts
@@ -167,17 +175,24 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 	}
 	var raw *wf.RawWorkoutSnapshot
 	var err error
-	if pre == nil || pre.readTime {
-		// Read-time review: share the snapshot across reopenings and with the
-		// detail page, which loads it under the active stack. The stack only
-		// adds deletion-barrier references the review never reads.
-		stack := ""
-		if rel != nil {
-			stack = rel.stack
+	if pre != nil && pre.raws != nil {
+		if loaded, ok := pre.raws[id]; ok {
+			raw, err = loaded.raw, loaded.err
 		}
-		raw, err = cachedStackRaw(ctx, tx, dataset, stack, id, generation)
-	} else {
-		raw, err = stackRaw(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, "", id, captured, 0)
+	}
+	if raw == nil && err == nil {
+		if pre == nil || pre.readTime {
+			// Read-time review: share the snapshot across reopenings and with the
+			// detail page, which loads it under the active stack. The stack only
+			// adds deletion-barrier references the review never reads.
+			stack := ""
+			if rel != nil {
+				stack = rel.stack
+			}
+			raw, err = cachedStackRaw(ctx, tx, dataset, stack, id, generation)
+		} else {
+			raw, err = stackRaw(ctx, tx, Lease{DatasetID: dataset, TargetGeneration: generation}, "", id, captured, 0)
+		}
 	}
 	if err != nil {
 		return fail(err)
@@ -262,8 +277,8 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 			}
 			selected = append(selected, w)
 		}
-		_, resolutions, source := stackAnnotations(inputs, cutoff)
-		suppressed, ambiguous := stackOverlap(selected, resolutions, cutoff)
+		_, resolutions, source := stackAnnotations(inputs, cutoff, captured)
+		suppressed, ambiguous := stackOverlap(selected, resolutions, captured)
 		pending := []stackPendingLoad{}
 		for _, w := range selected {
 			if suppressed[w.id] {

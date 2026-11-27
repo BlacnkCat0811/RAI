@@ -6,6 +6,7 @@ import (
 	"time"
 
 	am "rai/server/internal/athletemodel"
+	"rai/server/internal/hrref"
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/modelrelease"
 	rc "rai/server/internal/recovery"
@@ -37,6 +38,122 @@ func TestRecoveryTypedReferenceSelection(t *testing.T) {
 	r, conflict = recoveryRestingHR([]stackInput{old, future}, at, at)
 	if r == nil || r.ID != "old" || conflict {
 		t.Fatal("future effective input leaked into the fallback")
+	}
+}
+
+func TestRecoveryTypedReferenceV3ClampsFutureEffectiveFromAndValidatesMeasuredAt(t *testing.T) {
+	// User saves a manual resting HR without measuredAt when their device clock
+	// is slightly ahead of server clock across midnight (effectiveFrom > created_at).
+	known := time.Date(2026, 11, 10, 23, 59, 55, 0, time.UTC)
+	effectiveFrom := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
+	at := time.Date(2026, 11, 11, 23, 59, 59, 0, time.UTC)
+	captured := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
+
+	payload, err := json.Marshal(hrref.Patch{
+		RestingHR: &hrref.RestSetting{
+			Mode: "manual",
+			ManualValue: &hrref.Setting{
+				Value:  52,
+				Basis:  "user_setting",
+				Method: "user_entered",
+				Unit:   "bpm",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := stackInput{
+		ID:      "rhr-v3-midnight",
+		Kind:    "hr_reference",
+		Schema:  hrref.InputSchemaV3,
+		Hash:    "synthetic-v3-hash",
+		Order:   1,
+		From:    effectiveFrom,
+		Known:   known,
+		Payload: payload,
+	}
+
+	got, conflict := recoveryRestingHR([]stackInput{row}, at, captured)
+	if conflict || got == nil {
+		t.Fatalf("expected valid TypedRHR for future-relative effectiveFrom, got=%+v conflict=%v", got, conflict)
+	}
+	if got.MeasuredAt != known.UnixMicro() || got.KnownAt != known.UnixMicro() {
+		t.Fatalf("expected MeasuredAt clamped to KnownAt (%d), got MeasuredAt=%d KnownAt=%d",
+			known.UnixMicro(), got.MeasuredAt, got.KnownAt)
+	}
+
+	// Verify recovery.CalculateV4 accepts the resolved TypedRHR without ErrInvalid.
+	cfg := rc.DefaultV4Config("UTC")
+	today := time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
+	days := make([]rc.Day, 0, rc.HistoryDaysV4+1)
+	for i := -rc.HistoryDaysV4; i <= 0; i++ {
+		d := today.AddDate(0, 0, i)
+		days = append(days, rc.Day{
+			Date:         d.Format(time.DateOnly),
+			Start:        d.UnixMicro(),
+			End:          d.AddDate(0, 0, 1).UnixMicro(),
+			ClockBuckets: [4]int64{d.UnixMicro(), d.Add(6 * time.Hour).UnixMicro(), d.Add(12 * time.Hour).UnixMicro(), d.Add(18 * time.Hour).UnixMicro()},
+		})
+	}
+	v4In := rc.V4Input{
+		V2Input: rc.V2Input{
+			Input: rc.Input{
+				Config:       cfg,
+				Dataset:      "synthetic-dataset",
+				DatasetEpoch: "synthetic-epoch",
+				Collector:    "synthetic-collector",
+				Assignment:   "synthetic-assignment",
+				Generation:   1,
+				AsOf:         at.UnixMicro(),
+				CapturedAt:   captured.UnixMicro(),
+				View:         "revised",
+				Days:         days,
+			},
+		},
+		RestingHR:         got,
+		ReferenceConflict: conflict,
+	}
+	res, err := rc.CalculateV4(v4In)
+	if err != nil {
+		t.Fatalf("CalculateV4 rejected clamped v3 TypedRHR: %v", err)
+	}
+	rhr := res.Components["rhr"]
+	if rhr.InputBasis != "user_entered" || rhr.Used == nil || *rhr.Used != 52 {
+		t.Fatalf("expected user_entered RHR 52, got %+v", rhr)
+	}
+
+	// Normal same-day user setting (effectiveFrom <= created_at) preserves effectiveFrom.
+	normalRow := row
+	normalRow.ID = "rhr-v3-normal"
+	normalRow.From = time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC)
+	normalRow.Known = time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
+	got, conflict = recoveryRestingHR([]stackInput{normalRow}, at, captured)
+	if conflict || got == nil || got.MeasuredAt != normalRow.From.UnixMicro() {
+		t.Fatalf("expected MeasuredAt=effectiveFrom for normal v3 row, got=%+v conflict=%v", got, conflict)
+	}
+
+	// Explicit measuredAt after server created_at must be ignored instead of failing CalculateV4.
+	futureMeasured := known.Add(time.Minute)
+	measuredPayload, _ := json.Marshal(hrref.Patch{
+		RestingHR: &hrref.RestSetting{
+			Mode: "manual",
+			ManualValue: &hrref.Setting{
+				Value:      54,
+				Basis:      "measured",
+				Method:     "clinical",
+				MeasuredAt: &futureMeasured,
+				Unit:       "bpm",
+			},
+		},
+	})
+	skewedRow := row
+	skewedRow.ID = "rhr-v3-skewed-measured"
+	skewedRow.From = known.Add(-time.Hour)
+	skewedRow.Payload = measuredPayload
+	got, conflict = recoveryRestingHR([]stackInput{skewedRow}, at, captured)
+	if conflict || got != nil {
+		t.Fatalf("expected nil when explicit measuredAt > known, got=%+v conflict=%v", got, conflict)
 	}
 }
 

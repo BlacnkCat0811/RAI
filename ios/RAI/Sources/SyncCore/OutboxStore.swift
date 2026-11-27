@@ -18,7 +18,10 @@ public struct UploadError: Error, Codable, Sendable, Equatable {
     public let reason: String?
     public init(code: String, status: Int = 0, retryAfter: TimeInterval? = nil) { self.init(code: code, status: status, retryAfter: retryAfter, field: nil, reason: nil) }
     public init(code: String, status: Int, retryAfter: TimeInterval?, field: String?, reason: String?) { self.code = code; self.status = status; self.retryAfter = retryAfter; self.field = field; self.reason = reason }
-    public var retryable: Bool { status == 0 || status == 408 || status == 429 || status >= 500 }
+    public var retryable: Bool {
+        status == 0 || status == 408 || status == 429 || status >= 500
+            || (status == 400 && code == "body_read_failed")
+    }
     public static func backoff(_ attempt: Int) -> TimeInterval { min(60, pow(2, Double(min(max(attempt - 1, 0), 6)))) }
 }
 

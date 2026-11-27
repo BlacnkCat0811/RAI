@@ -19,11 +19,20 @@ func recoveryRestingHR(inputs []stackInput, at, captured time.Time) (*rc.TypedRH
 				return nil, false
 			}
 			v := r.Patch.RestingHR.ManualValue
+			if !(v.Value >= hrref.MinBPM && v.Value < hrref.MaxBPM) || r.ID == "" || r.Hash == "" {
+				return nil, false
+			}
 			measured := r.From
 			if v.MeasuredAt != nil {
 				measured = *v.MeasuredAt
+			} else if measured.After(r.Known) {
+				// Match hrref.ResolveSettings: a user setting without an explicit
+				// measuredAt whose effectiveFrom is ahead of server recorded_at
+				// (e.g. midnight clock skew or future effectiveFrom) must not yield
+				// MeasuredAt > KnownAt, which recovery.CalculateV4 rejects.
+				measured = r.Known
 			}
-			if measured.After(at) {
+			if measured.UnixMicro() <= 0 || measured.After(at) || measured.After(r.Known) {
 				return nil, false
 			}
 			return &rc.TypedRHR{Value: v.Value, ID: r.ID, Hash: r.Hash, MeasuredAt: measured.UnixMicro(), KnownAt: r.Known.UnixMicro()}, false

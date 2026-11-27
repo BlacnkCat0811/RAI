@@ -38,6 +38,7 @@
   - `vo2max-source-selections` 的 `kind=vo2max_source_selection`，schema 为 `rai.vo2max.source_selection/1`。
     `payload` 包含列表返回的 `sourceEpoch` 和布尔值 `revoked`。用 `revoked=false` 选择来源，撤回时用 `revoked=true` 并在 `supersedesId` 填入原选择 ID。
     重试同一输入会返回原回执。
+  - 请求体超过上限（模型输入 65536 字节、撤销 4096 字节）返回 `413 model_input_too_large`；请求体读取中断（连接断开或重置）返回 `400 body_read_failed`，属于可重试的传输错误，客户端保留原字节重试，不当作内容被拒。
   - `workout-efforts` 的 `mode` 为 `race` / `threshold_test` / `speed_test` / `sprint_test` / `maximal_time_trial` /
     `controlled_threshold`（旧值 `maximal_supported` 按 `race` 读取），须 `userConfirmed=true`；撤销用 `revocations`。
     可选 `segment{startOffsetSeconds,durationSeconds,protocol}`（整数秒，自 Workout 开始；`protocol` 为 `rai.tt30/1`（仅

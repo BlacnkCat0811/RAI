@@ -1,3 +1,7 @@
+## 2026-11-27 — 模型输入请求体读取中断返回 400 / OpenAPI 1.32.2
+
+- `POST /v2/model-inputs/{kind}` 与 `POST /v2/model-inputs/{id}/revocations`：请求体未能完整读取（连接中断或被重置）时返回 `400 body_read_failed`，原先一律返回 `413 model_input_too_large`。`413 model_input_too_large` 只在请求体超过上限（模型输入 65536 字节、撤销 4096 字节）时返回。`body_read_failed` 是传输层错误，客户端应保留原字节重试，不应视为内容被拒。字段与成功响应不变。
+
 ## 2026-11-27 — 契约描述与服务端行为对齐 / OpenAPI 1.32.1
 
 - `POST /v2/sync/daily-facts` 的描述更正：上限为握手 `dailyMaxChanges`（500）条事实与删除合计、512 KiB；`deletedUUIDs` 是该类型的 HealthKit 删除对象，会写墓碑并删除投影样本（原描述误抄自 VO₂，写成 128 条且忽略删除）。

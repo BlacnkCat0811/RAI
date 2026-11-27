@@ -558,8 +558,8 @@ func replayFitnessAt(ctx context.Context, tx pgx.Tx, dataset, stack string, loc 
 			selected = append(selected, w)
 		}
 	}
-	_, resolutions, source := stackAnnotations(inputs, cutoff)
-	suppressed, ambiguous := stackOverlap(selected, resolutions, cutoff)
+	_, resolutions, source := stackAnnotations(inputs, cutoff, captured)
+	suppressed, ambiguous := stackOverlap(selected, resolutions, captured)
 	pending := []stackPendingLoad{}
 	for _, w := range selected {
 		if !suppressed[w.id] {

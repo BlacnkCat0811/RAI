@@ -120,6 +120,29 @@ import Testing
     cache.removeAll()
     #expect(cache.entry(for: week) == nil)
   }
+  @Test func databaseTimeoutCodesTriggerStatisticsWindowSplit() async throws {
+    for code in ["statistics_window_too_large", "request_timeout", "database_statement_timeout_or_cancel", "database_transaction_timeout"] {
+      #expect(RunningStatisticsReader.shouldSplitWindow(UploadError(code: code, status: 503)))
+    }
+    for code in ["database_lock_timeout", "temporarily_unavailable", "invalid_statistics_window"] {
+      #expect(!RunningStatisticsReader.shouldSplitWindow(UploadError(code: code, status: 503)))
+    }
+
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [StatisticsSplitURLProtocol.self]
+    let session = URLSession(configuration: config)
+    defer {
+      session.invalidateAndCancel()
+      StatisticsSplitURLProtocol.reset()
+    }
+    StatisticsSplitURLProtocol.failWholeWindow(start: window.start, end: window.end, code: "database_statement_timeout_or_cancel")
+    let client = RAIAPIClient(baseURL: URL(string: "https://synthetic.invalid")!, token: "synthetic", session: session)
+    let result = try await ProductAPI(client: client).runningStatistics(window: window)
+    #expect(result.total.count == 2)
+    #expect(result.total.distanceMeters == 12000)
+    #expect(StatisticsSplitURLProtocol.requestCount == 3)
+  }
+
   @Test func stalePeriodAndSessionResponsesCannotPublish() {
     var requests = RunningStatisticsRequests()
     let week = requests.begin()
@@ -138,4 +161,65 @@ import Testing
 private actor StatisticsRecorder {
   var intervals: [DateInterval] = []
   func record(_ interval: DateInterval) { intervals.append(interval) }
+}
+
+private final class StatisticsSplitURLProtocol: URLProtocol, @unchecked Sendable {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var failFromUs: Int64 = 0
+  nonisolated(unsafe) private static var failToUs: Int64 = 0
+  nonisolated(unsafe) private static var failCode = ""
+  nonisolated(unsafe) private static var calls = 0
+
+  static var requestCount: Int { lock.withLock { calls } }
+
+  static func reset() {
+    lock.withLock {
+      failFromUs = 0; failToUs = 0; failCode = ""; calls = 0
+    }
+  }
+
+  static func failWholeWindow(start: Date, end: Date, code: String) {
+    lock.withLock {
+      failFromUs = Int64((start.timeIntervalSince1970 * 1e6).rounded())
+      failToUs = Int64((end.timeIntervalSince1970 * 1e6).rounded())
+      failCode = code
+      calls = 0
+    }
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    let url = request.url!
+    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    let fromUs = Int64(components?.queryItems?.first(where: { $0.name == "fromUs" })?.value ?? "") ?? 0
+    let toUs = Int64(components?.queryItems?.first(where: { $0.name == "toUs" })?.value ?? "") ?? 0
+
+    let (shouldFail, code) = Self.lock.withLock { () -> (Bool, String) in
+      Self.calls += 1
+      return (fromUs == Self.failFromUs && toUs == Self.failToUs && !Self.failCode.isEmpty, Self.failCode)
+    }
+
+    let status: Int
+    let body: String
+    if shouldFail {
+      status = 503
+      body = "{\"code\":\"\(code)\"}"
+    } else {
+      status = 200
+      let mid = fromUs + (toUs - fromUs) / 2
+      let id = fromUs == Self.lock.withLock({ Self.failFromUs }) ? "00000000-0000-4000-8000-000000000001" : "00000000-0000-4000-8000-000000000002"
+      body = "{\"items\":[{\"workoutID\":\"\(id)\",\"startUs\":\(mid),\"durationS\":1800,\"distanceM\":6000,\"paceZones\":[]}]}"
+    }
+    client?.urlProtocol(
+      self,
+      didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+      cacheStoragePolicy: .notAllowed
+    )
+    client?.urlProtocol(self, didLoad: Data(body.utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
 }

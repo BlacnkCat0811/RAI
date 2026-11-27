@@ -104,7 +104,7 @@ func (s *Store) ExportRunFitness(ctx context.Context, dataset, stack, from, thro
 	if err != nil {
 		return out, err
 	}
-	_, resolutions, _ := stackAnnotations(inputs, captured)
+	_, resolutions, _ := stackAnnotations(inputs, captured, captured)
 	labels := map[string]stackEffort{}
 	var all []stackPendingLoad
 	allAmbiguous := map[string]bool{}

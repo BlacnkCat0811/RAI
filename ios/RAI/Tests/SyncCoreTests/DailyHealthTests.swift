@@ -36,6 +36,14 @@ private func dailyFixture() async throws -> (OutboxStore, URL) {
 }
 
 @Suite struct DailyHealthTests {
+    @Test func interruptedBodyReadAndDatabaseTimeoutsAreTransient() {
+        for code in ["body_read_failed", "database_lock_timeout", "database_statement_timeout_or_cancel", "database_transaction_timeout", "request_timeout"] {
+            #expect(DailyHealth.isTransient(code))
+        }
+        for code in ["unsupported_payload", "dataset_retired", "invalid_receipt"] {
+            #expect(!DailyHealth.isTransient(code))
+        }
+    }
     @Test func perTypeAnchorsPendingAndDeletesSurviveRestart() async throws {
         let (store, directory) = try await dailyFixture(); defer { try? FileManager.default.removeItem(at: directory) }
         for (index,type) in DailyHealth.types.enumerated() {

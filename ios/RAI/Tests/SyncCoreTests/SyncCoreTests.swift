@@ -83,6 +83,7 @@ struct SyncCoreTests {
     @Test func retryClassificationAndCap() {
         for status in [0, 408, 429, 500, 503] { #expect(UploadError(code: "test", status: status).retryable) }
         for status in [400, 401, 403, 404, 409, 413, 415, 422] { #expect(!UploadError(code: "test", status: status).retryable) }
+        #expect(UploadError(code: "body_read_failed", status: 400).retryable)
         #expect((1...8).map(UploadError.backoff) == [1, 2, 4, 8, 16, 32, 60, 60])
     }
     @Test func routeSpoolBoundsHashesAndRestartFiles() throws {

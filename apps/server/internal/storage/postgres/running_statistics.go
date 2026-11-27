@@ -76,6 +76,21 @@ func (s *Store) RunningStatisticsWorkouts(ctx context.Context, p syncing.Princip
 			}
 		}
 	}
+	for i := range targets {
+		if targets[i].workout.AverageHeartRateBpm == nil {
+			facts, err := cachedWorkoutFacts(ctx, tx, p, targets[i].workout.ID)
+			var se *syncing.Error
+			switch {
+			case err == nil:
+				targets[i].workout.AverageHeartRateBpm = facts.average(workoutdetail.HeartRate, facts.stats(), targets[i].workout.DurationS)
+			case errors.As(err, &se) && se.Status == 413:
+				// This Workout has no statistic and too many observations to read.
+			default:
+				return nil, err
+			}
+		}
+	}
+	txClosed := false
 	if len(replay) > 0 {
 		rel := &paceRelease{stack: act.stack, tz: act.tz, manifest: act.manifest, fiveZone: true}
 		generations := make([]int64, len(replay))
@@ -101,31 +116,53 @@ func (s *Store) RunningStatisticsWorkouts(ctx context.Context, p syncing.Princip
 				return nil, err
 			}
 		}
+		if shared != nil {
+			// Preload each replayed run's raw snapshot inside the same
+			// REPEATABLE READ transaction, then release the transaction before
+			// running CPU-bound Huber pace replay so long replays never hit
+			// idle_in_transaction_session_timeout.
+			shared.raws = make(map[string]preloadedRaw, len(replay))
+			for k, i := range replay {
+				id := targets[i].workout.ID
+				raw, rawErr := cachedStackRaw(ctx, tx, p.DatasetID, rel.stack, id, generations[k])
+				if rawErr != nil {
+					var f *analysis.Failure
+					if !errors.As(rawErr, &f) {
+						return nil, rawErr
+					}
+				}
+				shared.raws[id] = preloadedRaw{raw: raw, err: rawErr}
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, err
+			}
+			txClosed = true
+		}
+		replayTx := tx
+		if txClosed {
+			replayTx = nil
+		}
 		for k, i := range replay {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			t := targets[i]
-			review, err := computePaceAnalysis(ctx, tx, p.DatasetID, t.workout.ID, t.start, t.end, generations[k], captured, rel, nil, shared)
+			review, err := computePaceAnalysis(ctx, replayTx, p.DatasetID, t.workout.ID, t.start, t.end, generations[k], captured, rel, nil, shared)
 			if err != nil {
 				return nil, err
 			}
 			reviews[i] = review
 		}
 	}
+	if !txClosed {
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+	}
 	for i, t := range targets {
 		w := t.workout
 		w.StartUs = t.start.UnixMicro()
 		w.PaceZones = []product.RunningPaceZone{}
-		if w.AverageHeartRateBpm == nil {
-			facts, err := cachedWorkoutFacts(ctx, tx, p, w.ID)
-			var se *syncing.Error
-			switch {
-			case err == nil:
-				w.AverageHeartRateBpm = facts.average(workoutdetail.HeartRate, facts.stats(), w.DurationS)
-			case errors.As(err, &se) && se.Status == 413:
-				// This Workout has no statistic and too many observations to read.
-			default:
-				return nil, err
-			}
-		}
 		if review := reviews[i]; review != nil && review.FiveZoneReview != nil {
 			z := review.FiveZoneReview.Summary
 			if z != nil && z.PaceZonePolicyVersion == workoutdetail.PaceZonePolicyV4 && z.PaceZoneStatus == "available" {
@@ -136,5 +173,5 @@ func (s *Store) RunningStatisticsWorkouts(ctx context.Context, p syncing.Princip
 		}
 		out = append(out, w)
 	}
-	return out, tx.Commit(ctx)
+	return out, nil
 }

@@ -11,6 +11,7 @@ import (
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/storage/postgres"
 	"rai/server/internal/syncing"
+	"rai/server/internal/training"
 )
 
 // A Workout import holds the dataset row for seconds. Under the Worker role a
@@ -82,5 +83,69 @@ func TestWorkerLeaseSurvivesDatasetRowLock(t *testing.T) {
 	var e *syncing.Error
 	if err := worker.Renew(ctx, l); !errors.As(err, &e) || e.Status != 409 {
 		t.Fatalf("renewal on a retired dataset: %v", err)
+	}
+}
+
+// Under rai_worker, FailTraining with an empty run ID (the recoverJob panic
+// path after StartTrainingRun) must mark the RUNNING generation row FAILED
+// instead of leaving it permanently RUNNING.
+func TestWorkerFailTrainingWithoutRunIDMarksRunningRowFailed(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	p := createPublishedV4(t, f)
+	_, worker, _ := runtimeRoles(t, f)
+	if _, err := f.s.ChangeTrainingPlan(ctx, f.p, p.ID, training.ChangeRequest{
+		CommandID: syncing.NewID(), Operation: "recalculate", ExpectedConfigRevision: p.ConfigRevision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pool.Exec(ctx, `UPDATE jobs SET run_after=now() WHERE kind='training.plan' AND state='queued'`); err != nil {
+		t.Fatal(err)
+	}
+	l, err := worker.Claim(ctx, []string{"training.plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := worker.LoadTraining(ctx, l, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := worker.StartTrainingRun(ctx, l, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.FailTraining(ctx, l, "", training.ErrGeneratorFailed); err != nil {
+		t.Fatalf("FailTraining with empty runID under rai_worker: %v", err)
+	}
+	var status, errCode string
+	if err := f.s.Pool.QueryRow(ctx, `SELECT status,COALESCE(error_code,'') FROM training_generation_runs WHERE dataset_id=$1 AND id=$2`, f.p.DatasetID, runID).Scan(&status, &errCode); err != nil {
+		t.Fatal(err)
+	}
+	if status != "FAILED" || errCode != "training_generator_failed" {
+		t.Fatalf("generation run after panic recovery: status=%q error_code=%q, want FAILED training_generator_failed", status, errCode)
+	}
+}
+
+// Under rai_worker, a day scope created by PostgreSQL clock_timestamp() right
+// after midnight must not fail as analysis_invalid_input when the worker's own
+// wall clock lags PostgreSQL across midnight by a few milliseconds.
+func TestWorkerProcessModelStackToleratesMidnightClockSkew(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	today, _ := runStackDay(t, f, nil, stackDayOptions{})
+	hash, _ := modelmanifest.CurrentHash()
+	setModelChannel(t, f, "active", modelmanifest.StackID(), hash)
+	_, worker, _ := runtimeRoles(t, f)
+	if _, err := f.s.Pool.Exec(ctx, `SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())`, f.p.DatasetID, modelmanifest.StackID(), today.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	l, err := worker.Claim(ctx, []string{modelmanifest.StackJobKind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerClockBehindMidnight := today.Add(-5 * time.Millisecond)
+	status, err := worker.ProcessModelStack(ctx, l, workerClockBehindMidnight)
+	if err != nil || status != "SUCCEEDED" {
+		t.Fatalf("ProcessModelStack with worker clock behind PG midnight: status=%q err=%v", status, err)
 	}
 }

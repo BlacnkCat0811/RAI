@@ -43,6 +43,15 @@ func (s *Store) StartTrainingRun(ctx context.Context, l Lease, in training.Input
 	}
 	return id, tx.Commit(ctx)
 }
+func generateTrainingSafe(c training.Context) (b training.Base, err error) {
+	defer func() {
+		if recover() != nil {
+			b, err = training.Base{}, training.ErrGeneratorFailed
+		}
+	}()
+	return training.Generate(c)
+}
+
 func (s *Store) PublishTraining(ctx context.Context, l Lease, id string, in training.Input, base training.Base) (string, error) {
 	tx, e := s.begin(ctx)
 	if e != nil {
@@ -98,7 +107,7 @@ func (s *Store) PublishTraining(ctx context.Context, l Lease, id string, in trai
 	if status == "SUCCEEDED" {
 		// Re-evaluate pure output before persisting so alternate callers cannot
 		// publish an unrelated base under the recorded generator/context hash.
-		expected, e := training.Generate(in.Context)
+		expected, e := generateTrainingSafe(in.Context)
 		if e != nil {
 			return "", e
 		}
@@ -216,6 +225,12 @@ func (s *Store) FailTraining(ctx context.Context, l Lease, id string, err error)
 	}
 	if id != "" {
 		if _, e = tx.Exec(ctx, `UPDATE training_generation_runs SET status='FAILED',completed_at=now(),error_code=$3 WHERE dataset_id=$1 AND id=$2 AND status='RUNNING'`, l.DatasetID, id, code); e != nil {
+			return e
+		}
+	} else {
+		// When recoverJob handles a panic after StartTrainingRun, the run ID is
+		// unavailable; fail any RUNNING row belonging to this job attempt.
+		if _, e = tx.Exec(ctx, `UPDATE training_generation_runs SET status='FAILED',completed_at=now(),error_code=$4 WHERE dataset_id=$1 AND job_id=$2 AND fencing_token=$3 AND status='RUNNING'`, l.DatasetID, l.ID, l.FencingToken, code); e != nil {
 			return e
 		}
 	}

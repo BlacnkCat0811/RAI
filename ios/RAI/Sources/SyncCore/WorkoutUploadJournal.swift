@@ -96,9 +96,11 @@ public actor WorkoutUploadJournal {
         reclaim(entry)
     }
     /// Server answers that refuse the bytes themselves. Authentication, rate
-    /// limits, timeouts and server errors keep the exact bytes for the retry.
+    /// limits, interrupted body reads (`400 body_read_failed`), timeouts and
+    /// server errors keep the exact bytes for the retry.
     public static func refusesContent(_ failure: UploadError) -> Bool {
-        [400, 409, 413, 422].contains(failure.status)
+        if failure.status == 400 && failure.code == "body_read_failed" { return false }
+        return [400, 409, 413, 422].contains(failure.status)
     }
     public func complete(_ entry: PreparedWorkoutUpload, receipt: JSON) throws {
         _ = try WorkoutIngestStatus(receipt: receipt, workoutID: entry.workoutID)

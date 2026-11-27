@@ -1,7 +1,9 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -9,7 +11,9 @@ import (
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/syncing"
 	"rai/server/internal/training"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -448,5 +452,97 @@ func TestWorkerWaitsForIngestSlotOnShutdown(t *testing.T) {
 	defer q.mu.Unlock()
 	if !q.finished {
 		t.Fatal("worker returned while a Workout import was still running")
+	}
+}
+
+type panicRenewalRaceQueue struct {
+	Queue
+	renewInFlight atomic.Bool
+	raced         atomic.Bool
+	enteredRenew  chan struct{}
+	once          sync.Once
+	failed        atomic.Int32
+}
+
+func (q *panicRenewalRaceQueue) Renew(ctx context.Context, _ analysis.Lease) error {
+	q.renewInFlight.Store(true)
+	defer q.renewInFlight.Store(false)
+	q.once.Do(func() { close(q.enteredRenew) })
+	select {
+	case <-ctx.Done():
+	case <-time.After(20 * time.Millisecond):
+	}
+	return ctx.Err()
+}
+
+func (q *panicRenewalRaceQueue) ProcessModelStack(context.Context, analysis.Lease, time.Time) (string, error) {
+	<-q.enteredRenew
+	panic("synthetic model stack panic")
+}
+
+func (q *panicRenewalRaceQueue) FailAnalysis(context.Context, analysis.Lease, string, string, bool) error {
+	if q.renewInFlight.Load() {
+		q.raced.Store(true)
+	}
+	q.failed.Add(1)
+	return nil
+}
+
+// A panic inside a job must wait for the renewal goroutine to exit before
+// recoverJob records the failure, preventing concurrent Renew/FailAnalysis races.
+func TestPanicWaitsForRenewalBeforeRecoverJob(t *testing.T) {
+	q := &panicRenewalRaceQueue{enteredRenew: make(chan struct{})}
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	at := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
+	func() {
+		defer recoverJob(context.Background(), q, analysis.Lease{ID: "j-panic", Kind: modelmanifest.StackJobKind}, log)
+		processWithRenewal(context.Background(), q, analysis.Lease{ID: "j-panic", Kind: modelmanifest.StackJobKind}, log, time.Millisecond, at)
+	}()
+	if q.failed.Load() != 1 {
+		t.Fatalf("expected 1 FailAnalysis call, got %d", q.failed.Load())
+	}
+	if q.raced.Load() {
+		t.Fatal("FailAnalysis ran while lease renewal goroutine was still in flight")
+	}
+}
+
+type claimErrorQueue struct {
+	Queue
+	mu  sync.Mutex
+	err error
+}
+
+func (q *claimErrorQueue) RequeueExpired(context.Context) (int, error)         { return 0, nil }
+func (q *claimErrorQueue) AdvanceAnalysisDay(context.Context, time.Time) error { return nil }
+func (q *claimErrorQueue) Claim(context.Context, []string) (analysis.Lease, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return analysis.Lease{}, q.err
+}
+
+func TestRunWithClockLogsClaimErrorsAndSkipsNoRows(t *testing.T) {
+	prevWarn := claimErrorLogInterval
+	claimErrorLogInterval = time.Hour
+	defer func() { claimErrorLogInterval = prevWarn }()
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	clock := func() time.Time { return time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC) }
+
+	// Idle queue (sql.ErrNoRows) must not log claim warnings.
+	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+	defer cancel()
+	_ = RunWithClock(ctx, &claimErrorQueue{err: sql.ErrNoRows}, log, clock)
+	if strings.Contains(buf.String(), "job_claim_failed") {
+		t.Fatalf("unexpected warning on idle queue: %s", buf.String())
+	}
+
+	// Real database errors must log job_claim_failed (rate-limited).
+	buf.Reset()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2300*time.Millisecond)
+	defer cancel2()
+	_ = RunWithClock(ctx2, &claimErrorQueue{err: errors.New("connection refused")}, log, clock)
+	if got := strings.Count(buf.String(), `"msg":"job_claim_failed"`); got != 1 {
+		t.Fatalf("expected 1 rate-limited job_claim_failed warning, got %d in %s", got, buf.String())
 	}
 }

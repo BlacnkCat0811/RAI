@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -24,8 +25,12 @@ type Queue interface {
 }
 
 // recoveryInterval is how often leases are recovered and the analysis day is
-// advanced. It is a variable only so tests can shorten it.
-var recoveryInterval = 15 * time.Second
+// advanced. claimErrorLogInterval rate-limits repeated claim-failure warnings
+// while the database is unavailable. Variables only so tests can shorten them.
+var (
+	recoveryInterval      = 15 * time.Second
+	claimErrorLogInterval = 15 * time.Second
+)
 
 // renewalRetry is the wait before retrying a renewal that failed for a
 // transient reason. renewalGiveUp is how long after the last successful
@@ -91,6 +96,7 @@ func RunWithClock(ctx context.Context, q Queue, log *slog.Logger, now func() tim
 		}
 	}
 	recoverExpired()
+	var lastClaimWarn time.Time
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -106,9 +112,18 @@ func RunWithClock(ctx context.Context, q Queue, log *slog.Logger, now func() tim
 		claimStart := time.Now()
 		l, e := q.Claim(ctx, kinds)
 		if e == nil {
+			lastClaimWarn = time.Time{}
 			log.Info("job_claim", "component", "worker", "operation", "claim", "status", "claimed", "duration_ms", time.Since(claimStart).Milliseconds())
 			Process(ctx, q, l, log, now().UTC())
 			continue
+		}
+		if errors.Is(e, sql.ErrNoRows) {
+			lastClaimWarn = time.Time{}
+			continue
+		}
+		if ctx.Err() == nil && (lastClaimWarn.IsZero() || time.Since(lastClaimWarn) >= claimErrorLogInterval) {
+			lastClaimWarn = time.Now()
+			log.Warn("job_claim_failed", "component", "worker", "operation", "claim", "reason", "database_unavailable")
 		}
 	}
 }
@@ -231,8 +246,12 @@ func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slo
 	elapsed := func() time.Duration { return time.Since(at) }
 	name, algorithmErr := analysis.Algorithm(l.Kind)
 	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	renewalDone := make(chan struct{})
+	stopRenewal := func() {
+		cancel()
+		<-renewalDone
+	}
+	defer stopRenewal()
 	go func() {
 		defer close(renewalDone)
 		// The lease runs 60 seconds from the claim or the last renewal. A
@@ -274,8 +293,7 @@ func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slo
 		} else {
 			err = &analysis.Failure{Code: "analysis_unsupported_algorithm"}
 		}
-		cancel()
-		<-renewalDone
+		stopRenewal()
 		if err != nil && ctx.Err() == nil {
 			status = "FAILED"
 			code, retryable := analysis.ErrorCode(err)
@@ -314,8 +332,7 @@ func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slo
 				publicationDuration = elapsed() - publicationStart
 			}
 		}
-		cancel()
-		<-renewalDone
+		stopRenewal()
 		if err != nil {
 			status = "FAILED"
 		}
@@ -361,13 +378,12 @@ func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slo
 	if algorithmErr != nil {
 		code, _ = analysis.ErrorCode(algorithmErr)
 	}
+	stopRenewal()
 	failCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 	if failErr := q.FailAnalysis(failCtx, l, "", code, false); failErr != nil && ctx.Err() == nil {
 		log.Warn("analysis_failure_record_failed", "reason", "database_unavailable")
 	}
 	stop()
-	cancel()
-	<-renewalDone
 	log.Info("analysis_execution", "component", "worker", "operation", "analysis", "error_code", code, "job_hash", logIdentity(l.ID), "scope_hash", logIdentity(l.ScopeKey), "generation", l.TargetGeneration, "algorithm", name, "duration_ms", elapsed().Milliseconds(), "status", "FAILED", "result_status", "FAILED")
 }
 

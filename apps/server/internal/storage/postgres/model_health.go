@@ -246,7 +246,7 @@ func workoutHealth(ctx context.Context, tx pgx.Tx, out *ModelStackHealth, datase
 	if err != nil {
 		return err
 	}
-	_, resolutions, _ := stackAnnotations(inputs, now)
+	_, resolutions, _ := stackAnnotations(inputs, now, now)
 	_, ambiguous := stackOverlap(workouts, resolutions, now)
 	restingHR, err := stackRestingHRFacts(ctx, tx, dataset, first.AddDate(0, 0, -30), now, now)
 	if err != nil {

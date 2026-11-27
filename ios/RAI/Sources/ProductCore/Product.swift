@@ -521,4 +521,27 @@ public enum ProductWriteFailure {
     return error.status == 422
       && !["invalid_response", "oversized_response", "invalid_http_response"].contains(error.code)
   }
+  /// Server answers that permanently refuse a staged model input so resending
+  /// the same bytes cannot succeed. Interrupted uploads (`400 body_read_failed`),
+  /// unknown transport/proxy errors, and malformed responses stay queued.
+  public static func isDefinitiveModelInputRejection(_ error: UploadError) -> Bool {
+    if error.status == 404
+      && ["model_input_subject_not_found", "model_input_not_found"].contains(error.code)
+    {
+      return true
+    }
+    if error.status == 409 {
+      return true
+    }
+    if error.status == 413 && error.code == "model_input_too_large" {
+      return true
+    }
+    if error.status == 415
+      && ["unsupported_media_type", "unsupported_content_encoding"].contains(error.code)
+    {
+      return true
+    }
+    return error.status == 422
+      && !["invalid_response", "oversized_response", "invalid_http_response"].contains(error.code)
+  }
 }

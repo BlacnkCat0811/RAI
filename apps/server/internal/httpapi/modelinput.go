@@ -38,6 +38,18 @@ func inputKind(raw string) string {
 	}
 }
 
+func readModelInputBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return nil, syncing.Fail(413, "model_input_too_large")
+		}
+		return nil, syncing.Fail(400, "body_read_failed")
+	}
+	return body, nil
+}
+
 func (a *API) modelInput(w http.ResponseWriter, r *http.Request, p syncing.Principal) error {
 	s, ok := a.store.(modelInputWriter)
 	if !ok {
@@ -50,9 +62,9 @@ func (a *API) modelInput(w http.ResponseWriter, r *http.Request, p syncing.Princ
 	if kind == "" || r.PathValue("id") != "" {
 		return syncing.Fail(404, "not_found")
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 65536))
+	body, err := readModelInputBody(w, r, 65536)
 	if err != nil {
-		return syncing.Fail(413, "model_input_too_large")
+		return err
 	}
 	var req modelinput.Request
 	if err = syncing.DecodeStrictJSON(body, &req); err != nil || req.Kind != kind {
@@ -91,9 +103,9 @@ func (a *API) modelInputRevocation(w http.ResponseWriter, r *http.Request, p syn
 	if id == "" {
 		return syncing.Fail(404, "not_found")
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	body, err := readModelInputBody(w, r, 4096)
 	if err != nil {
-		return syncing.Fail(413, "model_input_too_large")
+		return err
 	}
 	var req struct {
 		Reason string `json:"reason"`

@@ -139,6 +139,7 @@ struct WorkoutUploadJournalTests {
         let refused = try await journal.prepare(Data("synthetic old bytes".utf8), workoutID: id, scope: scope)
         for status in [400, 409, 413, 422] { #expect(WorkoutUploadJournal.refusesContent(UploadError(code: "synthetic", status: status))) }
         for status in [0, 401, 403, 408, 429, 500, 503] { #expect(!WorkoutUploadJournal.refusesContent(UploadError(code: "synthetic", status: status))) }
+        #expect(!WorkoutUploadJournal.refusesContent(UploadError(code: "body_read_failed", status: 400)))
         try await journal.discard(refused)
         #expect(try await journal.pending(id, scope: scope) == nil)
         #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(refused.file).path))

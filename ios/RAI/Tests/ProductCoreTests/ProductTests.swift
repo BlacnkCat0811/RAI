@@ -293,6 +293,35 @@ struct ProductTests {
     }
   }
 
+  @Test func modelInputRejectionKeepsInterruptedReadsAndMalformedResponsesQueued() {
+    for definitive in [
+      UploadError(code: "model_input_subject_not_found", status: 404),
+      UploadError(code: "model_input_not_found", status: 404),
+      UploadError(code: "model_input_conflict", status: 409),
+      UploadError(code: "workout_effort_already_confirmed", status: 409),
+      UploadError(code: "model_input_too_large", status: 413),
+      UploadError(code: "unsupported_media_type", status: 415),
+      UploadError(code: "unsupported_content_encoding", status: 415),
+      UploadError(code: "invalid_model_input", status: 422),
+      UploadError(code: "tt30_main_incomplete", status: 422),
+    ] {
+      #expect(ProductWriteFailure.isDefinitiveModelInputRejection(definitive))
+    }
+    for retryable in [
+      UploadError(code: "body_read_failed", status: 400),
+      UploadError(code: "not_found", status: 404),
+      UploadError(code: "unexpected_http_status", status: 413),
+      UploadError(code: "invalid_response", status: 422),
+      UploadError(code: "oversized_response", status: 422),
+      UploadError(code: "invalid_http_response", status: 422),
+      UploadError(code: "device_rate_exceeded", status: 429),
+      UploadError(code: "database_lock_timeout", status: 503),
+      UploadError(code: "network_-1005", status: 0),
+    ] {
+      #expect(!ProductWriteFailure.isDefinitiveModelInputRejection(retryable))
+    }
+  }
+
   @Test func successfulGenerationDoesNotShowAnErrorSentinel() {
     var data = ProductSnapshot()
     data.plan = .object([

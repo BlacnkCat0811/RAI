@@ -61,6 +61,7 @@ protocol HealthKitReading: Sendable {
     func observeVO2(_ handler: @escaping @Sendable () async -> Void) async throws
     func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage
     func observeDaily(_ handler: @escaping @Sendable () async -> Void) async throws
+    func stopObservers() async
 }
 
 extension HealthKitReading {
@@ -70,6 +71,7 @@ extension HealthKitReading {
     func readDaily(type: HKSampleType, anchor: Data?, start: Date, end: Date?, limit: Int) async throws -> HealthPage { throw SyncFailure.invalid("healthkit_unavailable") }
     func observeDaily(_ handler: @escaping @Sendable () async -> Void) async throws { }
     func observeWorkouts(_ handler: @escaping @Sendable () async -> Void) async throws { }
+    func stopObservers() async { }
     func recentWorkouts(limit: Int) async throws -> [HealthWorkoutSummary] { throw SyncFailure.invalid("healthkit_unavailable") }
     func workoutPage(before: Date?, limit: Int) async throws -> [HealthWorkoutSummary] { throw SyncFailure.invalid("healthkit_unavailable") }
     func bundleSamples(type: HKQuantityType, workout: HKWorkout) async throws -> [HKSample] { throw SyncFailure.invalid("healthkit_unavailable") }
@@ -79,9 +81,12 @@ extension HealthKitReading {
 
 actor HealthKitClient: HealthKitReading {
     private let health = HKHealthStore()
-    private var observers: [HKObserverQuery] = []
-    private var dailyObservers: [HKObserverQuery] = []
+    private var workoutObserver: HKObserverQuery?
+    private var workoutBackgroundDeliveryEnabled = false
+    private var dailyObservers: [HKSampleType: HKObserverQuery] = [:]
+    private var dailyBackgroundDeliveryEnabled: Set<HKSampleType> = []
     private var vo2Observer: HKObserverQuery?
+    private var vo2BackgroundDeliveryEnabled = false
     // Series capture batch counters (technical only). They exist so acceptance
     // evidence can show flush/synchronization counts tracking batches rather
     // than points (F15/P11).
@@ -267,27 +272,35 @@ actor HealthKitClient: HealthKitReading {
             anchor: try NSKeyedArchiver.archivedData(withRootObject: result.newAnchor, requiringSecureCoding: true), limit: limit)
     }
     func observeVO2(_ handler: @escaping @Sendable () async -> Void) async throws {
-        guard vo2Observer == nil else { return }
-        let query = HKObserverQuery(sampleType: Self.vo2Type, predicate: nil) { _, completion, error in
-            let delivery = HealthDeliveryCompletion(completion)
-            Task { if error == nil { await handler() }; delivery.finish() }
-        }
-        health.execute(query); vo2Observer = query
-        try await health.enableBackgroundDelivery(for: Self.vo2Type, frequency: .immediate)
-    }
-    func observeDaily(_ handler: @escaping @Sendable () async -> Void) async throws {
-        guard dailyObservers.isEmpty else { return }
-        var failed = false
-        for type in Self.dailyTypes {
-            let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
+        if vo2Observer == nil {
+            let query = HKObserverQuery(sampleType: Self.vo2Type, predicate: nil) { _, completion, error in
                 let delivery = HealthDeliveryCompletion(completion)
-                // The handler only journals one bounded page per type. No
-                // network request is held inside HealthKit's completion window.
                 Task { if error == nil { await handler() }; delivery.finish() }
             }
-            health.execute(query); dailyObservers.append(query)
-            do { try await health.enableBackgroundDelivery(for: type, frequency: .immediate) }
-            catch { failed = true }
+            health.execute(query); vo2Observer = query
+        }
+        guard !vo2BackgroundDeliveryEnabled else { return }
+        try await health.enableBackgroundDelivery(for: Self.vo2Type, frequency: .immediate)
+        vo2BackgroundDeliveryEnabled = true
+    }
+    func observeDaily(_ handler: @escaping @Sendable () async -> Void) async throws {
+        var failed = false
+        for type in Self.dailyTypes {
+            if dailyObservers[type] == nil {
+                let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
+                    let delivery = HealthDeliveryCompletion(completion)
+                    // The handler only journals one bounded page per type. No
+                    // network request is held inside HealthKit's completion window.
+                    Task { if error == nil { await handler() }; delivery.finish() }
+                }
+                health.execute(query); dailyObservers[type] = query
+            }
+            if !dailyBackgroundDeliveryEnabled.contains(type) {
+                do {
+                    try await health.enableBackgroundDelivery(for: type, frequency: .immediate)
+                    dailyBackgroundDeliveryEnabled.insert(type)
+                } catch { failed = true }
+            }
         }
         if failed { throw SyncFailure.localState("background_delivery_unavailable") }
     }
@@ -525,15 +538,30 @@ actor HealthKitClient: HealthKitReading {
     /// One observer on the Workout type with immediate background delivery.
     /// The notification carries no facts; the handler decides what to read.
     func observeWorkouts(_ handler: @escaping @Sendable () async -> Void) async throws {
-        guard observers.isEmpty else { return }
         let type = HKObjectType.workoutType()
-        let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
-            let delivery = HealthDeliveryCompletion(completion)
-            Task { if error == nil { await handler() }; delivery.finish() }
+        if workoutObserver == nil {
+            let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
+                let delivery = HealthDeliveryCompletion(completion)
+                Task { if error == nil { await handler() }; delivery.finish() }
+            }
+            health.execute(query); workoutObserver = query
         }
-        health.execute(query); observers.append(query)
-        do { try await health.enableBackgroundDelivery(for: type, frequency: .immediate) }
-        catch { throw SyncFailure.localState("background_delivery_unavailable") }
+        guard !workoutBackgroundDeliveryEnabled else { return }
+        do {
+            try await health.enableBackgroundDelivery(for: type, frequency: .immediate)
+            workoutBackgroundDeliveryEnabled = true
+        } catch { throw SyncFailure.localState("background_delivery_unavailable") }
+    }
+    func stopObservers() {
+        if let query = workoutObserver { health.stop(query) }
+        workoutObserver = nil
+        workoutBackgroundDeliveryEnabled = false
+        for query in dailyObservers.values { health.stop(query) }
+        dailyObservers.removeAll()
+        dailyBackgroundDeliveryEnabled.removeAll()
+        if let query = vo2Observer { health.stop(query) }
+        vo2Observer = nil
+        vo2BackgroundDeliveryEnabled = false
     }
 
 }

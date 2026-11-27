@@ -46,6 +46,7 @@ enum UserFacingText {
       "workout_ingest_backlog_exceeded": "服务器待处理记录较多，稍后重试",
       "vo2_server_update_required": "请更新服务器以继续外部 VO₂ 同步",
       "request_retry_limit": "请求重试次数已用尽，稍后重试",
+      "body_read_failed": "上传中断，稍后会自动重试",
       "interrupted": "上传已中断，可再次同步",
       "sync_already_running": "已有同步任务在进行",
       "analysis_not_ready": "分析尚未就绪",
@@ -580,7 +581,7 @@ final class ProductModel {
       if refreshing { await refresh() }
       return nil
     } catch let failure as UploadError {
-      if [404, 409, 413, 422].contains(failure.status) {
+      if ProductWriteFailure.isDefinitiveModelInputRejection(failure) {
         if (try? await journal.finishModelInput(command)) != nil { pendingModelInput = nil }
       }
       if failure.code == "workout_effort_already_confirmed", pendingModelInput == nil {
