@@ -3,11 +3,13 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"rai/server/internal/hrref"
+	"rai/server/internal/modelmanifest"
 	te "rai/server/internal/trainingeffect"
 	tl "rai/server/internal/trainingload"
 	vo2 "rai/server/internal/vo2max"
@@ -38,6 +40,20 @@ type workoutCaches struct {
 	copies      []workoutCacheCopy
 }
 
+// The VO2 and effect caches are shared between stacks (a new stack borrows an
+// older stack's row for the same inputs), so their keys carry the identity of
+// every constant the calculation reads, not only the hand-edited policy name:
+// a stack that changes a constant must not reuse the old results.
+// vo2EvidencePolicy is the VO2 component's manifest config hash (its design
+// string, edited with any formula change); effectPolicy is the training effect
+// config hash, derived from the constants themselves.
+var (
+	vo2EvidencePolicy = sync.OnceValue(func() string {
+		return "vo2-evidence/2:" + vo2.Version + ":" + modelmanifest.Current().VO2Max.ConfigHash
+	})
+	effectPolicy = sync.OnceValue(func() string { return "effect/2:" + te.ConfigHash() })
+)
+
 // stackVO2Key covers every input of stackVO2Evidence: the Workout's facts (fact
 // generation and content hash identify the raw snapshot; first receipt is its
 // known-at), its features, the HR reference and the calendar.
@@ -52,7 +68,7 @@ func stackVO2Key(w stackWorkout, dose tl.Reference, ref hrref.Snapshot, loc *tim
 		MaxMeasured, RestMeasured int64
 		Estimated                 bool
 		Zone                      string
-	}{"vo2-evidence/1:" + vo2.Version, w.id, w.factHash, w.factGeneration, w.known.UnixMicro(), w.feature.Evidence.InputHash,
+	}{vo2EvidencePolicy(), w.id, w.factHash, w.factGeneration, w.known.UnixMicro(), w.feature.Evidence.InputHash,
 		dose, ref.HRMax.MeasuredAt, ref.RestingHR.MeasuredAt, estimated, loc.String()})
 }
 
@@ -88,7 +104,7 @@ func stackEffectKey(w stackWorkout, in te.Input) string {
 		Feature                    string
 		EffortSchema, EffortPolicy string
 		HasEffort                  bool
-	}{te.Policy, in, w.factHash, w.factGeneration, w.feature.Evidence.InputHash, schema, policy, w.feature.Effort != nil})
+	}{effectPolicy(), in, w.factHash, w.factGeneration, w.feature.Evidence.InputHash, schema, policy, w.feature.Effort != nil})
 }
 
 // loadEffortPoints restores the effort points of cached features that were

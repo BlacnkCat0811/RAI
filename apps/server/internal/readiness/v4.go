@@ -253,7 +253,25 @@ func CalculateV4(in V4Input) (V4Result, error) {
 	return r, nil
 }
 func FreshenV4(r V4Result, at int64) (V4Result, error) {
-	if at < r.AsOf || r.ModelVersion != ModelV4 || !supportedV4Config(r.Config) {
+	if !supportedV4Config(r.Config) {
+		return V4Result{}, ErrInvalid
+	}
+	return freshenV4(r, at)
+}
+
+// FreshenV4ForConfig projects a validated publication of a retained release
+// with that release's frozen configuration (see FreshenV3ForConfig): a
+// configuration retired from the code stays readable while a release that
+// carries it is retained. It does not calculate new results with it.
+func FreshenV4ForConfig(r V4Result, at int64, expected Config) (V4Result, error) {
+	if r.Config != expected {
+		return V4Result{}, ErrInvalid
+	}
+	return freshenV4(r, at)
+}
+
+func freshenV4(r V4Result, at int64) (V4Result, error) {
+	if at < r.AsOf || r.ModelVersion != ModelV4 {
 		return V4Result{}, ErrInvalid
 	}
 	if at >= r.ValidBefore {

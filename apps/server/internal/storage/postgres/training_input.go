@@ -120,7 +120,7 @@ JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_p
 		if !ok || !validHistoryArtifactForRelease("trainingReadiness", dataset, tz, a, release) || json.Unmarshal(a.Payload, &r) != nil || r.Date != day {
 			return sig, false, syncing.Fail(503, "training_readiness_invalid")
 		}
-		fresh, e := readiness.FreshenV4(r, at.UnixMicro())
+		fresh, e := readiness.FreshenV4ForConfig(r, at.UnixMicro(), release.ReadinessConfig)
 		if e != nil {
 			return sig, false, syncing.Fail(503, "training_readiness_invalid")
 		}
@@ -629,10 +629,11 @@ JOIN LATERAL (SELECT a.payload,a.content_sha256,a.schema_version FROM analysis_p
 		return sig, false, err
 	}
 	var r sr.Result
-	if !validHistoryArtifactForStack("sessionRecovery", dataset, tz, stack, a) || json.Unmarshal(a.Payload, &r) != nil {
+	release, ok := modelrelease.Lookup(stack, a.ManifestSHA, tz)
+	if !ok || !validHistoryArtifactForRelease("sessionRecovery", dataset, tz, a, release) || json.Unmarshal(a.Payload, &r) != nil {
 		return sig, false, nil
 	}
-	fresh, err := sr.Freshen(r, at.UnixMicro())
+	fresh, err := sr.FreshenForConfig(r, at.UnixMicro(), release.Manifest.SessionRecovery.ConfigHash)
 	if err != nil || fresh.Range == nil {
 		return sig, false, nil
 	}

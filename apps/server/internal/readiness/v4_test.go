@@ -207,3 +207,22 @@ func TestV4ImputedAcuteShareDowngradesOnlyWhenMaterial(t *testing.T) {
 		t.Fatal("share above one accepted")
 	}
 }
+
+func TestV4FreshenForReleaseConfig(t *testing.T) {
+	r, err := CalculateV4(v4Fixture())
+	if err != nil || r.Score == nil {
+		t.Fatal(err)
+	}
+	retired := r.Config
+	retired.Policy = "readiness-retired-policy-for-test"
+	r.Config = retired
+	if _, err := FreshenV4(r, r.AsOf+Hour); err == nil {
+		t.Fatal("the current code accepted an unknown configuration")
+	}
+	if fresh, err := FreshenV4ForConfig(r, r.AsOf+Hour, retired); err != nil || fresh.Score == nil {
+		t.Fatal("frozen release configuration refused", err)
+	}
+	if _, err := FreshenV4ForConfig(r, r.AsOf+Hour, DefaultV4Config(r.Config.Timezone)); err == nil {
+		t.Fatal("a configuration other than the artifact's was accepted")
+	}
+}

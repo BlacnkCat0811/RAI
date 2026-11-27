@@ -295,7 +295,26 @@ func CalculateV4(in V4Input) (V4Result, error) {
 func FreshenV4(r V4Result, at int64) (V4Result, error) {
 	legacy := DefaultV4Config(r.Timezone)
 	legacy.Policy = PolicyV4Capped
-	if at < r.AsOf || r.ModelVersion != ModelV4 || r.ConfigHash != DefaultV4Config(r.Timezone).Hash() && r.ConfigHash != legacy.Hash() {
+	if r.ConfigHash != DefaultV4Config(r.Timezone).Hash() && r.ConfigHash != legacy.Hash() {
+		return V4Result{}, ErrInvalid
+	}
+	return freshenV4(r, at)
+}
+
+// FreshenV4ForConfig projects a validated publication of a retained release
+// with that release's frozen configuration, so changing the current
+// configuration never makes the rollback release unreadable. The caller
+// supplies a trusted release descriptor; this does not allow calculating new
+// results with a retired configuration.
+func FreshenV4ForConfig(r V4Result, at int64, expected Config) (V4Result, error) {
+	if r.ConfigHash != expected.Hash() {
+		return V4Result{}, ErrInvalid
+	}
+	return freshenV4(r, at)
+}
+
+func freshenV4(r V4Result, at int64) (V4Result, error) {
+	if at < r.AsOf || r.ModelVersion != ModelV4 {
 		return V4Result{}, ErrInvalid
 	}
 	if at >= r.ValidBefore {

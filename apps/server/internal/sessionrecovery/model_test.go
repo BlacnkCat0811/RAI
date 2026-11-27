@@ -189,3 +189,22 @@ func TestFreshenAcceptsRollbackIdentities(t *testing.T) {
 		t.Fatal("unknown identity accepted")
 	}
 }
+
+func TestFreshenForReleaseConfig(t *testing.T) {
+	r, e := Calculate(synthetic())
+	if e != nil {
+		t.Fatal(e)
+	}
+	r.ConfigHash = configHashFor("session-recovery-retired-policy-for-test")
+	if _, e := Freshen(r, r.AsOf+Hour); e == nil {
+		t.Fatal("the current code accepted an unknown identity")
+	}
+	if _, e := FreshenForConfig(r, r.AsOf+Hour, r.ConfigHash); e != nil {
+		t.Fatal("frozen release identity refused", e)
+	}
+	for _, expected := range []string{ConfigHash(), ""} {
+		if _, e := FreshenForConfig(r, r.AsOf+Hour, expected); e == nil {
+			t.Fatalf("identity %q accepted for another artifact", expected)
+		}
+	}
+}
