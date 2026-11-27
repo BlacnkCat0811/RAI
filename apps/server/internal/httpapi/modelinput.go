@@ -70,6 +70,8 @@ func (a *API) modelInput(w http.ResponseWriter, r *http.Request, p syncing.Princ
 		return syncing.Fail(409, "model_input_conflict")
 	case errors.Is(err, modelinput.ErrNotFound):
 		return syncing.Fail(404, "model_input_subject_not_found")
+	case transientStorage(err):
+		return err
 	case err != nil:
 		return syncing.Fail(503, "model_input_unavailable")
 	}
@@ -109,6 +111,8 @@ func (a *API) modelInputRevocation(w http.ResponseWriter, r *http.Request, p syn
 		return syncing.Fail(409, "model_input_conflict")
 	case errors.Is(err, modelinput.ErrNotFound):
 		return syncing.Fail(404, "model_input_not_found")
+	case transientStorage(err):
+		return err
 	case err != nil:
 		return syncing.Fail(503, "model_input_unavailable")
 	}

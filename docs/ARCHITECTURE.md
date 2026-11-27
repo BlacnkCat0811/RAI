@@ -100,7 +100,9 @@ previous）指向的栈，加上本二进制 `releases.json` 能读取的栈。�
    App 只把这类处理失败放进“补传历史记录”，内容类拒绝不再重发。
    Worker 启动时及运行中会定期结束已用尽次数且租约已过期或为空的行，使后续快照继续处理并释放积压配额。
 6. **分析**：Worker 只处理两种 job kind：`analysis.model_stack_v2`（日模型栈）与 `training.plan`。其余旧 kind 领取即以
-   `analysis_unsupported_algorithm` 失败；迁移 53 把遗留的排队任务标为 `retired_pipeline`。每次领取任务和每 15 秒的日推进都重新读取时钟，
+   `analysis_unsupported_algorithm` 失败；迁移 53 把遗留的排队任务标为 `retired_pipeline`。
+   单个任务或单条 Workout 导入内部 panic 不会让 Worker 进程退出：日模型栈以 `analysis_invalid_input`、训练计划以
+   `training_generator_failed` 不重试失败（只记录任务类型与哈希，不记录 panic 内容）；Workout 导入保留租约，由过期回收按次数上限处理。每次领取任务和每 15 秒的日推进都重新读取时钟，
    所以跨午夜后“今天”会正常推进。连接默认语句超时 2 秒、事务内空闲 5 秒（面向 API 请求）；两种 worker 任务的读取事务改用 5 秒语句／45 秒事务，
    日模型栈的读取事务把事务内空闲时限也放宽到 45 秒，语句之间的计算不会被 5 秒空闲时限切断。日任务在打开这个事务之前，
    先把窗口内缺少特征缓存的跑步逐条补进 `workout_feature_cache`（见下文“单次结果缓存”），日志 `phases_ms` 记为 `feature_fill`。
@@ -708,7 +710,10 @@ Policy 的旧哈希，回滚栈仍可读。
 3. 等待负荷状态、跑力、RAI VO₂、外部 VO₂、生理恢复、训练准备度六项产物发布；即使某项证据不足，也必须有真实计算结果。
 4. 用 `activate-real` 走现有授权与确认参数。事务内验证候选产物及重建状态，再原子切换 active 并保留 previous；
    未就绪或计算失败时拒绝切换，候选产物不能提前进入产品读取。
-5. `rollback-real` 同样需要授权，并按目标旧版本校验当天干净产物。保留 previous 不代表它永远满足回滚条件。
+5. `rollback-real` 同样需要授权，并按目标旧版本**最近一个**干净日发布（不晚于今天）校验六项产物与 manifest。
+   Worker 不计算 previous 通道，所以切换后 previous 不会再有当天发布；校验最近干净日后才能在部署次日之后仍可回滚。
+   一个干净日都没有（例如历史全部失效）时拒绝回滚。切换后由构建该栈的镜像重新计算当天，此前读路径显示 `model_switching`。
+   审计行 `manifest_sha256` 记录目标栈的 manifest，执行回滚的镜像 manifest 写入 `gate_summary.executorManifestSHA256`。
 
 候选计算独立于同步，不要求客户端重传已提交事实。新增配置必须增加新的不可变发布描述，保留已支持条目；
 `modelrelease` 测试约束当前 manifest 与实际计算配置一致。旧提交生成的合成载荷夹具验证 JSONB 重排后的哈希兼容性；

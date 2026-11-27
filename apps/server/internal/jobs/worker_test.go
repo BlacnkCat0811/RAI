@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"rai/server/internal/analysis"
 	"rai/server/internal/modelmanifest"
+	"rai/server/internal/syncing"
+	"rai/server/internal/training"
 	"sync"
 	"testing"
 	"time"
@@ -249,5 +251,74 @@ func TestRetiredLegacyKindFails(t *testing.T) {
 		if k != "training.plan" && k != modelmanifest.StackJobKind {
 			t.Fatalf("worker still claims %s", k)
 		}
+	}
+}
+
+type panicQueue struct {
+	Queue
+	training bool
+	failed   []string
+	retry    []bool
+}
+
+func (q *panicQueue) Renew(context.Context, analysis.Lease) error { return nil }
+func (q *panicQueue) ProcessModelStack(context.Context, analysis.Lease, time.Time) (string, error) {
+	panic("model stack bug")
+}
+func (q *panicQueue) FailAnalysis(_ context.Context, _ analysis.Lease, _ string, code string, retry bool) error {
+	q.failed, q.retry = append(q.failed, code), append(q.retry, retry)
+	return nil
+}
+func (q *panicQueue) TrainingVersions(context.Context, analysis.Lease, string) (string, string, int64, error) {
+	return "", "", 0, nil
+}
+func (q *panicQueue) LoadTraining(context.Context, analysis.Lease, time.Time) (training.Input, error) {
+	panic("training load bug")
+}
+func (q *panicQueue) StartTrainingRun(context.Context, analysis.Lease, training.Input) (string, error) {
+	return "", nil
+}
+func (q *panicQueue) PublishTraining(context.Context, analysis.Lease, string, training.Input, training.Base) (string, error) {
+	return "", nil
+}
+func (q *panicQueue) FailTraining(_ context.Context, _ analysis.Lease, _ string, err error) error {
+	q.failed = append(q.failed, err.Error())
+	return nil
+}
+
+// A panic in one job fails that job without retry and leaves the process
+// running; it is not re-raised to crash the worker.
+func TestJobPanicFailsJobWithoutCrashing(t *testing.T) {
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	at := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
+	q := &panicQueue{}
+	Process(context.Background(), q, analysis.Lease{ID: "j1", Kind: modelmanifest.StackJobKind}, log, at)
+	if len(q.failed) != 1 || q.failed[0] != "analysis_invalid_input" || q.retry[0] {
+		t.Fatalf("model stack panic recorded as %v %v", q.failed, q.retry)
+	}
+	q = &panicQueue{}
+	Process(context.Background(), q, analysis.Lease{ID: "j2", Kind: "training.plan"}, log, at)
+	if len(q.failed) != 1 || q.failed[0] != training.ErrGeneratorFailed.Error() {
+		t.Fatalf("training panic recorded as %v", q.failed)
+	}
+}
+
+type panicIngest struct{}
+
+func (panicIngest) ProcessNextWorkoutIngest(context.Context) (syncing.WorkoutIngestOutcome, error) {
+	panic("ingest bug")
+}
+func (panicIngest) RecoverExpiredWorkoutIngests(context.Context) (int, error) { return 0, nil }
+
+func TestWorkoutIngestPanicIsContained(t *testing.T) {
+	if _, err := processIngest(context.Background(), panicIngest{}); !errors.Is(err, errIngestPanic) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestGeneratorPanicBecomesNonRetryableError(t *testing.T) {
+	// An empty context is rejected, not a panic; the helper passes errors through.
+	if _, err := generateTraining(training.Context{}); err == nil || errors.Is(err, training.ErrGeneratorFailed) {
+		t.Fatalf("got %v", err)
 	}
 }

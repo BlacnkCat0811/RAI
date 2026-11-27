@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"time"
 
@@ -18,7 +17,7 @@ func (a *API) dailyUpload(w http.ResponseWriter, r *http.Request, p syncing.Prin
 	defer release()
 	lease, err := a.store.AcquireUpload(r.Context(), p)
 	if err != nil {
-		return dailyAPIError(err)
+		return err
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -31,7 +30,7 @@ func (a *API) dailyUpload(w http.ResponseWriter, r *http.Request, p syncing.Prin
 	}
 	receipt, err := a.store.CommitDaily(r.Context(), p, raw, lease)
 	if err != nil {
-		return dailyAPIError(err)
+		return err
 	}
 	respond(w, 200, json.RawMessage(receipt))
 	return nil
@@ -39,16 +38,8 @@ func (a *API) dailyUpload(w http.ResponseWriter, r *http.Request, p syncing.Prin
 func (a *API) dailyCoverage(w http.ResponseWriter, r *http.Request, p syncing.Principal) error {
 	c, err := a.store.DailyCoverage(r.Context(), p)
 	if err != nil {
-		return dailyAPIError(err)
+		return err
 	}
 	respond(w, 200, map[string]any{"version": 1, "coverage": c})
 	return nil
-}
-
-func dailyAPIError(err error) error {
-	var expected *syncing.Error
-	if errors.As(err, &expected) {
-		return err
-	}
-	return syncing.Fail(500, "internal_error")
 }
