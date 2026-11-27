@@ -206,7 +206,7 @@ func (q *renewalQueue) Renew(ctx context.Context, _ analysis.Lease) error {
 		close(q.renewed)
 	}
 	if q.lose {
-		return context.Canceled
+		return syncing.Fail(409, "lease_lost")
 	}
 	return nil
 }
@@ -320,5 +320,86 @@ func TestGeneratorPanicBecomesNonRetryableError(t *testing.T) {
 	// An empty context is rejected, not a panic; the helper passes errors through.
 	if _, err := generateTraining(training.Context{}); err == nil || errors.Is(err, training.ErrGeneratorFailed) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// flakyRenewal fails renewal with a transient error a number of times (or
+// forever) before it succeeds; the job finishes on a channel the test closes.
+type flakyRenewal struct {
+	Queue
+	mu       sync.Mutex
+	failures int // -1: never succeeds
+	calls    int
+	finish   chan struct{}
+	done     bool
+}
+
+func (q *flakyRenewal) Renew(context.Context, analysis.Lease) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.calls++
+	if q.failures < 0 || q.calls <= q.failures {
+		return errors.New("lock timeout") // e.g. SQLSTATE 55P03
+	}
+	return nil
+}
+func (q *flakyRenewal) ProcessModelStack(ctx context.Context, _ analysis.Lease, _ time.Time) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-q.finish:
+	}
+	q.mu.Lock()
+	q.done = true
+	q.mu.Unlock()
+	return "SUCCEEDED", nil
+}
+func (q *flakyRenewal) FailAnalysis(context.Context, analysis.Lease, string, string, bool) error {
+	return nil
+}
+
+// A renewal that fails for a transient reason (the dataset row held by a
+// Workout import) is retried and does not cancel the job; renewals failing
+// until the lease is near expiry do.
+func TestTransientRenewalFailureDoesNotCancel(t *testing.T) {
+	retry, giveUp := renewalRetry, renewalGiveUp
+	renewalRetry, renewalGiveUp = time.Millisecond, 200*time.Millisecond
+	defer func() { renewalRetry, renewalGiveUp = retry, giveUp }()
+	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
+	lease := analysis.Lease{Kind: modelmanifest.StackJobKind, TargetGeneration: 1}
+	at := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
+
+	q := &flakyRenewal{failures: 3, finish: make(chan struct{})}
+	go func() {
+		for {
+			q.mu.Lock()
+			n := q.calls
+			q.mu.Unlock()
+			if n > 4 {
+				close(q.finish)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	processWithRenewal(context.Background(), q, lease, log, time.Millisecond, at)
+	if !q.done {
+		t.Fatal("transient renewal failures cancelled the job")
+	}
+
+	q = &flakyRenewal{failures: -1, finish: make(chan struct{})}
+	start := time.Now()
+	processWithRenewal(context.Background(), q, lease, log, time.Millisecond, at)
+	if q.done || time.Since(start) < renewalGiveUp {
+		t.Fatalf("persistent renewal failure: done=%v after %v", q.done, time.Since(start))
+	}
+}
+
+func TestLeaseGoneOnlyFor409(t *testing.T) {
+	if !leaseGone(syncing.Fail(409, "lease_lost")) || !leaseGone(syncing.Fail(409, "dataset_retired")) {
+		t.Fatal("409 must stop the job")
+	}
+	if leaseGone(syncing.Fail(503, "database_lock_timeout")) || leaseGone(errors.New("x")) || leaseGone(context.DeadlineExceeded) {
+		t.Fatal("transient errors must be retried")
 	}
 }

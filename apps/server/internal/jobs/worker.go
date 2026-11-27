@@ -26,6 +26,23 @@ type Queue interface {
 // advanced. It is a variable only so tests can shorten it.
 var recoveryInterval = 15 * time.Second
 
+// renewalRetry is the wait before retrying a renewal that failed for a
+// transient reason. renewalGiveUp is how long after the last successful
+// renewal the job is stopped when renewals keep failing: well inside the
+// 60-second lease, so a job never runs on after another worker could claim
+// it. Variables only so tests can shorten them.
+var (
+	renewalRetry  = 2 * time.Second
+	renewalGiveUp = 45 * time.Second
+)
+
+// leaseGone reports a renewal refused for good: the lease was lost (expired,
+// superseded or finished elsewhere) or the dataset was retired.
+func leaseGone(err error) bool {
+	var e *syncing.Error
+	return errors.As(err, &e) && e.Status == 409
+}
+
 // The worker claims only the v2 model stack and training plans. The legacy
 // analysis kinds (workout bundle, training_state, v1 candidate models) are
 // retired: schema 53 no longer queues them.
@@ -209,17 +226,31 @@ func processWithRenewal(ctx context.Context, q Queue, l analysis.Lease, log *slo
 	renewalDone := make(chan struct{})
 	go func() {
 		defer close(renewalDone)
-		t := time.NewTicker(renewEvery)
+		// The lease runs 60 seconds from the claim or the last renewal. A
+		// lost lease or retired dataset (409) stops the job at once; any
+		// other failure (a lock or statement timeout, a dropped connection)
+		// is retried until the lease is close to expiring.
+		last := time.Now()
+		t := time.NewTimer(renewEvery)
 		defer t.Stop()
 		for {
 			select {
 			case <-runCtx.Done():
 				return
 			case <-t.C:
-				if e := q.Renew(runCtx, l); e != nil {
-					cancel()
-					return
-				}
+			}
+			e := q.Renew(runCtx, l)
+			switch {
+			case e == nil:
+				last = time.Now()
+				t.Reset(renewEvery)
+			case runCtx.Err() != nil:
+				return
+			case leaseGone(e) || time.Since(last) >= renewalGiveUp:
+				cancel()
+				return
+			default:
+				t.Reset(renewalRetry)
 			}
 		}
 	}()

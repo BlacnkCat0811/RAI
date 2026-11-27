@@ -11,7 +11,23 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// workerLockWait lets a Worker write that ends a job (publication or
+// failure) wait for the dataset row longer than the pool's API-oriented
+// 500ms: a Workout import holds the row for seconds, and refusing at 500ms
+// would throw away a finished computation or leave the job running until its
+// lease expires. The wait stays under the 5s statement timeout of begin; API
+// requests keep the short wait.
+func workerLockWait(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SET LOCAL lock_timeout='4s'`)
+	return err
+}
+
+// validAnalysisLease locks the dataset and checks the job's lease; it is the
+// first statement of every Worker write that ends a job.
 func validAnalysisLease(ctx context.Context, tx pgx.Tx, l Lease) error {
+	if err := workerLockWait(ctx, tx); err != nil {
+		return err
+	}
 	if _, err := lockActiveDataset(ctx, tx, l.DatasetID); err != nil {
 		return err
 	}

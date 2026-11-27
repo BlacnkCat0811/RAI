@@ -101,8 +101,13 @@ previous）指向的栈，加上本二进制 `releases.json` 能读取的栈。�
    Worker 启动时及运行中会定期结束已用尽次数且租约已过期或为空的行，使后续快照继续处理并释放积压配额。
 6. **分析**：Worker 只处理两种 job kind：`analysis.model_stack_v2`（日模型栈）与 `training.plan`。其余旧 kind 领取即以
    `analysis_unsupported_algorithm` 失败；迁移 53 把遗留的排队任务标为 `retired_pipeline`。
+   租约 60 秒，每 20 秒续期；续期只锁任务行、不锁数据集行，所以 Workout 导入持有数据集行锁时不受影响。
+   续期返回 409（租约丢失或数据集已停用）立即停止任务，其他失败（锁/语句超时、连接中断）每 2 秒重试，
+   距上次成功续期 45 秒仍未成功才停止，留出余量，保证不与重新领取该任务的 Worker 重叠。发布结果与写回失败等结束任务的写入
+   等待数据集行锁最多 4 秒（API 请求仍为 500ms）。
    单个任务或单条 Workout 导入内部 panic 不会让 Worker 进程退出：日模型栈以 `analysis_invalid_input`、训练计划以
-   `training_generator_failed` 不重试失败（只记录任务类型与哈希，不记录 panic 内容）；Workout 导入保留租约，由过期回收按次数上限处理。每次领取任务和每 15 秒的日推进都重新读取时钟，
+   `training_generator_failed` 不重试失败（只记录任务类型与哈希，不记录 panic 内容）；Workout 导入保留租约，由过期回收按次数上限处理。
+   每次领取任务和每 15 秒的日推进都重新读取时钟，
    所以跨午夜后“今天”会正常推进。连接默认语句超时 2 秒、事务内空闲 5 秒（面向 API 请求）；两种 worker 任务的读取事务改用 5 秒语句／45 秒事务，
    日模型栈的读取事务把事务内空闲时限也放宽到 45 秒，语句之间的计算不会被 5 秒空闲时限切断。日任务在打开这个事务之前，
    先把窗口内缺少特征缓存的跑步逐条补进 `workout_feature_cache`（见下文“单次结果缓存”），日志 `phases_ms` 记为 `feature_fill`。
