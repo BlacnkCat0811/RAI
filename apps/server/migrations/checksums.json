@@ -74,5 +74,6 @@
   "00073_workout_ingest_snapshots.sql": "8624088375fc5c81a60726f348e4ba16bf2cbe7d8ddd97317bac56271bdca569",
   "00074_workout_ingest_reactivation.sql": "410d6f0cacc0a131f61454ce366d1e43321f2bd3774e7ace764c1271882c2fbf",
   "00075_workout_feature_cache.sql": "797ab4a5ec309852dec1c09596a3fa1d63d4efa4a64cb6350631a50185b806a6",
-  "00076_retention_purge.sql": "1d8c9d235fe726f4adc99c86e6c6be090623b82f852d6c1d558d6256e8d08354"
+  "00076_retention_purge.sql": "1d8c9d235fe726f4adc99c86e6c6be090623b82f852d6c1d558d6256e8d08354",
+  "00077_api_least_privilege.sql": "164fb2a5f25879a67155f3ab99b296298f22ac3ceb78c4120e720e725d281784"
 }

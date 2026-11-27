@@ -355,6 +355,20 @@ func (s *Store) ProcessNextWorkoutIngest(ctx context.Context) (syncing.WorkoutIn
 		outcome.Status = "lease_lost"
 		return outcome, nil
 	}
+	if ctx.Err() != nil && !permanent {
+		// The Worker is stopping (a deploy or restart), not this import
+		// failing: hand the row back as it was claimed, so a shutdown neither
+		// spends one of the six attempts nor schedules a back-off.
+		released, err := s.releaseWorkoutIngest(ctx, claim)
+		if err != nil {
+			return outcome, err
+		}
+		outcome.Status, outcome.ErrorCode = "released", ""
+		if !released {
+			outcome.Status = "lease_lost"
+		}
+		return outcome, nil
+	}
 	state, status := "rejected", "rejected"
 	var next time.Time
 	switch {
@@ -453,6 +467,21 @@ func (s *Store) finishWorkoutIngest(ctx context.Context, claim workoutIngestClai
 		WHERE id=$1 AND state='accepted' AND attempts=$2
 			AND lease_until > clock_timestamp()`,
 		claim.id, claim.attempts, state, code, nullableTime(next), clearRaw)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// releaseWorkoutIngest returns a claimed row to the queue unchanged: the
+// claim's attempt is given back and the row is due again at once.
+func (s *Store) releaseWorkoutIngest(ctx context.Context, claim workoutIngestClaim) (bool, error) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	tag, err := s.Pool.Exec(releaseCtx, `UPDATE workout_ingests
+		SET attempts=attempts-1, lease_until=NULL, next_attempt_at=clock_timestamp()
+		WHERE id=$1 AND state='accepted' AND attempts=$2 AND attempts>0
+			AND lease_until > clock_timestamp()`, claim.id, claim.attempts)
 	if err != nil {
 		return false, err
 	}

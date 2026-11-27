@@ -86,7 +86,8 @@ previous）指向的栈，加上本二进制 `releases.json` 能读取的栈。�
 4. **接收**：API 按 Workout UUID 与请求 SHA-256 把每份原始字节写入 `workout_ingests` 并返回回执。
    重传按 SHA-256 查找原快照。因内容被拒的快照返回 409 和拒绝码，待处理及已提交的快照重放原接收回执。
    服务端处理失败（`processing_attempts_exhausted`、`json_decode_timeout`）的快照在待处理配额内重新排队，
-   次数清零、回执不变。API 角色不能直接写次数，只能调用 `rai_reactivate_workout_ingest`（迁移 74）。
+   次数清零、回执不变。API 角色不能直接写次数，只能调用 `rai_reactivate_workout_ingest`（迁移 74）；迁移 77 起 API 角色
+   不能更新 `workout_ingests` 的任何列，也没有 `workouts`/`workout_packages` 的删除权限，接收后的状态变化全部由 Worker 写。
    新快照单独排队，状态接口返回最近接收的一份。原文长期保留，每个数据集的 200 份和 512 MiB 配额只计算待处理快照。
 5. **解析**：Worker 按同一 Workout 的接收顺序领取 `accepted` 行，只投影已知字段。
    序列、路线分块摘要和样本内容键在事务开始前生成，事务内根据内容和相同内容的出现次数分配身份。
@@ -94,7 +95,8 @@ previous）指向的栈，加上本二进制 `releases.json` 能读取的栈。�
    较早时间的样本晚到时只新增事实。遇到无法重新确认身份的旧子事实删除屏障时，拒绝该旧记录的补包。Worker
    在同一事务里写入事实、递增该训练的脏范围代数（`workout:HKWorkoutTypeIdentifier:<id>`，触发 v2 日模型栈失效）
    并把行标为 `committed`，不再排队任何旧分析任务。暂时性错误按 5 秒、30 秒、5 分钟、1 小时、6 小时退避重试，
-   每份快照最多领取六次。语义错误立即进入 `rejected`。第六次仍失败时以 `processing_attempts_exhausted` 结束；
+   每份快照最多领取六次。Worker 停止（部署或重启）时正在处理的快照原样交还：退回本次领取的次数并立即可再领取，
+   不记失败、不退避；进程等这一条结束（或交还）后才关闭数据库连接。语义错误立即进入 `rejected`。第六次仍失败时以 `processing_attempts_exhausted` 结束；
    修好服务端后可原样重传，或由数据库 owner 运行 `rai admin workout-ingests requeue --dataset <id> [--confirm]`
    按接收顺序、在配额内批量重新排队（不带 `--confirm` 只计数，输出不含 Workout 标识）。
    App 只把这类处理失败放进“补传历史记录”，内容类拒绝不再重发。

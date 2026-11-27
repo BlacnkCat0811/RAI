@@ -124,7 +124,12 @@ func run(log *slog.Logger) error {
 		}
 	}
 	if mode == "worker-ready" {
-		return store.Ready(ctx)
+		// Run by the container health check every 30s; run() errors are
+		// logged as text, so never return the raw database error.
+		if err = store.Ready(ctx); err != nil {
+			return errors.New("worker schema not ready")
+		}
+		return nil
 	}
 	if mode == "api" || mode == "worker" {
 		pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
