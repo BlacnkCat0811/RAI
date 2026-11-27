@@ -499,7 +499,19 @@ public enum ProductFormat {
 }
 
 public enum ProductWriteFailure {
+  /// The write no longer applies to the current plan: an edit raced another
+  /// change (409), or the session it names left the plan (a new plan or a
+  /// regenerated window). The draft waits for the user to review the latest
+  /// plan, which discards it; it is never resent as is.
+  public static func isConflict(_ error: UploadError) -> Bool {
+    error.status == 409 || (error.status == 404 && error.code == "training_session_not_found")
+  }
+  /// The server refused the write for good: resending the same bytes cannot
+  /// succeed. A 400 is not one of these: the server sends it only when the
+  /// request body could not be read (an interrupted upload).
   public static func isDefinitiveRejection(_ error: UploadError) -> Bool {
+    // The plan itself is gone; there is no newer plan to review.
+    if error.status == 404 && error.code == "training_not_found" { return true }
     if error.status == 413 && error.code == "training_request_too_large" { return true }
     if error.status == 415
       && ["unsupported_media_type", "unsupported_content_encoding"].contains(error.code)

@@ -233,7 +233,9 @@ public struct AthleteDiagnosticCriticalSpeed: Codable, Equatable, Sendable {
 }
 public struct AthleteDiagnosticSettling: Codable, Equatable, Sendable {
   public var hours: Double?, bucket: String?
-  public var load: Double, baseline: Double, score: Double
+  // null on a day without measured load (OpenAPI: number or null).
+  public var load: Double?
+  public var baseline: Double, score: Double
 }
 public struct AthleteDiagnosticItem: Codable, Equatable, Sendable, Identifiable {
   public var key: String, model: String, version: String, schemaVersion: String

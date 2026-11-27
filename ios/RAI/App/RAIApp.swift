@@ -280,8 +280,15 @@ final class SyncModel {
         workoutResults = acceptedWorkouts.mapValues { WorkoutUploadResult(state: .succeeded, acceptedAt: $0) }
         workoutCursor = nil; pageWorkoutIDs = []; hasMoreWorkouts = false; pendingChanges = 0
     }
+    /// A user-started switch to another server or a recovery session waits
+    /// for Workout uploads to end: a round's results are written to the active
+    /// session's ledger, and after a switch that is the new server's. Identity
+    /// following inside a round (same address and token) is not blocked here.
+    private var sessionSwitchBlocked: Bool {
+        busy || loadingWorkouts || workoutUploadOwner != nil || autoSyncRunning
+    }
     func bindNewSession(address: String, token: String = "", expectedCollectorEpoch: String? = nil) async throws {
-        guard !busy, !loadingWorkouts, let sessions else { throw SyncFailure.localState("session_switch_busy") }
+        guard !sessionSwitchBlocked, let sessions else { throw SyncFailure.localState("session_switch_busy") }
         busy = true; defer { busy = false }
         recoveryWake?.cancel()
         let connection = try ClientConfiguration.validatedConnection(address: address, token: token)
@@ -359,7 +366,7 @@ final class SyncModel {
         }
     }
     func importRecoverySession(_ data: Data) async throws {
-        guard !busy, !loadingWorkouts, let sessions else { throw SyncFailure.localState("session_switch_busy") }
+        guard !sessionSwitchBlocked, let sessions else { throw SyncFailure.localState("session_switch_busy") }
         let package = try JSONDecoder().decode(RecoveryCredentialPackage.self, from: data)
         let descriptor = try package.descriptor()
         _ = try ClientConfiguration.validatedSecret(baseURL: package.baseURL, collectorEpoch: descriptor.collectorEpoch, token: package.enrollment.token)
