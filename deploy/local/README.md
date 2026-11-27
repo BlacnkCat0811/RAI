@@ -101,8 +101,8 @@ It reports its finite, benchmark-only upload admission policy (burst 1024,
 60000/minute), then restores the defaults. It measures transaction throughput,
 not real HealthKit reads, dense long runs, Worker execution or phone performance.
 The separate existing `TestPhase4PerformanceMatrix` remains the dense workload.
-The completeness v2 manifest's existing 256-Workout bound is unchanged; 500
-independent bundle imports do not claim a single 500-Workout manifest is supported.
+500 independent bundle imports do not claim anything about a single upload
+manifest; Workout completeness v2 manifests are retired.
 
 `simulator` and `e2e` reuse a dedicated device named `RAI Local Tests` and a local
 build directory; no physical iPhone is selected. E2E executes the existing R3 v2
@@ -121,7 +121,6 @@ python3 scripts/local/device.py install  # update Debug app over USB, preserve c
 python3 scripts/local/device.py probe    # iPhone -> Mac authenticated handshake; no HealthKit read
 python3 scripts/local/device.py single   # real latest eligible Workout; retain selection for replay
 python3 scripts/local/device.py report   # count/status/timing only
-python3 scripts/local/device.py completeness # explicitly start full v2 catch-up when needed
 python3 scripts/local/device.py status
 python3 scripts/local/device.py stop     # stop processes; preserve data and credentials
 ```
@@ -143,8 +142,10 @@ The Debug local acceptance screen suppresses product polling and normal-session
 startup. A separate `local-acceptance-<namespace>` Outbox is used without activating
 or rebinding the normal Keychain/session. Original phone state and cloud data are
 not migrated, deleted or reused as a completed local run. `probe` proves only
-connectivity; `single` does not prove all-stream completeness. Full-history device
-acceptance is an explicit occasional gate, not the daily development loop.
+connectivity; `single` proves one Workout, `daily` daily health and `training` the
+isolated plan screen. The former `completeness` (Workout completeness v2) command is
+retired and only reports that; full-history device acceptance is an explicit
+occasional gate, not the daily development loop.
 
 ## Contract lint
 

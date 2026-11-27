@@ -1,3 +1,11 @@
+## 2026-11-27 — 契约描述与服务端行为对齐 / OpenAPI 1.32.1
+
+- `POST /v2/sync/daily-facts` 的描述更正：上限为握手 `dailyMaxChanges`（500）条事实与删除合计、512 KiB；`deletedUUIDs` 是该类型的 HealthKit 删除对象，会写墓碑并删除投影样本（原描述误抄自 VO₂，写成 128 条且忽略删除）。
+- `RateLimited.code` 补齐服务端实际返回的 `dataset_upload_capacity_exceeded`、`status_rate_exceeded`、`status_capacity_exceeded`、`workout_ingest_backlog_exceeded`。
+- 进阶指标条目 `status` 补齐 `stale`、`unavailable`。
+- 日常健康与 VO₂ 上传／覆盖度遇数据库繁忙时返回 `503`（`database_lock_timeout` 等，带 `Retry-After`），不再是未声明的 `500 internal_error`。
+- 去掉对已归档文档 `DAILY_HEALTH_SYNC_CONTRACT.md` 的引用。字段与成功响应不变。
+
 ## 2026-11-26 — 训练 v4 字段补入契约、锁超时错误码 / OpenAPI 1.32.0
 
 - 训练 Schema 补齐服务端已返回的 v4 字段，响应行为不变：`TrainingConfig` 改为 `oneOf`（`TrainingConfigV1` 固定周期计划 2–6 天；`TrainingConfigV2` 为 `training_config/v2`，目标可选、2–7 天、`baselineWeeklyS`），两者都可带服务端写入的 `modelBinding`；课次新增 `focus`、`purpose`、`changedFrom`（`TrainingChangedFrom`）、`outcome`；基础／有效版本及其明细页元数据新增 `asOf`、`windowStart`、`mode`、`weeks[]`（`TrainingWeekSummary`，含 `targetS`）、`goalStatus`（`TrainingGoalStatus`）；生成上下文及其元数据新增 `coach`、`previousSessions`、`previousWeeks`、`overrides`、`observedModelBinding`、`paceTargetPolicy`、`paceTargetPolicyHash`、`paceTargetSource`，v4 上下文的 `parameters` 为零值对象（`version` 为空）；`TrainingWorkout` 新增负荷侧重 `focus*AU`，`TrainingSignal` 新增 `recoveryWindow`、`mode`、`evidenceAt`、`validBefore`、`confidence`、`sensitivityLow|High`，`quality` 放宽为字符串（准备度与心率参考为 `complete`／`estimated`）。服务端单测 `TestOpenAPITrainingSchemasCoverGoFields` 校验 Go 输出字段都已声明。

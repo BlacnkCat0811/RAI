@@ -397,10 +397,10 @@ Z1 慢端与 Z5 快端为 null。参考按开跑时回放（排除本次及同�
 ## 限额
 读 / 写 / 上传三条车道，设备与数据集各一个进程内令牌桶（设备默认：读 120/分、写 60/分、上传 30/分（突发 2）；可用 `RAI_RATE_BUDGETS` 覆盖，
 真机验收后端 `scripts/local/device.py` 把上传放宽到 120/分、突发 12）。设备桶先判、数据集桶后判，两者都允许才同时扣额；
-任一拒绝都不扣额，所以单设备超额只返回 `device_rate_exceeded`，不会顺带耗尽数据集余额。超限返回 `429` 与 `Retry-After`。
+任一拒绝都不扣额，所以单设备超额只返回 `device_rate_exceeded`，不会顺带耗尽数据集余额。超限返回 `429` 与 `Retry-After`（`code` 为 `device_rate_exceeded`、`dataset_rate_exceeded`、上传并发与积压类 `*_upload_capacity_exceeded`／`upload_capacity_exceeded`／`workout_ingest_backlog_exceeded`，或批量状态读取的 `status_rate_exceeded`／`status_capacity_exceeded`）。
 握手 `limits.requests` 返回生效预算，iOS 按其中的上传预算节流日常健康与 VO2 上传。Workout UUID ingest 沿用
 独立并发槽与积压额度，不套用日常健康的每分钟预算；遇到 429 按 `Retry-After` 重试。
 数据库繁忙返回 `503` 与 `Retry-After`：语句超时 `database_statement_timeout_or_cancel`、事务超时 `database_transaction_timeout`、
-锁等待超时 `database_lock_timeout`（如 Workout 整包导入正持有数据集行锁，OpenAPI 1.32.0 起），其他存储故障 `temporarily_unavailable`；日常健康与 VO₂ 上传/覆盖度、模型输入与跑力接口同样透传这些错误码（不再折叠为 `500 internal_error` 或各自的 `*_unavailable`）；客户端均按暂时性错误重试。
+锁等待超时 `database_lock_timeout`（如 Workout 整包导入正持有数据集行锁，OpenAPI 1.32.0 起），其他存储故障 `temporarily_unavailable`；日常健康与 VO₂ 上传/覆盖度、模型输入与跑力接口同样透传这些错误码（OpenAPI 1.32.1 起，不再折叠为 `500 internal_error` 或各自的 `*_unavailable`）；客户端均按暂时性错误重试。
 同步握手在进程内缓存 60 秒，键包含服务 URL、令牌摘要、collector epoch 和会话 ID，并合并并发请求；失败不缓存，
 401/403/409 使缓存失效。每次使用仍检查本地会话为 active；连接、激活与恢复校验始终实时握手。

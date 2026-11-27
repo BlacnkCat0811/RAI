@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RAI native delta API
-  version: 1.32.0
+  version: 1.32.1
   description: >-
     Protocol 6 HealthKit Workout upload. The client sends new runs by itself
     on launch, foreground return and HealthKit Workout changes (plus one later
@@ -168,11 +168,13 @@ paths:
       summary: Commit an independent Daily Facts Sync v1 batch
       operationId: commitDailyFacts
       description: >-
-        At most 128 entries and 524288 JSON bytes. Stores exact request bytes,
-        projects registered metadata and keeps unknown metadata in the raw request.
-        New clients send an empty deletedUUIDs array. Previously staged deletion
-        UUIDs are retained in the original body and ignored during projection.
-        ACK follows atomic facts, logs, invalidation and coverage commit.
+        At most handshake dailyMaxChanges (500) combined facts and deletedUUIDs and
+        524288 JSON bytes. Stores exact request bytes, projects registered metadata
+        and keeps unknown metadata in the raw request. deletedUUIDs are HealthKit
+        deleted objects of this sample type: each writes a tombstone and removes the
+        projected sample; an earlier explicit deletion barrier still wins and an
+        older upload never revives a deleted UUID. ACK follows atomic facts,
+        tombstones, logs, invalidation and coverage commit.
       requestBody:
         required: true
         content:
@@ -194,7 +196,7 @@ paths:
     get:
       summary: Read received daily discovery observations
       operationId: getDailyCoverage
-      description: No read-permission or physiological freshness inference. See DAILY_HEALTH_SYNC_CONTRACT.md.
+      description: No read-permission or physiological freshness inference. See docs/API.md (daily health).
       responses:
         '200':
           description: Latest acknowledged observations in one database snapshot
@@ -612,7 +614,7 @@ components:
             type: object
             required: [code, retryAfterSeconds]
             properties:
-              code: {enum: [device_rate_exceeded, dataset_rate_exceeded, device_upload_capacity_exceeded, upload_capacity_exceeded]}
+              code: {enum: [device_rate_exceeded, dataset_rate_exceeded, device_upload_capacity_exceeded, dataset_upload_capacity_exceeded, upload_capacity_exceeded, status_rate_exceeded, status_capacity_exceeded, workout_ingest_backlog_exceeded]}
               retryAfterSeconds: {type: integer, minimum: 1}
     Error:
       description: Stable reason code. No health values or raw database diagnostics.
@@ -660,7 +662,7 @@ components:
         version: {type: string}
         schemaVersion: {type: string}
         experimental: {type: boolean, const: true}
-        status: {type: string, enum: [available, partial, collecting, insufficient, unstable]}
+        status: {type: string, enum: [available, partial, collecting, insufficient, unstable, stale, unavailable]}
         reasonCodes: {type: array, items: {type: string}}
         support:
           type: object

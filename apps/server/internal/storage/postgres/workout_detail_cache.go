@@ -148,16 +148,20 @@ func cachedWorkoutFacts(ctx context.Context, tx pgx.Tx, p syncing.Principal, id 
 	detailCache.inflight[key] = f
 	detailCache.Unlock()
 
+	// Deferred so a panic in the load still releases the key and its waiters.
+	f.err = errFlightAborted
+	defer func() {
+		detailCache.Lock()
+		delete(detailCache.inflight, key)
+		if f.err == nil {
+			storeDetailEntry(key, f.facts)
+		}
+		detailCache.Unlock()
+		close(f.done)
+	}()
 	detailCacheLoads.Add(1)
 	f.facts, f.err = loadWorkoutFactsTx(ctx, tx, p, id)
 	analysis.Mark(ctx, "facts_miss")
-	detailCache.Lock()
-	delete(detailCache.inflight, key)
-	if f.err == nil {
-		storeDetailEntry(key, f.facts)
-	}
-	detailCache.Unlock()
-	close(f.done)
 	return f.facts, f.err
 }
 
