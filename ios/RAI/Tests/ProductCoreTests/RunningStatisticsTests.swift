@@ -128,6 +128,14 @@ import Testing
       #expect(!RunningStatisticsReader.shouldSplitWindow(UploadError(code: code, status: 503)))
     }
 
+    let day: TimeInterval = 86_400
+    let timeout = UploadError(code: "database_statement_timeout_or_cancel", status: 503)
+    #expect(RunningStatisticsReader.canSplit(timeout, duration: 2 * day))
+    #expect(!RunningStatisticsReader.canSplit(timeout, duration: day))
+    #expect(!RunningStatisticsReader.canSplit(UploadError(code: "request_timeout", status: 504), duration: day / 2))
+    #expect(RunningStatisticsReader.canSplit(UploadError(code: "statistics_window_too_large", status: 422), duration: day / 2))
+    #expect(!RunningStatisticsReader.canSplit(UploadError(code: "database_lock_timeout", status: 503), duration: 2 * day))
+
     let config = URLSessionConfiguration.ephemeral
     config.protocolClasses = [StatisticsSplitURLProtocol.self]
     let session = URLSession(configuration: config)

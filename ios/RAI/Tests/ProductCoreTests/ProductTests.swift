@@ -293,7 +293,7 @@ struct ProductTests {
     }
   }
 
-  @Test func modelInputRejectionKeepsInterruptedReadsAndMalformedResponsesQueued() {
+  @Test func modelInputRejectionDropsRefusalsAndKeepsInterruptedReadsQueued() {
     for definitive in [
       UploadError(code: "model_input_subject_not_found", status: 404),
       UploadError(code: "model_input_not_found", status: 404),
@@ -304,13 +304,18 @@ struct ProductTests {
       UploadError(code: "unsupported_content_encoding", status: 415),
       UploadError(code: "invalid_model_input", status: 422),
       UploadError(code: "tt30_main_incomplete", status: 422),
+      // Route or proxy refusals would otherwise block every later input.
+      UploadError(code: "not_found", status: 404),
+      UploadError(code: "unexpected_http_status", status: 404),
+      UploadError(code: "unexpected_http_status", status: 413),
+      UploadError(code: "unexpected_http_status", status: 415),
     ] {
       #expect(ProductWriteFailure.isDefinitiveModelInputRejection(definitive))
     }
     for retryable in [
       UploadError(code: "body_read_failed", status: 400),
-      UploadError(code: "not_found", status: 404),
-      UploadError(code: "unexpected_http_status", status: 413),
+      UploadError(code: "unauthorized", status: 401),
+      UploadError(code: "request_timeout", status: 408),
       UploadError(code: "invalid_response", status: 422),
       UploadError(code: "oversized_response", status: 422),
       UploadError(code: "invalid_http_response", status: 422),

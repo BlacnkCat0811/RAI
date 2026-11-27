@@ -240,6 +240,15 @@ enum RunningStatisticsReader {
       "database_transaction_timeout",
     ].contains(error.code)
   }
+  /// Timeouts are split no finer than one day: one day holds few runs, so a
+  /// timeout there means the server is slow, and halving further would only
+  /// send about twenty sequential requests that each wait for the timeout.
+  /// A window with too many runs keeps splitting to whole seconds.
+  public static let minimumTimeoutSplit: TimeInterval = 86_400
+  public static func canSplit(_ error: UploadError, duration: TimeInterval) -> Bool {
+    guard shouldSplitWindow(error) else { return false }
+    return duration > (error.code == "statistics_window_too_large" ? 1 : minimumTimeoutSplit)
+  }
 }
 
 extension ProductAPI {
@@ -267,8 +276,8 @@ extension ProductAPI {
       {
         try await Task.sleep(for: .seconds(max(Double(1 << lockRetry), error.retryAfter ?? 0)))
         lockRetry += 1
-      } catch let error as UploadError where interval.duration > 1
-        && RunningStatisticsReader.shouldSplitWindow(error)
+      } catch let error as UploadError
+        where RunningStatisticsReader.canSplit(error, duration: interval.duration)
       {
         // A dense window or many replayed reviews can exceed the list,
         // request or database timeout budget. Split it into disjoint reads before failing.

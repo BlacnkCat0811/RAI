@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"rai/server/internal/modelinput"
 	"rai/server/internal/modelmanifest"
 	"rai/server/internal/syncing"
 )
@@ -157,5 +158,65 @@ func TestDailyHistoryPageWithEnrolledStackStaysInBudget(t *testing.T) {
 	t.Logf("500 facts over 90 days with an enrolled stack: committed in %v, %d day job(s)", elapsed, after-before)
 	if after-before != 1 || elapsed > 2*time.Second {
 		t.Fatalf("history page: %d day jobs in %v, want 1 job under 2s", after-before, elapsed)
+	}
+}
+
+// Schema 78: overlap resolutions apply in the revised view whatever their
+// effectiveFrom, so saving or revoking one through the API role invalidates
+// published days from the named Workouts, not only from the effective date.
+func TestOverlapResolutionInvalidatesFromNamedWorkouts(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	primary, duplicate := syncing.NewID(), syncing.NewID()
+	today, _ := runStackDay(t, f, []stackDayRun{
+		{id: primary, day: -3, version: "11.0", hr: steadyHR},
+		{id: duplicate, day: -3, version: "11.0", hr: steadyHR},
+	}, stackDayOptions{})
+	stack := modelmanifest.StackID()
+	api, _, _ := runtimeRoles(t, f)
+	dirtyHistory := func() int {
+		t.Helper()
+		var n int
+		if err := f.s.Pool.QueryRow(ctx, `SELECT count(*) FROM dirty_scopes WHERE dataset_id=$1 AND generation<>clean_generation
+ AND scope_key LIKE $2 AND scope_key<>$3`, f.p.DatasetID, "model/"+stack+"/athlete/day/v2/%", modelmanifest.DayScope(stack, today.Format(time.DateOnly))).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	publishHistory := func() {
+		t.Helper()
+		for k := 1; k <= 2; k++ {
+			if _, err := f.s.Pool.Exec(ctx, `SELECT rai_schedule_model_day($1,$2,$3::date,clock_timestamp())`, f.p.DatasetID, stack, today.AddDate(0, 0, -k).Format(time.DateOnly)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		processStackJobs(t, f)
+		if err := f.s.AdvanceAnalysisDay(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		processStackJobs(t, f)
+		if n := dirtyHistory(); n != 0 {
+			t.Fatalf("setup left %d dirty history days", n)
+		}
+	}
+	publishHistory()
+
+	// Effective from now, i.e. after both Workouts.
+	resolution := syncing.NewID()
+	if _, err := api.CommitModelInput(ctx, f.p, modelinput.Request{ID: resolution, Kind: "workout_overlap_resolution", SubjectKey: "athlete",
+		EffectiveFrom: time.Now().UTC().Format(time.RFC3339), Provenance: "synthetic integration overlap",
+		Payload: modelinput.Payload{"primaryWorkoutID": primary, "duplicateWorkoutID": duplicate}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := dirtyHistory(); n < 2 {
+		t.Fatalf("overlap resolution invalidated %d earlier days, want the days since the Workouts", n)
+	}
+
+	publishHistory()
+	if _, err := api.RevokeModelInput(ctx, f.p, resolution, "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	if n := dirtyHistory(); n < 2 {
+		t.Fatalf("overlap revocation invalidated %d earlier days, want the days since the Workouts", n)
 	}
 }

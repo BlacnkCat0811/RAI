@@ -78,9 +78,11 @@ func (s *Store) ProcessModelStack(ctx context.Context, l Lease, now time.Time) (
 		return "", analysis.Invalid()
 	}
 	date, err := time.ParseInLocation(time.DateOnly, day, loc)
-	// Accept today when PostgreSQL's clock_timestamp() (which created the scope)
-	// crossed midnight slightly ahead of the worker's wall clock, while still
-	// respecting explicit future as-of instants used by deterministic harnesses.
+	// The day scope was created from PostgreSQL's clock, and captured is
+	// PostgreSQL's clock_timestamp() read in this transaction. Accept today when
+	// that clock has crossed midnight slightly ahead of the worker's wall clock,
+	// while still respecting explicit future as-of instants used by
+	// deterministic harnesses.
 	if err != nil || date.After(maxTime(now, captured).In(loc)) {
 		return "", analysis.Invalid()
 	}

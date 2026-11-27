@@ -37,6 +37,10 @@ type paceRelease struct {
 	fiveZone            bool
 }
 
+// errPaceRawNotPreloaded is a programming error: a replay ran without a
+// transaction for a Workout whose raw snapshot was not preloaded.
+var errPaceRawNotPreloaded = errors.New("pace replay raw snapshot not preloaded")
+
 // preloadedRaw carries a Workout's raw snapshot already read in the caller's
 // transaction so CPU-bound pace replay can run after releasing the transaction.
 type preloadedRaw struct {
@@ -179,6 +183,11 @@ func computePaceAnalysis(ctx context.Context, tx pgx.Tx, dataset, id string, sta
 		if loaded, ok := pre.raws[id]; ok {
 			raw, err = loaded.raw, loaded.err
 		}
+	}
+	if raw == nil && err == nil && tx == nil {
+		// Replays after the caller released its transaction must have every
+		// snapshot preloaded; never fall through to a read on a nil tx.
+		return nil, errPaceRawNotPreloaded
 	}
 	if raw == nil && err == nil {
 		if pre == nil || pre.readTime {
