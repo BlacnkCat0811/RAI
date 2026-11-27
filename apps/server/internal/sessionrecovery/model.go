@@ -286,7 +286,25 @@ func unique(xs []string) []string {
 	return out
 }
 func Freshen(r Result, at int64) (Result, error) {
-	if r.Schema != Schema || (r.ConfigHash != ConfigHash() && r.ConfigHash != previousConfigHash() && r.ConfigHash != policyOnlyHash()) || at < r.AsOf {
+	if r.ConfigHash != ConfigHash() && r.ConfigHash != previousConfigHash() && r.ConfigHash != policyOnlyHash() {
+		return Result{}, ErrInvalid
+	}
+	return freshen(r, at)
+}
+
+// FreshenForConfig projects a validated publication of a retained release by
+// that release's frozen config hash (its manifest component), so changing the
+// current policy never makes the rollback release unreadable. It does not
+// calculate new results with a retired policy.
+func FreshenForConfig(r Result, at int64, expected string) (Result, error) {
+	if expected == "" || r.ConfigHash != expected {
+		return Result{}, ErrInvalid
+	}
+	return freshen(r, at)
+}
+
+func freshen(r Result, at int64) (Result, error) {
+	if r.Schema != Schema || at < r.AsOf {
 		return Result{}, ErrInvalid
 	}
 	if at >= r.ValidBefore {

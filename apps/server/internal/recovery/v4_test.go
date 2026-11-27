@@ -306,3 +306,25 @@ func TestV4FactRefsDigestAndPayloadRoundTrip(t *testing.T) {
 		t.Fatalf("digest payload %d bytes is not much smaller than the list form %d", len(current), len(old))
 	}
 }
+
+// A retained release's frozen configuration stays readable through
+// FreshenV4ForConfig once the current configuration has moved on; any other
+// configuration is refused.
+func TestV4FreshenForReleaseConfig(t *testing.T) {
+	r, err := CalculateV4(bootstrapInput(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := DefaultV4Config(r.Timezone)
+	retired.Policy = "recovery-retired-policy-for-test"
+	r.ConfigHash = retired.Hash()
+	if _, err := FreshenV4(r, r.AsOf+Hour); err == nil {
+		t.Fatal("the current code accepted an unknown configuration")
+	}
+	if fresh, err := FreshenV4ForConfig(r, r.AsOf+Hour, retired); err != nil || fresh.Score == nil {
+		t.Fatal("frozen release configuration refused", err)
+	}
+	if _, err := FreshenV4ForConfig(r, r.AsOf+Hour, DefaultV4Config(r.Timezone)); err == nil {
+		t.Fatal("a configuration other than the artifact's was accepted")
+	}
+}
