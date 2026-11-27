@@ -178,7 +178,9 @@ func Current() Manifest {
 	// The artifact form (fact references as count + hash) and source context
 	// completeness rules change the published bytes, so they are part of the
 	// release identity.
-	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;product-type-device-context;" + rc.FactRefsDigestV4 + "/v4.2"
+	// v4.3: sleep sources are chosen per episode (the night a segment's
+	// episode ends), not per segment end, so a night is never split at midnight.
+	m.Recovery.SourcePolicy = "healthkit-readonly;night-context;latest-valid-observations;typed-rhr;explicit-model-defaults;product-type-device-context;sleep-episode-source-choice;" + rc.FactRefsDigestV4 + "/v4.3"
 	m.Readiness.SourcePolicy = "recorded-running;load-v2;recovery-v4-complete-or-estimated;imputed-load-accumulation-only/v4.3"
 	m.Readiness.ConfigHash = rd.DefaultV4Config("").Hash()
 	// Per-run training effect: stored with each Workout's load result and
@@ -207,7 +209,8 @@ func Current() Manifest {
 	// RAI VO2 revised view: evidence known to the computation snapshot counts
 	// on its event day; critical speed and the durability/efficiency trends
 	// window by event time, not upload time.
-	m.VO2Max.ConfigHash = digest("vo2:3.5+0.2v/r;25min;10min-warmup;5min;42d;q.exp28;waterfill.333;mad.04;winsor2;outlier.20;confirm.14d.10;7d;8corners;loo;experimental;hrmax-reference-identity;minetti-grade.05;env-weighted-0-30c;view-aware-known-cutoff/v1.1")
+	// v1.2: efficiency drift integrates both halves (was one point each).
+	m.VO2Max.ConfigHash = digest("vo2:3.5+0.2v/r;25min;10min-warmup;5min;42d;q.exp28;waterfill.333;mad.04;winsor2;outlier.20;confirm.14d.10;7d;8corners;loo;experimental;hrmax-reference-identity;minetti-grade.05;env-weighted-0-30c;view-aware-known-cutoff;ef-drift-integrated-halves/v1.2")
 	diagnostics := append([]Component(nil), m.Diagnostics...)
 	for i := range diagnostics {
 		switch diagnostics[i].Name {

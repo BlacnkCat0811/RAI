@@ -531,8 +531,22 @@ func TestExtremeWeatherRaceCannotRaiseAbility(t *testing.T) {
 	if after.Dimensions.Threshold.Status == "calibrated" || after.Dimensions.Threshold.Status == "supported" {
 		t.Fatalf("dropped hot race calibrated the threshold dimension: %s", after.Dimensions.Threshold.Status)
 	}
+	// Nor does the dropped race make the 10K prediction direct or target
+	// eligible (dropped-races-not-calibrating applies to predictions too).
+	for _, pr := range after.Predictions {
+		if pr.Distance == "10k" && (pr.Support == "direct" || pr.TargetEligible) {
+			t.Fatalf("dropped hot race made the 10K prediction %s (eligible=%v)", pr.Support, pr.TargetEligible)
+		}
+	}
 	// The same race in mild weather is unrestricted and lifts vT.
 	mild := CalculateState(StateInput{Date: "2026-10-11", Observations: append(append([]SingleResult(nil), obs...), race(15))})
+	direct := false
+	for _, pr := range mild.Predictions {
+		direct = direct || pr.Distance == "10k" && pr.Support == "direct"
+	}
+	if !direct {
+		t.Fatal("a kept 10K race no longer makes the 10K prediction direct")
+	}
 	if *mild.Params.VT <= *before.Params.VT {
 		t.Fatal("mild-weather race no longer informs vT")
 	}

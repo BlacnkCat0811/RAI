@@ -100,7 +100,7 @@ func CalculateV4(in V4Input) (V4Result, error) {
 		return V4Result{}, ErrInvalid
 	}
 	in.Input = canonical(in.Input)
-	fs, dropped := prioritize(eligible(in.Input), in.Days)
+	fs, dropped := prioritize(eligible(in.Input), in.Days, in.Config.EpisodeGapUs)
 	var features []DailyHealthFeatures
 	var qs []NightQuality
 	for _, d := range in.Days {

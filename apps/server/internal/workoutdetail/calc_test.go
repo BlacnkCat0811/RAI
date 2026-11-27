@@ -538,3 +538,14 @@ func TestSplitGainIgnoresAltitudeJitter(t *testing.T) {
 		t.Fatalf("summary climb from jitter: %v", *grade.GainMeters)
 	}
 }
+
+// Route points recorded before the workout start (GPS warm-up) or after its
+// end do not reduce the covered share.
+func TestRouteQualityIgnoresSegmentsOutsideTheWorkout(t *testing.T) {
+	const s = int64(1_000_000)
+	route := []RouteSample{{AtUs: -120 * s}, {AtUs: -60 * s}, {AtUs: 0}, {AtUs: 600 * s}, {AtUs: 700 * s}, {AtUs: 800 * s}}
+	q := RouteQuality(route, 0, 600*s)
+	if q == nil || *q != 1 {
+		t.Fatalf("quality %v, want 1", q)
+	}
+}

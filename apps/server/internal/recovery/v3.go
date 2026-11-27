@@ -239,7 +239,7 @@ func CalculateV3(in V2Input) (V3Result, error) {
 		return V3Result{}, ErrInvalid
 	}
 	in.Input = canonical(in.Input)
-	fs, dropped := prioritize(eligible(in.Input), in.Days)
+	fs, dropped := prioritize(eligible(in.Input), in.Days, 0)
 	var features []DailyHealthFeatures
 	var qs []NightQuality
 	for _, d := range in.Days {

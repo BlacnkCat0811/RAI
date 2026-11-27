@@ -605,6 +605,19 @@ func preparation(p Policy, obs []SingleResult, ageOf map[string]int, retention *
 	return out
 }
 
+// keptRaces are the races the estimate fitted. A restricted race the fit
+// dropped (indoor, unknown grade, extreme weather) is evidence of nothing
+// measured: it neither calibrates a shape nor makes a prediction direct.
+func keptRaces(items []evidenceItem) map[string]bool {
+	used := map[string]bool{}
+	for _, it := range items {
+		if it.race {
+			used[it.o.workout] = true
+		}
+	}
+	return used
+}
+
 func identifiedShapes(p Policy, items []evidenceItem, obs []SingleResult, ageOf map[string]int) (bL, bS bool, vTCal bool, v6Direct bool) {
 	type perf struct {
 		day string
@@ -613,12 +626,7 @@ func identifiedShapes(p Policy, items []evidenceItem, obs []SingleResult, ageOf 
 	var long, short []perf
 	// Only races the estimate kept calibrate a shape; a restricted race the
 	// fit dropped cannot make vT, v6 or bL look measured.
-	used := map[string]bool{}
-	for _, it := range items {
-		if it.race {
-			used[it.o.workout] = true
-		}
-	}
+	used := keptRaces(items)
 	for _, o := range obs {
 		age, ok := ageOf[o.WorkoutID]
 		if !ok || o.Race == nil || age >= p.RaceWindow || !used[o.WorkoutID] {
@@ -750,7 +758,7 @@ func applyEstimate(p Policy, out *State, est estimate, obs []SingleResult, ageOf
 	if s.SpeedMPS != nil {
 		s.Range = cornerRange(corners, func(c Curve) float64 { return c.V6 })
 	}
-	out.Predictions = predictions(p, c, corners, obs, ageOf, out, bLCal, vTCal, v6Direct)
+	out.Predictions = predictions(p, c, corners, obs, ageOf, keptRaces(est.items), out, bLCal, vTCal, v6Direct)
 	out.RacePaces = racePaces(out.Predictions)
 	out.Zones = buildZones(p, out, f.A, c, bSCal, v6Direct)
 	applyPaceFreshness(out)

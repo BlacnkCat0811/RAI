@@ -54,7 +54,7 @@ var targets = []struct {
 	coverage float64
 }{{"5k", 5000, 4000, 6000, 0}, {"10k", 10000, 8000, 12000, 0}, {"half", 21097.5, 18000, 24000, .6}, {"marathon", 42195, 38000, 46000, .5}}
 
-func predictions(p Policy, c Curve, corners []Curve, obs []SingleResult, ageOf map[string]int, st *State, bLCal, vTCal, v6Direct bool) []Prediction {
+func predictions(p Policy, c Curve, corners []Curve, obs []SingleResult, ageOf map[string]int, kept map[string]bool, st *State, bLCal, vTCal, v6Direct bool) []Prediction {
 	out := []Prediction{}
 	for _, tg := range targets {
 		pr := Prediction{Distance: tg.name, DistanceM: tg.meters, Status: "available", Support: "prior_based", Conditions: "flat_course_mild_weather_even_pacing_fuelled", Reasons: []string{}}
@@ -76,7 +76,7 @@ func predictions(p Policy, c Curve, corners []Curve, obs []SingleResult, ageOf m
 		direct := false
 		var latestRace *RaceSingle
 		for _, o := range obs {
-			if age, ok := ageOf[o.WorkoutID]; ok && age < p.RaceWindow && o.Race != nil && o.Race.DistanceM >= tg.lo && o.Race.DistanceM <= tg.hi {
+			if age, ok := ageOf[o.WorkoutID]; ok && kept[o.WorkoutID] && age < p.RaceWindow && o.Race != nil && o.Race.DistanceM >= tg.lo && o.Race.DistanceM <= tg.hi {
 				direct = true
 				latestRace = o.Race
 			}
