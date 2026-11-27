@@ -288,7 +288,7 @@ iOS 将响应解码失败或未知顶层 schema 记录为本地 `athlete_respons
   `max(targetS, plannedS)`。新增原因码：`daily_schedule_rebalanced`（因漏跑、欠量、提前跑或用户改动重排剩余训练日，课次 `changedFrom` 与周 `reasonCodes`）、
   `user_session_day`、`user_session_budget`（为手动轻松／长距离／恢复课让出预算）、`user_session_exceeds_budget`（手动课超出周预算，计划级建议）。
   长距离日当天准备度低或极低时，长距离当天就顺延到本周之后的已选训练日（`changedFrom.reasonCode=daily_readiness_reschedule`），次日看到的与当天一致；
-  没有可顺延的日子则本周不再安排。同周另一节强度课因此排不下时给出计划级建议 `quality_session_not_placed`。
+  没有可顺延的日子则本周不再安排。周内重排中若长距离日因前日计划外跑步、固定课占位或相邻关键课间隔限制无法安排在原日，则回退到本周其他满足间隔与剩余预算的已选训练日（优先离原长距离日更近的日子）。同周另一节强度课因被挤掉排不下时给出计划级建议 `quality_session_not_placed`。
   `outcome: missed` 仍照常返回（手表课表据此排除），App 不再展示“未完成”标签
 - 手表结构（OpenAPI 1.30.0）：当前计划类响应（建计划、`plans/current`、`plans/{id}`、`changes`、`overrides`、`effective`）里，
   `status=scheduled`、非休息、`outcome` 不是 `done`／`missed`、日期不早于 `asOf`（v3 计划无 `asOf`，全部可排课次）的课次带可选
@@ -401,6 +401,6 @@ Z1 慢端与 Z5 快端为 null。参考按开跑时回放（排除本次及同�
 握手 `limits.requests` 返回生效预算，iOS 按其中的上传预算节流日常健康与 VO2 上传。Workout UUID ingest 沿用
 独立并发槽与积压额度，不套用日常健康的每分钟预算；遇到 429 按 `Retry-After` 重试。
 数据库繁忙返回 `503` 与 `Retry-After`：语句超时 `database_statement_timeout_or_cancel`、事务超时 `database_transaction_timeout`、
-锁等待超时 `database_lock_timeout`（如 Workout 整包导入正持有数据集行锁，OpenAPI 1.32.0 起），其他存储故障 `temporarily_unavailable`；日常健康与 VO₂ 上传/覆盖度、模型输入与跑力接口同样透传这些错误码（OpenAPI 1.32.1 起，不再折叠为 `500 internal_error` 或各自的 `*_unavailable`）；客户端均按暂时性错误重试。
+锁等待超时 `database_lock_timeout`（如 Workout 整包导入正持有数据集行锁，OpenAPI 1.32.0 起），其他存储故障 `temporarily_unavailable`；日常健康与 VO₂ 上传/覆盖度、模型输入、跑力及运动模型/诊断/历史接口同样透传这些超时/锁类错误码（不再折叠为 `500 internal_error` 或各自的 `*_unavailable`）；客户端均按暂时性错误重试。
 同步握手在进程内缓存 60 秒，键包含服务 URL、令牌摘要、collector epoch 和会话 ID，并合并并发请求；失败不缓存，
 401/403/409 使缓存失效。每次使用仍检查本地会话为 active；连接、激活与恢复校验始终实时握手。

@@ -742,7 +742,7 @@ manifest 各组件的 `configHash`：模型包把参数放在结构体或具名�
 模型当前值与训练输入先按 dataset、scope 和产物 family 选定发布指针，再通过受限发布视图按 run/key 读取，
 避免将整个历史发布集展开后关联。发布校验、候选隔离与训练输入的干净代数要求保持不变。
 模型读取失败写入 `athlete_read_failed`，仅含请求哈希、固定步骤名、SQLSTATE 和步骤耗时；
-不输出底层错误文本、SQL、参数或健康值，客户端仍接收 `athlete_model_unavailable`。
+不输出底层错误文本、SQL、参数或健康值，超时/锁等待类错误透传对应 503 码（如 `database_lock_timeout`），其他故障返回 `athlete_model_unavailable`。
 明确的 `not_product_activated` 会清除缓存模型，避免重启后恢复已撤销的展示。上述自动化回归不代替真机与线上验收。
 
 ### 跑力历史与重算

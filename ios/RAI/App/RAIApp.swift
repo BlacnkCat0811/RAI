@@ -263,6 +263,9 @@ final class SyncModel {
     }
     private func install(_ descriptor: SyncSessionDescriptor) throws {
         guard let sessions else { throw SyncFailure.localState("session_store_unavailable") }
+        // A recheck scheduled under the previous session belongs to that
+        // session only; do not let it wake an upload on the new server.
+        workoutRecheck?.cancel(); workoutRecheck = nil
         ClientConfiguration.invalidateCache()
         let directory = try SyncSessionStore.directory(root: sessions.root, sessionID: descriptor.sessionID)
         let store = try OutboxStore(directory: directory)
@@ -349,10 +352,11 @@ final class SyncModel {
     /// Result of the last connection attempt, shown as an alert wherever the
     /// user happens to be: a link can arrive on any screen.
     var connectionNotice: String?
-    /// A foreground scan started at launch holds `busy` for a moment; a
-    /// connection confirmed right then waits for it instead of failing.
+    /// A foreground scan or automatic upload started at launch holds a sync
+    /// flag for a moment; a connection confirmed right then waits for it
+    /// instead of failing with session_switch_busy.
     func waitUntilIdle() async {
-        for _ in 0..<100 where busy || loadingWorkouts {
+        for _ in 0..<100 where sessionSwitchBlocked {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }

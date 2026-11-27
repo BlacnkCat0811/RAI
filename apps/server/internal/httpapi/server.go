@@ -278,44 +278,40 @@ func (a *API) authenticate(lane syncing.AdmissionLane, admit bool, next handler)
 	})
 }
 
-// transientStorage reports a storage error that fail maps to a retryable 503
-// with its own code (deadline, cancellation, statement, idle-transaction or
-// lock timeout). Handlers that fold unknown storage errors into their own
-// "_unavailable" code pass these through instead, so clients can tell a busy
-// database (retry after Retry-After) from a failure.
-func transientStorage(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	var sqlFailure interface{ SQLState() string }
-	if errors.As(err, &sqlFailure) {
-		switch sqlFailure.SQLState() {
-		case "57014", "25P04", "55P03":
-			return true
-		}
-	}
-	return false
-}
-func (a *API) fail(w http.ResponseWriter, err error) {
-	if errors.Is(err, context.DeadlineExceeded) {
-		err = syncing.Fail(503, "request_timeout")
-	}
-	if errors.Is(err, context.Canceled) {
-		err = syncing.Fail(408, "request_cancelled")
-	}
-
+// transientStorageFailure maps a retryable timeout/lock storage error to the
+// HTTP status and code fail emits. Handlers that otherwise fold unknown
+// storage errors into their own "_unavailable" code pass these through instead,
+// so clients can tell a busy database (retry after Retry-After) from a failure.
+func transientStorageFailure(err error) (*syncing.Error, bool) {
 	var sqlFailure interface{ SQLState() string }
 	if errors.As(err, &sqlFailure) {
 		switch sqlFailure.SQLState() {
 		case "57014":
-			err = syncing.Fail(503, "database_statement_timeout_or_cancel")
+			return syncing.Fail(503, "database_statement_timeout_or_cancel"), true
 		case "25P04":
-			err = syncing.Fail(503, "database_transaction_timeout")
+			return syncing.Fail(503, "database_transaction_timeout"), true
 		case "55P03":
 			// lock_timeout: another transaction (typically a Workout import)
 			// holds the dataset row; the client retries after Retry-After.
-			err = syncing.Fail(503, "database_lock_timeout")
+			return syncing.Fail(503, "database_lock_timeout"), true
 		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return syncing.Fail(503, "request_timeout"), true
+	}
+	if errors.Is(err, context.Canceled) {
+		return syncing.Fail(408, "request_cancelled"), true
+	}
+	return nil, false
+}
+
+func transientStorage(err error) bool {
+	_, ok := transientStorageFailure(err)
+	return ok
+}
+func (a *API) fail(w http.ResponseWriter, err error) {
+	if mapped, ok := transientStorageFailure(err); ok {
+		err = mapped
 	}
 	var e *syncing.Error
 	if errors.As(err, &e) {

@@ -55,10 +55,18 @@ func (a *API) athleteProduct(w http.ResponseWriter, r *http.Request, p syncing.P
 		if errors.As(err, &failure) {
 			step, state, duration = failure.Step, failure.SQLState, failure.DurationMS
 		}
+		mapped, transient := transientStorageFailure(err)
+		code := "athlete_model_unavailable"
+		if transient {
+			code = mapped.Code
+		}
 		a.log.Warn("athlete_read_failed", "component", "api", "operation", "GET /v2/analysis/athlete",
 			"request_hash", logIdentity(w.Header().Get("X-Request-ID")),
 			"failed_step", step, "sqlstate", state, "step_duration_ms", duration,
-			"error_code", "athlete_model_unavailable")
+			"error_code", code)
+		if transient {
+			return err
+		}
 		return syncing.Fail(503, "athlete_model_unavailable")
 	}
 	respond(w, 200, snapshot)
@@ -75,8 +83,11 @@ func (a *API) athleteDiagnostics(w http.ResponseWriter, r *http.Request, p synci
 	}
 	snapshot, err := rd.ReadAthleteDiagnostics(r.Context(), p, time.Now().UTC())
 	if err != nil {
-		if err == am.ErrNotActivated {
+		if errors.Is(err, am.ErrNotActivated) {
 			return syncing.Fail(409, "not_product_activated")
+		}
+		if transientStorage(err) {
+			return err
 		}
 		return syncing.Fail(503, "athlete_diagnostics_unavailable")
 	}
@@ -132,17 +143,17 @@ func (a *API) athleteHistory(w http.ResponseWriter, r *http.Request, p syncing.P
 	}
 	page, err := rd.ReadAthleteHistory(r.Context(), p, metric, from, to, limit, cursor, view)
 	if err != nil {
-		if err == am.ErrHistoryCursor {
+		switch {
+		case errors.Is(err, am.ErrHistoryCursor):
 			return syncing.Fail(409, "history_cursor_mismatch")
-		}
-		if err == am.ErrHistoricalInputUnavailable {
+		case errors.Is(err, am.ErrHistoricalInputUnavailable):
 			return syncing.Fail(409, "historical_input_unavailable")
-		}
-		if err == am.ErrUnsupportedRelease {
+		case errors.Is(err, am.ErrUnsupportedRelease):
 			return syncing.Fail(409, "model_version_unsupported")
-		}
-		if err == am.ErrNotActivated {
+		case errors.Is(err, am.ErrNotActivated):
 			return syncing.Fail(409, "not_product_activated")
+		case transientStorage(err):
+			return err
 		}
 		return syncing.Fail(503, "athlete_model_unavailable")
 	}

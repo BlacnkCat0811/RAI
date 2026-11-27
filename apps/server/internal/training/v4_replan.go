@@ -703,10 +703,24 @@ func (g *v4) replan(f *weekFacts, week, tmpl []Session, s *WeekSummary) {
 					cands = append(cands, d)
 				}
 			}
-		case slices.Contains(chosen, g.longDay):
-			cands = []int{g.longDay}
-		case g.longDay < f.open:
-			cands = chosen
+		default:
+			// Prefer the configured long-run day when chosen, then fall back to
+			// the closest remaining chosen days (later day first on a tie) so
+			// an adjacent unplanned run, a fixed session on longDay, or a key
+			// session next to longDay moves the long run instead of dropping it
+			// silently.
+			cands = append(cands, chosen...)
+			sort.SliceStable(cands, func(a, b int) bool {
+				x, y := cands[a], cands[b]
+				dx, dy := absInt(x-g.longDay), absInt(y-g.longDay)
+				if dx != dy {
+					return dx < dy
+				}
+				if (x > g.longDay) != (y > g.longDay) {
+					return x > g.longDay
+				}
+				return x < y
+			})
 		}
 		placed := false
 		for _, d := range cands {

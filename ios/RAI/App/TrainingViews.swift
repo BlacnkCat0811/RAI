@@ -668,13 +668,7 @@ struct SessionDetail: View {
             "session.auditMore")
         }
         if let error = model.error { RAINotice(text: error) }
-        if model.pending != nil && model.conflict {
-          // A write refused as a conflict (also one whose session left the
-          // plan) blocks every later training write until it is reviewed.
-          Button("查看最新计划") { Task { await model.reviewConflict() } }
-            .buttonStyle(RAISecondaryButtonStyle()).disabled(model.loading)
-            .accessibilityIdentifier("session.pending.review")
-        }
+        PendingCommandNotice(model: model, style: .card)
       }.raiPagePadding()
     }.navigationTitle("训练详情").navigationBarTitleDisplayMode(.inline).toolbar(
       .visible, for: .navigationBar
@@ -715,7 +709,9 @@ struct SessionDetail: View {
 }
 struct EditorOperation: Identifiable { let id: String }
 struct PendingCommandNotice: View {
+  enum Style { case form, card }
   @Bindable var model: ProductModel
+  var style: Style = .form
   var onConfirmed: () -> Void = {}
   var body: some View {
     Group { content }
@@ -726,20 +722,39 @@ struct PendingCommandNotice: View {
   }
   @ViewBuilder private var content: some View {
     if model.pending != nil {
-      if model.conflict {
-        Section("训练计划已更新") {
-          Text("这次修改和最新计划冲突，没有保存。查看最新计划后可以重新修改。")
-            .font(.footnote).accessibilityIdentifier("pending.message")
-          Button("查看最新计划") { Task { await model.reviewConflict() } }
-            .buttonStyle(RAIFormButtonStyle())
-            .disabled(model.loading).accessibilityIdentifier("pending.review")
-        }.raiFormRow()
-      } else {
-        // The write is resent by itself (idempotent); nothing to do here.
-        Section {
-          Label("修改正在提交，联网后会自动完成", systemImage: "arrow.triangle.2.circlepath")
-            .font(.footnote).foregroundStyle(RAIColors.secondary).accessibilityIdentifier("pending.message")
-        }.raiFormRow()
+      switch style {
+      case .form:
+        if model.conflict {
+          Section("训练计划已更新") {
+            Text("这次修改和最新计划冲突，没有保存。查看最新计划后可以重新修改。")
+              .font(.footnote).accessibilityIdentifier("pending.message")
+            Button("查看最新计划") { Task { await model.reviewConflict() } }
+              .buttonStyle(RAIFormButtonStyle())
+              .disabled(model.loading).accessibilityIdentifier("pending.review")
+          }.raiFormRow()
+        } else {
+          // The write is resent by itself (idempotent); nothing to do here.
+          Section {
+            Label("修改正在提交，联网后会自动完成", systemImage: "arrow.triangle.2.circlepath")
+              .font(.footnote).foregroundStyle(RAIColors.secondary).accessibilityIdentifier("pending.message")
+          }.raiFormRow()
+        }
+      case .card:
+        VStack(alignment: .leading, spacing: 12) {
+          if model.conflict {
+            CardHeading(title: "训练计划已更新", icon: "exclamationmark.triangle")
+            Text("这次修改和最新计划冲突，没有保存。查看最新计划后可以重新修改。")
+              .font(.footnote).foregroundStyle(RAIColors.secondary)
+              .accessibilityIdentifier("session.pending.message")
+            Button("查看最新计划") { Task { await model.reviewConflict() } }
+              .buttonStyle(RAISecondaryButtonStyle()).disabled(model.loading)
+              .accessibilityIdentifier("session.pending.review")
+          } else {
+            Label("修改正在提交，联网后会自动完成", systemImage: "arrow.triangle.2.circlepath")
+              .font(.footnote).foregroundStyle(RAIColors.secondary)
+              .accessibilityIdentifier("session.pending.message")
+          }
+        }.padding(22).frame(maxWidth: .infinity, alignment: .leading).raiGlass(.light)
       }
     }
   }

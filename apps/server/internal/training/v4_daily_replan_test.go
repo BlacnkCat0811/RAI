@@ -1135,3 +1135,68 @@ func TestV4CrowdedOutQualityIsReported(t *testing.T) {
 		t.Fatalf("recommendations %v", tue.Recommendations)
 	}
 }
+
+// H8.1: a long run whose own day is still open but unavailable in the replan
+// (pushed out of chosen by an adjacent unplanned run, or blocked from spacing
+// by a key session on the day before) moves to another chosen day instead of
+// vanishing silently on Saturday and reappearing on Sunday.
+func TestV4LongRunDoesNotVanishWhenOwnDayIsPushedOrUnspaced(t *testing.T) {
+	t.Run("adjacent unplanned run pushes longDay out of chosen", func(t *testing.T) {
+		in := v4Context(lowMon)
+		in.Config.LongRunDay = 6 // Saturday; Sunday is also a template run day
+		b := mustGenerate(t, in)
+		cur := in
+		for _, d := range []string{lowTue, lowWed, lowThu, lowFri} {
+			prev := day(d, -1)
+			if s := byDate(b, prev); s.Type != "REST" && s.Type != "" {
+				cur.Workouts = append(cur.Workouts, run("r-"+prev, prev, s.DurationS/60))
+			}
+			cur = next(cur, b, d)
+			b = mustGenerate(t, cur)
+		}
+		if s := byDate(b, lowSat); s.Type != "LONG" {
+			t.Fatalf("setup: saturday template %+v", s)
+		}
+		// Unplanned easy run on Friday pushes Saturday out of `keep` while
+		// Sunday fills the single remaining run slot.
+		cur.Workouts = append(cur.Workouts, run("r-fri-unplanned", lowFri, 40))
+		cur = next(cur, b, lowSat)
+		sat := mustGenerate(t, cur)
+		sun := byDate(sat, lowSun)
+		if sun.Type != "LONG" || sun.ChangedFrom == nil || sun.ChangedFrom.Date != lowSat {
+			t.Fatalf("saturday view lost the long run: sat=%+v sun=%+v reasons=%v",
+				byDate(sat, lowSat), sun, week(sat, "current").Reasons)
+		}
+		after := mustGenerate(t, next(cur, sat, lowSun))
+		if got := byDate(after, lowSun); got.Type != sun.Type || got.DurationS != sun.DurationS {
+			t.Fatalf("sunday changed overnight %+v -> %+v", sun, got)
+		}
+	})
+
+	t.Run("key session before longDay falls back to another spaced chosen day", func(t *testing.T) {
+		in := v4Context(lowMon)
+		in.Config.LongRunDay = 6 // Saturday; Sunday is also available
+		mon := mustGenerate(t, in)
+		if s := byDate(mon, lowSat); s.Type != "LONG" {
+			t.Fatalf("setup: saturday template %+v", s)
+		}
+		// User adds a quality session on Friday, breaking spacing for Saturday
+		// while Sunday remains open and spaced (abs(6-4) = 2).
+		u := Session{ID: "eeeeeeee-3333-4444-8555-666666666666", Date: lowFri, Type: "TEMPO", Focus: "tempo",
+			DurationS: 2400, Effort: 7, Origin: "user_added", Status: "scheduled", Modified: true, Slot: -1,
+			Reasons: []string{"user_added"}}
+		in = next(in, mon, lowMon)
+		in.Overrides = []Override{{ID: "o-fri-tempo", SessionID: u.ID, Operation: "add", Anchor: &u, Revision: 1, Status: "active"}}
+		out := mustGenerate(t, in)
+		hasLong := false
+		for _, s := range weekSessions(out, lowMon) {
+			if s.Type == "LONG" {
+				hasLong = true
+			}
+		}
+		if !hasLong {
+			t.Fatalf("long run vanished despite spaced open Sunday: sessions=%+v reasons=%v",
+				weekSessions(out, lowMon), week(out, "current").Reasons)
+		}
+	})
+}
