@@ -433,6 +433,12 @@ actor SyncCoordinator {
             metrics.value("workout_sync_ms", Date().timeIntervalSince(started) * 1000)
             return WorkoutUploadOutcome(workoutID: id, acceptedAt: receipt.acceptedAt, errorCode: nil)
         } catch is CancellationError { throw CancellationError() }
+        catch where Self.sessionMoved(error) {
+            // Not this Workout's failure: the session left (the server now
+            // serves another identity). The whole batch stops so the caller
+            // follows the identity once and sends the round again.
+            throw error
+        }
         catch {
             if Task.isCancelled { throw CancellationError() }
             if let built, let failure = error as? UploadError, WorkoutUploadJournal.refusesContent(failure) {
@@ -472,6 +478,16 @@ actor SyncCoordinator {
 
     // Failure codes reach the workout detail row and the diagnostic report, so
     // a keyed metadata code is reduced to its stable prefix first.
+    /// The session this coordinator serves is no longer the active one, or the
+    /// server answered for another identity (see SyncModel.isIdentityChange).
+    nonisolated static func sessionMoved(_ error: any Error) -> Bool {
+        guard let failure = error as? SyncFailure else { return false }
+        switch failure {
+        case .invalid(let code): return UserFacingText.stableCode(code) == "session_identity_changed"
+        case .localState(let code): return code == "session_not_active"
+        case .receiptMismatch: return false
+        }
+    }
     private nonisolated static func uploadCode(_ error: any Error) -> String {
         if let failure = error as? SyncFailure {
             switch failure {

@@ -58,6 +58,12 @@ final class WatchScheduleService {
   private var activePass: Task<Void, Never>?
   private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
   private var needsRerun = false
+  /// A day change or wake that arrived while a pass ran: the rerun must read
+  /// the server's plan again, which a plain refresh skips once it is fresh.
+  private var rerunReason: Reason?
+  /// Counts plans handed in by the product model; a pass adopts a plan it
+  /// fetched only if none arrived while it was fetching.
+  private var planGeneration = 0
   private var waiters: [CheckedContinuation<Void, Never>] = []
   private var retryTask: Task<Void, Never>?
   private var retries = 0
@@ -120,6 +126,7 @@ final class WatchScheduleService {
   /// ignored.
   func update(plan newPlan: JSON, workouts: [ProductWorkout], finishedSessionIDs: Set<String>, namespace source: String) {
     guard let ns = namespace, ns == source else { return }
+    planGeneration += 1
     adopt(newPlan)
     serverRuns = WatchRunSummary.synced(workouts)
     finished = finishedSessionIDs
@@ -149,7 +156,11 @@ final class WatchScheduleService {
       status = .unsupported
       return false
     }
-    switch await scheduler.requestAuthorization() {
+    let authorization = await scheduler.requestAuthorization()
+    // The session may have changed while the system prompt was up; this
+    // answer belongs to the session that asked.
+    guard namespace == ns else { return false }
+    switch authorization {
     case .authorized: break
     case .notDetermined:
       status = .notAuthorized
@@ -193,6 +204,7 @@ final class WatchScheduleService {
     guard pendingClear || (namespace != nil && enabled) else { return }
     if running {
       needsRerun = true
+      if reason == .dayChanged || reason == .dailyWake { rerunReason = reason }
       await idle()
       return
     }
@@ -210,7 +222,8 @@ final class WatchScheduleService {
         await task.value
         activePass = nil
       }
-      reason = .refresh
+      reason = rerunReason ?? .refresh
+      rerunReason = nil
     } while (needsRerun && enabled) || pendingClear
     running = false
     let resumed = waiters
@@ -252,7 +265,10 @@ final class WatchScheduleService {
     // A wake, a new day or a cold start reads the server's current plan;
     // offline, the window file stands in.
     if reason == .dailyWake || reason == .dayChanged || !planFresh {
-      if let fresh = await fetchPlan(), namespace == ns {
+      let generation = planGeneration
+      // A plan the product model handed in meanwhile (a just-saved edit) is
+      // newer than this fetch's answer and stays.
+      if let fresh = await fetchPlan(), namespace == ns, planGeneration == generation {
         adopt(fresh)
         planFresh = true
         saveWindow()

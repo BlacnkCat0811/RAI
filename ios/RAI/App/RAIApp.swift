@@ -21,7 +21,14 @@ enum SyncDiagnostics {
   private static let key = "syncDiagnostics.entries"
   private static let limit = 6
 
+  /// A stable, value-free code for logs and the diagnostics list: the
+  /// server's error code (suffix dropped, it can carry a metadata key), the
+  /// local failure code, or else only the error's type name.
   static func code(_ error: any Error) -> String {
+    if let upload = error as? UploadError {
+      let code = UserFacingText.stableCode(upload.code)
+      return code.isEmpty ? "http_\(upload.status)" : code
+    }
     guard let failure = error as? SyncFailure else { return String(describing: type(of: error)) }
     switch failure {
     case .invalid(let code), .localState(let code): return code
@@ -484,14 +491,7 @@ final class SyncModel {
     }
     /// An identity change found mid-round parks the session; one reconnect
     /// and retry lets the same round finish against the new identity.
-    private static func isIdentityChange(_ error: any Error) -> Bool {
-        guard let failure = error as? SyncFailure else { return false }
-        switch failure {
-        case .invalid(let code): return UserFacingText.stableCode(code) == "session_identity_changed"
-        case .localState(let code): return code == "session_not_active"
-        case .receiptMismatch: return false
-        }
-    }
+    private static func isIdentityChange(_ error: any Error) -> Bool { SyncCoordinator.sessionMoved(error) }
     func backgroundTransfers(identifier: String) async -> BackgroundTransfers? {
         if let transfer = transferRegistry[identifier] { return transfer }
         guard let sessions else { return nil }
@@ -1093,8 +1093,9 @@ final class SyncModel {
             } catch is CancellationError { self.status = "已暂停；同步位置已保留" }
             catch where Self.isIdentityChange(error) {
                 SyncDiagnostics.record(stage: "daily", error: error)
-                try? await self.resumePreparedSession()
-                self.error = "服务器数据已更换，已自动重新连接；请再次点击同步。"
+                self.error = await self.followIdentityChange(error)
+                    ? "服务器数据已更换，已自动重新连接；请再次点击同步。"
+                    : "服务器数据已更换，暂未能重新连接；请稍后再次点击同步。"
             }
             catch {
                 SyncDiagnostics.record(stage: "daily", error: error)
@@ -1172,8 +1173,11 @@ final class SyncModel {
             }
         } catch is CancellationError { dailyStatus("已暂停；同步位置已保留") }
         catch where Self.isIdentityChange(error) {
-            // The next scan runs against the followed session.
-            if (try? await resumePreparedSession()) != nil, self.store != nil {
+            // Only a session that actually moved counts: following can fail
+            // without throwing (activatePreparedSession records and returns).
+            // The followed session starts its own scan; otherwise this one
+            // still schedules the next look below.
+            if await followIdentityChange(error) {
                 dailyStatus("服务器数据已更换，已自动重新连接"); return
             }
             dailyError("日常健康同步尚未完成；稍后自动重试。")

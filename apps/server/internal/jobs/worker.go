@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"rai/server/internal/analysis"
@@ -64,7 +65,15 @@ func Run(ctx context.Context, q Queue, log *slog.Logger, asOf time.Time) error {
 // midnight.
 func RunWithClock(ctx context.Context, q Queue, log *slog.Logger, now func() time.Time) error {
 	log.Info("worker_started", "handlers", len(kinds), "processing_slots", 1)
-	go runWorkoutIngests(ctx, q, log)
+	// The caller closes the pool when this returns: wait for the ingest slot
+	// to finish (or hand back) its current Workout first.
+	var ingests sync.WaitGroup
+	ingests.Add(1)
+	go func() {
+		defer ingests.Done()
+		runWorkoutIngests(ctx, q, log)
+	}()
+	defer ingests.Wait()
 	poll := time.NewTicker(time.Second)
 	defer poll.Stop()
 	recovery := time.NewTicker(recoveryInterval)

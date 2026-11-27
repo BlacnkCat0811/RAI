@@ -34,18 +34,20 @@ GRANT UPDATE(state,receipt,committed_at) ON sync_batches TO rai_api;
 GRANT UPDATE(committed_fragments,manifest_sha256,receipt,sealed_at) ON sync_pages TO rai_api;
 GRANT UPDATE(state,sealed_chunks,total_points,manifest_sha256,chunk_count,receipt,sealed_at) ON series_uploads TO rai_api;
 GRANT UPDATE(committed_chunks,total_details,committed_activities,committed_statistics,committed_events,last_statistic_type,manifest_sha256,state,chunk_count,receipt,sealed_at) ON workout_packages TO rai_api;
-GRANT DELETE ON health_samples, workouts, workout_packages TO rai_api;
+-- Daily tombstones delete samples. Workouts and packages are written by the
+-- Worker only (migration 77 revoked the API's DELETE on them).
+GRANT DELETE ON health_samples TO rai_api;
 GRANT UPDATE(generation,dirty_from,dirty_through) ON dirty_scopes TO rai_api;
 GRANT SELECT, INSERT ON sync_request_budgets TO rai_api;
 GRANT UPDATE(available_at) ON sync_request_budgets TO rai_api;
 GRANT SELECT, INSERT ON sync_upload_slots TO rai_api;
 GRANT UPDATE(device_id,token,expires_at) ON sync_upload_slots TO rai_api;
 -- UUID ingest acceptance writes only the raw envelope identity; the worker
--- owns every semantic/fact column. Explicit Workout deletion clears raw bytes
--- while keeping the original acceptance identity and receipt.
+-- owns every semantic/fact column and every later state change (migration 77
+-- revoked the API's UPDATE). A failed snapshot is restarted only through
+-- rai_reactivate_workout_ingest.
 GRANT SELECT ON workout_ingests TO rai_api;
 GRANT INSERT(dataset_id,workout_uuid,raw_json,payload_bytes,payload_sha256,device_id,dataset_epoch,collector_epoch,state,accepted_at,next_attempt_at) ON workout_ingests TO rai_api;
-GRANT UPDATE(raw_json,state,error_code,finished_at,lease_until) ON workout_ingests TO rai_api;
 -- Restarting a snapshot the server failed to process; attempts stay worker-only.
 GRANT EXECUTE ON FUNCTION rai_reactivate_workout_ingest(uuid,uuid,bytea) TO rai_api;
 

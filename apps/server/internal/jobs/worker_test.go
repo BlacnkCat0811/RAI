@@ -403,3 +403,50 @@ func TestLeaseGoneOnlyFor409(t *testing.T) {
 		t.Fatal("transient errors must be retried")
 	}
 }
+
+// slowIngest holds its Workout until the worker stops, then takes a moment to
+// hand it back, as a shutdown during an import does.
+type slowIngest struct {
+	tickingRecovery
+	started  chan struct{}
+	once     sync.Once
+	finished bool
+	mu       sync.Mutex
+}
+
+func (q *slowIngest) ProcessNextWorkoutIngest(ctx context.Context) (syncing.WorkoutIngestOutcome, error) {
+	q.once.Do(func() { close(q.started) })
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	q.mu.Lock()
+	q.finished = true
+	q.mu.Unlock()
+	return syncing.WorkoutIngestOutcome{Claimed: true, Status: "released"}, nil
+}
+func (q *slowIngest) RecoverExpiredWorkoutIngests(context.Context) (int, error) { return 0, nil }
+
+// The worker returns (and its caller closes the pool) only after the ingest
+// slot has finished with its current Workout.
+func TestWorkerWaitsForIngestSlotOnShutdown(t *testing.T) {
+	q := &slowIngest{started: make(chan struct{})}
+	clock := func() time.Time { return time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC) }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithClock(ctx, q, slog.New(slog.NewJSONHandler(io.Discard, nil)), clock)
+	}()
+	select {
+	case <-q.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ingest slot did not start")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.finished {
+		t.Fatal("worker returned while a Workout import was still running")
+	}
+}

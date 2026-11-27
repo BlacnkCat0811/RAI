@@ -47,7 +47,17 @@ public actor WorkoutUploadJournal {
     public func pending(_ id: String, scope: Scope) throws -> PreparedWorkoutUpload? {
         guard let entry = try load()[id], entry.receipt == nil else { return nil }
         guard entry.scope == scope else { throw SyncFailure.localState("workout_upload_scope_mismatch") }
-        try verify(entry)
+        do { try verify(entry) } catch {
+            // The prepared body is missing or damaged and was never accepted.
+            // Forget it so the next attempt builds the Workout again from
+            // HealthKit; keeping it would fail this Workout forever. A rebuilt
+            // body with other bytes is just another snapshot to the server.
+            var next = try load()
+            next[id] = nil
+            try commit(next)
+            reclaim(entry)
+            return nil
+        }
         return entry
     }
     public func verify(_ entry: PreparedWorkoutUpload) throws {

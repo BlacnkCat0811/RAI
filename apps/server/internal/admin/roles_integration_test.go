@@ -145,6 +145,9 @@ CREATE ROLE rai_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
 		{freshAPI, "analysis_publications", "INSERT"},
 		{freshAPI, "analysis_publications", "UPDATE"},
 		{freshAPI, "analysis_publications", "DELETE"},
+		// Migration 77: Workout facts, packages and ingest state are Worker-only.
+		{freshAPI, "workouts", "DELETE"},
+		{freshAPI, "workout_packages", "DELETE"},
 		{freshWorker, "model_input_receipts", "SELECT"},
 		{freshWorker, "model_input_receipts", "INSERT"},
 		{freshWorker, "athlete_model_inputs", "INSERT"},
@@ -158,6 +161,19 @@ CREATE ROLE rai_worker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
 		}
 		if allowed {
 			t.Fatalf("%s must not have %s on %s", check.role, check.priv, check.table)
+		}
+	}
+	// Column grants too: the API may insert an ingest row but never change it.
+	for _, conn := range []struct {
+		c    *pgx.Conn
+		role string
+	}{{freshConn, freshAPI}, {migratedConn, "rai_api"}} {
+		var allowed bool
+		if err := conn.c.QueryRow(ctx, `SELECT has_any_column_privilege($1, 'public.workout_ingests', 'UPDATE')`, conn.role).Scan(&allowed); err != nil {
+			t.Fatal(err)
+		}
+		if allowed {
+			t.Fatalf("%s must not update any workout_ingests column", conn.role)
 		}
 	}
 }

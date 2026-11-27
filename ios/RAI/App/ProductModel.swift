@@ -259,8 +259,19 @@ final class ProductModel {
   private(set) var api: ProductAPI?
   private var journal: ProductJournal?
   private let log = Logger(subsystem: "com.rai.v2.ios", category: "product.performance")
+  /// The refresh, statistics and field-test loads all start with configure()
+  /// and run at the same time on launch. One bootstrap runs; the others wait
+  /// for it, so two ProductJournal actors never write one command file.
+  private var configuring: Task<Void, Never>?
   func configure() async {
+    if let configuring { await configuring.value; return }
     guard api == nil, !previewOnly else { return }
+    let task = Task { await self.bootstrap() }
+    configuring = task
+    await task.value
+    configuring = nil
+  }
+  private func bootstrap() async {
     #if DEBUG
     if localAcceptanceNamespace != nil {
       error = "本机验收连接已关闭，请重新打开验收页面。"
@@ -546,7 +557,19 @@ final class ProductModel {
       return "保存失败，请稍后重试。"
     }
   }
+  /// The automatic resend and a user's retry can overlap; a second send of
+  /// the same staged input while the first is in flight is answered as an
+  /// identity conflict and would be reported as a failure. One send runs.
+  private var modelInputRetry: Task<String?, Never>?
   func retryModelInput(refreshing: Bool = true) async -> String? {
+    if let modelInputRetry { return await modelInputRetry.value }
+    let task = Task { await self.sendPendingModelInput(refreshing: refreshing) }
+    modelInputRetry = task
+    let result = await task.value
+    modelInputRetry = nil
+    return result
+  }
+  private func sendPendingModelInput(refreshing: Bool) async -> String? {
     guard let api, let journal, let command = pendingModelInput else { return nil }
     do {
       let receipt = try await api.sendModelInput(path: command.path, body: command.body)
@@ -699,7 +722,8 @@ final class ProductModel {
       diagnostics = nil
       diagnosticsError = "暂无进阶指标。"
     } catch {
-      os_log("athlete diagnostics unavailable: %{public}@", type: .error, String(describing: error))
+      // Only a stable code: a decoding error's description can quote values.
+      os_log("athlete diagnostics unavailable: %{public}@", type: .error, SyncDiagnostics.code(error))
       diagnostics = nil
       diagnosticsError = "进阶指标暂不可用，可下拉重试。"
     }
