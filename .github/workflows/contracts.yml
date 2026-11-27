@@ -15,3 +15,8 @@ jobs:
           node-version: 22.23.2
       - name: Validate OpenAPI
         run: npm exec --yes --package=@redocly/cli@2.71.1 -- redocly lint contracts/openapi-v2.yaml
+      - name: OpenAPI version matches rai version
+        run: |
+          spec=$(sed -n 's/^  version: //p' contracts/openapi-v2.yaml)
+          grep -q "\"openapi\": \"$spec\"" apps/server/cmd/rai/main.go || { echo "openapi-v2.yaml $spec does not match rai version"; exit 1; }
+          grep -q "OpenAPI $spec" contracts/CHANGELOG.md || { echo "contracts/CHANGELOG.md has no entry for $spec"; exit 1; }

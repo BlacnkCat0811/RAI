@@ -1366,7 +1366,7 @@ func (g *v4) place(w int, week []Session, from int, skip int) int {
 	for d := max(from, 0); d < 7; d++ {
 		i := 7*w + d
 		s := week[d]
-		if !g.open(i) || s.Type != "EASY" || g.locked[s.ID] || s.ChangedFrom != nil {
+		if g.frozen(i) || s.Type != "EASY" || g.locked[s.ID] || s.ChangedFrom != nil {
 			continue
 		}
 		ok := true
@@ -1423,7 +1423,7 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 	for d := 0; d < 7; d++ {
 		i := 7*w + d
 		x := week[d]
-		if g.open(i) || g.locked[x.ID] {
+		if !g.frozen(i) || g.locked[x.ID] {
 			continue
 		}
 		var content Session
@@ -1486,7 +1486,7 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 	planned, actual := 0.0, 0.0
 	for d := 0; d < 7; d++ {
 		i := 7*w + d
-		if g.open(i) {
+		if !g.frozen(i) {
 			continue
 		}
 		actual += g.runS[i]
@@ -1497,14 +1497,14 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 	if need := actual - planned; need > p.ExtraVolumeS {
 		remaining := 0.0
 		for d := 0; d < 7; d++ {
-			if g.open(7*w+d) && week[d].Type != "REST" && week[d].Type != "RACE" {
+			if !g.frozen(7*w+d) && week[d].Type != "REST" && week[d].Type != "RACE" {
 				remaining += week[d].DurationS
 			}
 		}
 		changed := false
 		for d := 6; d >= 0 && need > 0; d-- {
 			x := week[d]
-			if !g.open(7*w+d) || x.Type != "EASY" || g.locked[x.ID] || x.ChangedFrom != nil {
+			if g.frozen(7*w+d) || x.Type != "EASY" || g.locked[x.ID] || x.ChangedFrom != nil {
 				continue
 			}
 			cut := floor60(min(x.DurationS-p.MinSessionS, need))
@@ -1521,7 +1521,7 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 		if actual+remaining > s.BudgetS*p.OverBudget {
 			for d := 6; d >= 0; d-- {
 				x := week[d]
-				if g.open(7*w+d) && x.Type == "EASY" && !g.locked[x.ID] && (x.ChangedFrom == nil || x.ChangedFrom.Reason == "extra_volume_rebalanced") {
+				if !g.frozen(7*w+d) && x.Type == "EASY" && !g.locked[x.ID] && (x.ChangedFrom == nil || x.ChangedFrom.Reason == "extra_volume_rebalanced") {
 					r := g.rest(x.Slot, "extra_volume_rebalanced")
 					r.ChangedFrom = &ChangedFrom{Date: x.Date, Type: x.Type, Focus: x.Focus, DurationS: x.DurationS, Reason: "extra_volume_rebalanced"}
 					if x.ChangedFrom != nil {
@@ -1540,7 +1540,7 @@ func (g *v4) adapt(w int, week, tmpl []Session, s *WeekSummary) {
 	// 3. Today: low readiness or an acute load spike turns today's quality
 	// into a recovery run (or rest when complete readiness is very low).
 	td := g.today - 7*w
-	if td >= 0 && td < 7 && g.open(g.today) && !g.locked[week[td].ID] {
+	if td >= 0 && td < 7 && !g.frozen(g.today) && !g.locked[week[td].ID] {
 		x := week[td]
 		ratio := g.acwr()
 		low := (g.sig.readiness != nil && *g.sig.readiness < p.ReadinessLow) || ratio > p.ACWRRecover
@@ -1581,7 +1581,7 @@ func (g *v4) sessionRecovery(w int, week []Session, s *WeekSummary) {
 	for d := 0; d < 7; d++ {
 		i := 7*w + d
 		x := week[d]
-		if i >= ri || !g.open(i) || g.locked[x.ID] || (x.Type != "TEMPO" && x.Type != "INTERVAL") {
+		if i >= ri || g.frozen(i) || g.locked[x.ID] || (x.Type != "TEMPO" && x.Type != "INTERVAL") {
 			continue
 		}
 		if t := g.place(w, week, ri-7*w, d); t >= 0 {

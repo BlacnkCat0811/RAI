@@ -452,7 +452,11 @@ func RouteQuality(route []RouteSample, startUs, endUs int64) *float64 {
 			continue
 		}
 		good++
-		covered += min64(b.AtUs, endUs) - max64(a.AtUs, startUs)
+		// Only the part inside the workout counts; a segment wholly before
+		// the start or after the end adds nothing (not a negative span).
+		if d := min64(b.AtUs, endUs) - max64(a.AtUs, startUs); d > 0 {
+			covered += d
+		}
 	}
 	if good == 0 {
 		return nil

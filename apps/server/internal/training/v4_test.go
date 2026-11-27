@@ -896,3 +896,34 @@ func TestV4UserQualitySpacingAndBudgetAcrossWeeks(t *testing.T) {
 		})
 	}
 }
+
+// In the race week a day the user marked skipped is closed like a day with a
+// run: low readiness later that day does not rewrite what was skipped (the
+// in-week layer already treats a skipped today as closed).
+func TestV4RaceWeekSkippedTodayStaysAsPublished(t *testing.T) {
+	in := raceContext("2026-11-16", "2026-11-29", 10)
+	bases := simulate(t, in, 10, asPlanned) // through Wed 11-25
+	in = next(in, bases[len(bases)-1], "2026-11-26")
+	b, err := Generate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := byDate(b, "2026-11-26")
+	if today.Type == "REST" || today.Type == "RACE" {
+		t.Fatalf("setup: no session on the test day %+v", today)
+	}
+	in = next(in, b, "2026-11-26")
+	in.Feedback = []Feedback{{ExecutionID: "e1", ExecutionRevision: 2, Version: FeedbackVersion, Status: "skipped", Quality: "available", Date: "2026-11-26", Reasons: []string{"explicit_skip"}}}
+	in.ObservedModelBinding = &ModelBinding{Adapter: "schema4-v1"}
+	in.Signals = []Signal{{Name: "readiness", Algorithm: "rai.readiness.training", Version: "v4", Quality: "complete", Mode: "complete", Value: Ptr(45)}}
+	out, err := Generate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkV4(t, out)
+	got := byDate(out, "2026-11-26")
+	got.Outcome, today.Outcome = "", ""
+	if !reflect.DeepEqual(got, today) {
+		t.Fatalf("skipped day rewritten\nwas %+v\nnow %+v", today, got)
+	}
+}

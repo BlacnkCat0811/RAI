@@ -290,8 +290,8 @@ func (r *preRunReferences) dayState(dayStart time.Time) *priorFitness {
 func trainingLevelInput(w stackWorkout, loads []rd.WorkoutLoad, byID map[string]stackWorkout, loc *time.Location) te.LevelInput {
 	var in te.LevelInput
 	days28, days90 := map[string]bool{}, map[string]bool{}
-	from28 := time.UnixMicro(w.start).AddDate(0, 0, -28).UnixMicro()
-	from90 := time.UnixMicro(w.start).AddDate(0, 0, -90).UnixMicro()
+	from28 := time.UnixMicro(w.start).In(loc).AddDate(0, 0, -28).UnixMicro()
+	from90 := time.UnixMicro(w.start).In(loc).AddDate(0, 0, -90).UnixMicro()
 	for _, old := range loads {
 		ow, ok := byID[old.ID]
 		if !ok || old.End >= w.start || old.End < from90 || ow.sourceEpoch != w.sourceEpoch ||
@@ -379,7 +379,7 @@ func optimizedStackOutputs(ctx context.Context, tx pgx.Tx, l Lease, stack string
 		reference := func(days int) (*float64, *float64) {
 			daily := map[string]float64{}
 			var minutes []float64
-			from := time.UnixMicro(w.start).AddDate(0, 0, -days).UnixMicro()
+			from := time.UnixMicro(w.start).In(loc).AddDate(0, 0, -days).UnixMicro()
 			earliest, latest := "", ""
 			for _, old := range loads {
 				ow := byID[old.ID]

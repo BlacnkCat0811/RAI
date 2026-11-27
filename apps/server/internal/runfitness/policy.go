@@ -145,12 +145,13 @@ type Policy struct {
 
 func DefaultPolicy() Policy {
 	return Policy{
-		Version: "rai.running_fitness.policy/1.5", Rating: RatingPolicy, Calendar: CalendarPolicy,
+		Version: "rai.running_fitness.policy/1.6", Rating: RatingPolicy, Calendar: CalendarPolicy,
 		Features: "rai.run_fitness_features/1",
 		Efforts:  "race-whole-or-main-segment;tests-main-segment-only;controlled-never-maximal;segment-window-coverage.75;tt30-recorded-step-complete-and-bounds;speed-test-330-390s-best360-within-segment60s/v4",
 		// Restricted evidence (indoor, unadjusted HR, extreme weather, races
-		// included) never raises A, vT or v6; a dropped race calibrates nothing.
-		Restriction: "no-upgrade-a-vt-v6;extreme-weather-races-restricted;dropped-races-not-calibrating/v2",
+		// included) never raises A, vT or v6; a dropped race calibrates nothing
+		// and makes no prediction direct (v3).
+		Restriction: "no-upgrade-a-vt-v6;extreme-weather-races-restricted;dropped-races-not-calibrating-or-direct/v3",
 		Beta:        Beta, BetaRange: [2]float64{.85, 1.15}, RT: RT, RTRange: [2]float64{.80, .90}, TT: TT,
 		BL0: BL0, BLRange: [2]float64{1.06, 1.18}, BLDomain: [2]float64{1.02, 1.25}, BLStep: .001, BLPriorSigma: .03,
 		BS0: BS0, BSRange: [2]float64{1.03, 1.12},

@@ -56,7 +56,7 @@ xcodebuild build-for-testing -project ios/RAI/RAI.xcodeproj -scheme RAI \
 
 - 一条跑步 = 一个 `WorkoutBundle` = 一次 multipart 上传，成功后由服务端回执确认；失败按原标识重试（指数退避，上限 60 秒，遵守 `Retry-After`）。新跑步结束约 1 分钟后自动上传，半小时后补传一次晚到数据。
 - 上传日志与 outbox 在本地持久化；同设备同时最多两路 Workout 与一路日常健康上传，额度以握手公告为准。
-- 日常健康（HRV、静息心率、睡眠）和外部 VO2 走 `daily-facts`、`vo2max-facts`，使用 HealthKit 锚点查询；删除（`deletedObjects`）照常上传，Workout 不做删除同步。
+- 日常健康（HRV、静息心率、睡眠）和外部 VO2 走 `daily-facts`、`vo2max-facts`，使用 HealthKit 锚点查询；只有日常健康上传删除（`deletedObjects`，服务端写墓碑），外部 VO2 与 Workout 不做删除同步。
 - 读取授权覆盖 Workout、路线和运行相关量类型；HealthKit 不暴露读取授权状态，界面只显示“已请求”。
 - 统计日志只含计数、字节数、重试次数和耗时，不含负载、GPS、心率序列或凭证。
 - Apple Watch 课表：训练页开启后，`App/Watch/` 用 `WorkoutScheduler` 让手表上最多保留今天一节 RAI 训练，完赛、改课、跨天或变休息日时自动移除。

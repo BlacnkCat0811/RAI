@@ -148,6 +148,10 @@ func windowStats(w Workout, a, b int64) (stats, string) {
 	var sumHR, sumSp, sumSp2, sumT, sumT2, sumHT float64
 	var n float64
 	gradeSec, gradeSum := 0.0, 0.0
+	// Efficiency drift: speed/HR means of the two halves of the window,
+	// integrated over the same constant pieces as the means above.
+	half := a + (b-a)/2
+	var h1, s1, d1, h2, s2, d2 float64
 	for _, seg := range common {
 		breaks := []int64{seg.a, seg.b}
 		for _, s := range w.Samples {
@@ -182,6 +186,14 @@ func windowStats(w Workout, a, b int64) (stats, string) {
 			sumT2 += tm * tm * dt
 			sumHT += tm * hv * dt
 			n += dt
+			if lo < half {
+				d := float64(min(hi, half)-lo) / 1e6
+				h1, s1, d1 = h1+hv*d, s1+sv*d, d1+d
+			}
+			if hi > half {
+				d := float64(hi-max(lo, half)) / 1e6
+				h2, s2, d2 = h2+hv*d, s2+sv*d, d2+d
+			}
 			if g, ok := gradeAt(w.Samples, mid); ok && math.Abs(g) <= maxGrade {
 				gradeSec += dt
 				gradeSum += g * dt
@@ -210,47 +222,16 @@ func windowStats(w Workout, a, b int64) (stats, string) {
 	if den > 0 {
 		st.hrTrend = (sumHT - sumT*sumHR/n) / den
 	}
-	// Efficiency drift: mean speed/HR in the two halves of the common support.
-	mid := a + (b-a)/2
-	var h1, s1, d1, h2, s2, d2 float64
-	for _, seg := range common {
-		lo, hi := seg.a, seg.b
-		if lo < mid {
-			x := hi
-			if x > mid {
-				x = mid
-			}
-			m := lo + (x-lo)/2
-			if hv, ok := valueAt(w.Samples, true, m); ok {
-				if sv, ok := valueAt(w.Samples, false, m); ok {
-					dt := float64(x-lo) / 1e6
-					h1 += hv * dt
-					s1 += sv * dt
-					d1 += dt
-				}
-			}
-		}
-		if hi > mid {
-			x := lo
-			if x < mid {
-				x = mid
-			}
-			m := x + (hi-x)/2
-			if hv, ok := valueAt(w.Samples, true, m); ok {
-				if sv, ok := valueAt(w.Samples, false, m); ok {
-					dt := float64(hi-x) / 1e6
-					h2 += hv * dt
-					s2 += sv * dt
-					d2 += dt
-				}
-			}
-		}
-	}
-	if d1 <= 0 || d2 <= 0 || h1 <= 0 || h2 <= 0 {
+	// A half without moving time or heart rate has no efficiency; a non-finite
+	// drift must fail the gate rather than compare false against it.
+	if d1 <= 0 || d2 <= 0 || h1 <= 0 || h2 <= 0 || s1 <= 0 || s2 <= 0 {
 		return stats{}, "efficiency_drift"
 	}
 	ef1, ef2 := (s1/d1)/(h1/d1), (s2/d2)/(h2/d2)
 	st.efDrift = math.Abs(ef2-ef1) / ((ef1 + ef2) / 2)
+	if !finite(st.efDrift) {
+		return stats{}, "efficiency_drift"
+	}
 	return st, ""
 }
 

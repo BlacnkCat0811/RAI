@@ -168,13 +168,62 @@ func nightSDNN(fs []Fact, d Day) Component {
 // apps; ties go to the source with more facts, then a stable order), and only
 // the latest resting HR of that night. Another wearable or a sleep app no
 // longer turns the whole day into a source conflict.
-func prioritize(fs []Fact, days []Day) ([]Fact, bool) {
+//
+// sleepGap > 0 (v4) groups sleep segments into the episodes sleepDaily scores
+// (same source, gaps up to sleepGap) and buckets each segment by its
+// episode's end, as sleepDaily attributes the night. Bucketing segments by
+// their own end split a night at midnight: on a night after a source switch
+// the evening segments joined the previous day's choice and were dropped.
+// sleepGap = 0 keeps the per-segment buckets of the retired v2/v3 models.
+func prioritize(fs []Fact, days []Day, sleepGap int64) ([]Fact, bool) {
+	episodeEnd := map[string]int64{}
+	if sleepGap > 0 {
+		byEpoch := map[string][]Fact{}
+		for _, f := range fs {
+			if f.Type == Sleep {
+				byEpoch[f.Epoch] = append(byEpoch[f.Epoch], f)
+			}
+		}
+		for _, rows := range byEpoch {
+			sort.Slice(rows, func(i, j int) bool {
+				if rows[i].Start != rows[j].Start {
+					return rows[i].Start < rows[j].Start
+				}
+				if rows[i].End != rows[j].End {
+					return rows[i].End < rows[j].End
+				}
+				return rows[i].ID < rows[j].ID
+			})
+			var members []string
+			var end int64
+			flush := func() {
+				for _, id := range members {
+					episodeEnd[id] = end
+				}
+				members = members[:0]
+			}
+			for _, f := range rows {
+				if len(members) > 0 && f.Start > end+sleepGap {
+					flush()
+				}
+				if len(members) == 0 || f.End > end {
+					end = f.End
+				}
+				members = append(members, f.Epoch+"|"+f.ID)
+			}
+			flush()
+		}
+	}
 	night := func(f Fact) int {
 		// SDNN belongs to the night window ending at noon (see nightSDNN);
-		// resting HR and sleep stay on the civil day of their end.
+		// resting HR stays on the civil day of its end, sleep on the day its
+		// episode ends (v4) or of its own end (v2/v3).
 		at := f.End
 		if f.Type == HRV {
 			at += 4 * Hour
+		}
+		if e, ok := episodeEnd[f.Epoch+"|"+f.ID]; ok {
+			at = e
 		}
 		i := sort.Search(len(days), func(i int) bool { return days[i].End > at })
 		if i < len(days) && days[i].Start <= at {
@@ -435,7 +484,7 @@ func CalculateV2(in V2Input) (V2Result, error) {
 		return V2Result{}, ErrInvalid
 	}
 	in.Input = canonical(in.Input)
-	fs, deprioritized := prioritize(eligible(in.Input), in.Days)
+	fs, deprioritized := prioritize(eligible(in.Input), in.Days, 0)
 	c := in.Config
 	coverageComplete := v2CoverageComplete(in.Input, c)
 	calHash := Hash(in.Days)

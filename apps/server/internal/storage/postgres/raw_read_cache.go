@@ -3,6 +3,7 @@ package postgres
 import (
 	"container/list"
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -120,18 +121,27 @@ func cachedStackRaw(ctx context.Context, tx pgx.Tx, dataset, stack, id string, g
 	rawCache.inflight[key] = f
 	rawCache.Unlock()
 
+	// Deferred so a panic in load still releases the key and its waiters
+	// (they see an error and load on their own).
+	f.err = errFlightAborted
+	defer func() {
+		rawCache.Lock()
+		delete(rawCache.inflight, key)
+		if f.err == nil {
+			storeRawEntry(key, f.raw)
+		}
+		rawCache.Unlock()
+		close(f.done)
+	}()
 	rawCacheLoads.Add(1)
 	f.raw, f.err = load()
 	analysis.Mark(ctx, "raw_miss")
-	rawCache.Lock()
-	delete(rawCache.inflight, key)
-	if f.err == nil {
-		storeRawEntry(key, f.raw)
-	}
-	rawCache.Unlock()
-	close(f.done)
 	return f.raw, f.err
 }
+
+// errFlightAborted marks a shared load whose leader did not return (it
+// panicked); followers fall back to their own load.
+var errFlightAborted = errors.New("shared load aborted")
 
 func storeRawEntry(key string, raw *wf.RawWorkoutSnapshot) {
 	weight := rawPoints(raw) + 1
