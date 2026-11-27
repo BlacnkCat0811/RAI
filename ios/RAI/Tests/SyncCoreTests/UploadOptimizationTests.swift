@@ -118,8 +118,18 @@ struct WorkoutUploadJournalTests {
             try await journal.complete(prepared, receipt: .object(["workoutID": .string(Wire.id())]))
         }
         #expect(try await journal.pending(id, scope: scope) != nil)
+        // A damaged body is never sent: it is forgotten so the Workout is
+        // built again instead of failing forever.
         try Data("corrupt".utf8).write(to: dir.appendingPathComponent(prepared.file))
-        await #expect(throws: (any Error).self) { _ = try await journal.pending(id, scope: scope) }
+        #expect(try await journal.pending(id, scope: scope) == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(prepared.file).path))
+        #expect(try await WorkoutUploadJournal(directory: dir).pending(id, scope: scope) == nil)
+        let rebuilt = try await journal.prepare(Data("synthetic".utf8), workoutID: id, scope: scope)
+        #expect(rebuilt.identity == prepared.identity)
+        try await journal.verify(rebuilt)
+        // A missing body is handled the same way.
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(rebuilt.file))
+        #expect(try await journal.pending(id, scope: scope) == nil)
     }
     @Test func refusedContentIsForgottenSoTheNextAttemptRebuilds() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rai-upload-refused-" + Wire.id())

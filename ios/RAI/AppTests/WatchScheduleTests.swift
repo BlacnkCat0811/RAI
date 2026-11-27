@@ -163,6 +163,66 @@ final class Gate: @unchecked Sendable {
     return s
   }
 
+  /// A service whose server fetch answers with the plan as it was when the
+  /// request went out, released by the gate.
+  func gatedService(_ mock: MockWatchWorkoutScheduler, _ world: World, _ fetchGate: Gate) -> WatchScheduleService {
+    WatchScheduleService(
+      scheduler: mock, defaults: UserDefaults(suiteName: suite)!, directory: directory,
+      runs: { _ in world.runs.withLock { $0 } },
+      fetchPlan: {
+        let answer = world.plan.withLock { $0 }
+        await fetchGate.pass()
+        return answer
+      },
+      clock: { world.now.withLock { $0 } }, backgroundTasks: false)
+  }
+
+  /// A day change that arrives while a pass runs must still read the
+  /// server's plan, although the pass in flight leaves the plan fresh.
+  func testDayChangeDuringAPassRereadsThePlan() async {
+    let mock = MockWatchWorkoutScheduler(), world = World(), fetchGate = Gate()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = gatedService(mock, world, fetchGate)
+    s.bind(namespace: "ns")
+    let enabledOK = await s.enable()
+    XCTAssertTrue(enabledOK)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.today])
+    fetchGate.close()
+    let wake = Task { await s.request(.dailyWake) }
+    while fetchGate.waiters == 0 { await Task.yield() }
+    // Midnight passes and the server replans today while that answer is
+    // on its way.
+    world.plan.withLock { $0 = Self.plan(today: Self.repriced) }
+    let dayChange = Task { await s.request(.dayChanged) }
+    for _ in 0..<5 { await Task.yield() }
+    fetchGate.open()
+    await wake.value
+    await dayChange.value
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.repriced], "the rerun skipped the day change's plan read")
+  }
+
+  /// A plan saved in the App while a pass is fetching the server's plan is
+  /// newer than that fetch's answer and is what reaches the watch.
+  func testPlanSavedDuringAFetchIsNotOverwritten() async {
+    let mock = MockWatchWorkoutScheduler(), world = World(), fetchGate = Gate()
+    world.plan.withLock { $0 = Self.plan(today: Self.today) }
+    let s = gatedService(mock, world, fetchGate)
+    s.bind(namespace: "ns")
+    let enabledOK = await s.enable()
+    XCTAssertTrue(enabledOK)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.today])
+    fetchGate.close()
+    let wake = Task { await s.request(.dailyWake) }
+    while fetchGate.waiters == 0 { await Task.yield() }
+    // The user's edit lands; the server answer in flight predates it.
+    s.update(plan: Self.plan(today: Self.repriced), workouts: [], finishedSessionIDs: [], namespace: "ns")
+    fetchGate.open()
+    await wake.value
+    for _ in 0..<5 { await Task.yield() }
+    await s.request(.foreground)
+    XCTAssertEqual(mock.entries.map(\.plan.id), [Self.repriced], "an older fetch replaced the saved plan")
+  }
+
   func testSchedulesTodayOnceAndThenStaysQuiet() async {
     let mock = MockWatchWorkoutScheduler(), world = World()
     world.plan.withLock { $0 = Self.plan(today: Self.today) }
